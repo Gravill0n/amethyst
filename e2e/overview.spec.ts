@@ -145,3 +145,101 @@ test("French overview", async ({ page }) => {
 	);
 	expect(errors).toEqual([]);
 });
+
+/** One atomic read of every slot row's cells: [player, game, state, checks, goal, activity, items]. */
+async function table(page: Page) {
+	return slotRows(page).evaluateAll((rows) =>
+		rows.map((r) =>
+			[...r.querySelectorAll("th, td")].map((c) => c.textContent ?? ""),
+		),
+	);
+}
+
+function percent(checks: string) {
+	const [done, total] = checks.split("/").map(Number);
+	return total > 0 ? done / total : -1;
+}
+
+/** The mock room has 2 of yours (Gravi_Emerald, Gravi_Zelda). */
+const MINE = 2;
+
+/** Yours (items ≠ "—") first, then each group in `ok(prev, next)` order. */
+async function expectOrder(
+	page: Page,
+	ok: (a: string[], b: string[]) => boolean,
+) {
+	const rows = await table(page);
+	const mine = rows.filter((r) => r[6] !== "—");
+	expect(mine).toHaveLength(MINE);
+	expect(rows.slice(0, MINE)).toEqual(mine);
+	for (const group of [rows.slice(0, MINE), rows.slice(MINE)])
+		for (let i = 1; i < group.length; i++)
+			expect(ok(group[i - 1], group[i]), `${group[i - 1]} → ${group[i]}`).toBe(
+				true,
+			);
+}
+
+const ITEMS_EN = /^\d+ · .+ from .+$/;
+
+test("sorts by header, pins your slots, shows items received, EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	// Only the first load: the FR switch below must survive its reload.
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(slotRows(page)).toHaveCount(12);
+
+	const header = (name: string) =>
+		page.getByRole("columnheader", { name, exact: true });
+	await expect(header("Your slots")).toBeVisible();
+	await expect(header("Others")).toBeVisible();
+	await expect(header("Player")).toHaveAttribute("aria-sort", "ascending");
+	await expect(header("Connection")).not.toHaveAttribute("aria-sort");
+	await expectOrder(page, (a, b) => a[0].localeCompare(b[0]) <= 0);
+
+	const rows = await table(page);
+	for (const r of rows.slice(0, MINE)) expect(r[6]).toMatch(ITEMS_EN);
+	for (const r of rows.slice(MINE)) expect(r[6]).toBe("—");
+
+	await header("Checks").getByRole("button").click();
+	await expect(header("Checks")).toHaveAttribute("aria-sort", "ascending");
+	await expect(header("Player")).toHaveAttribute("aria-sort", "none");
+	await expectOrder(page, (a, b) => percent(a[3]) <= percent(b[3]));
+	await header("Checks").getByRole("button").click();
+	await expect(header("Checks")).toHaveAttribute("aria-sort", "descending");
+	await expectOrder(page, (a, b) => percent(a[3]) >= percent(b[3]));
+
+	await header("Game").getByRole("button").focus();
+	await page.keyboard.press("Enter");
+	await expect(header("Game")).toHaveAttribute("aria-sort", "ascending");
+	await expect(header("Checks")).toHaveAttribute("aria-sort", "none");
+	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
+
+	// A tick adds an item to your slots.
+	const count = async () => Number((await table(page))[0][6].split(" ")[0]);
+	const before = await count();
+	await expect.poll(count).toBeGreaterThan(before);
+	expect((await table(page))[0][6]).toMatch(ITEMS_EN);
+
+	await page.reload();
+	await expect(slotRows(page)).toHaveCount(12);
+	await expect(header("Game")).toHaveAttribute("aria-sort", "ascending");
+	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(header("Vos emplacements")).toBeVisible();
+	await expect(header("Autres joueurs")).toBeVisible();
+	await expect(header("Objets reçus")).toBeVisible();
+	await expect(header("Jeu")).toHaveAttribute("aria-sort", "ascending");
+	const fr = await table(page);
+	for (const r of fr.slice(0, MINE)) expect(r[6]).toMatch(/^\d+ · .+ de .+$/);
+	for (const r of fr.slice(MINE)) expect(r[6]).toBe("—");
+	await noHorizontalScroll(page);
+
+	expect(errors).toEqual([]);
+});

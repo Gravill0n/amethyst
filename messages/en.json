@@ -64,5 +64,9 @@
 	"overview_goal_connected": "Connected",
 	"overview_goal_ready": "Ready",
 	"overview_goal_playing": "Playing",
-	"overview_goal_goal": "Goal"
+	"overview_goal_goal": "Goal",
+	"overview_col_items": "Items received",
+	"overview_items": "{count} · {item} from {sender}",
+	"overview_group_mine": "Your slots",
+	"overview_group_others": "Others"
 }

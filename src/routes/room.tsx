@@ -1,5 +1,5 @@
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
-import { TriangleAlert, Unplug } from "lucide-react";
+import { ArrowDown, ArrowUp, TriangleAlert, Unplug } from "lucide-react";
 import { useEffect, useState } from "react";
 import {
 	activateRoom,
@@ -8,7 +8,15 @@ import {
 	getOverview,
 	type Overview,
 	onOverview,
+	type SlotRow,
 } from "../ipc.ts";
+import {
+	loadSort,
+	type Sort,
+	type SortKey,
+	saveSort,
+	sortRows,
+} from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
 
@@ -79,6 +87,52 @@ export function relativeTime(
 	return fmt.format(secs, "second");
 }
 
+/** Your slots: "42 · Surf from Bob", or "0" before any item; others: "—". */
+export function itemsText(
+	row: Pick<SlotRow, "items_received" | "last_item">,
+): string {
+	const count = row.items_received;
+	if (count === null) return "—";
+	if (row.last_item === null) return String(count);
+	return m.overview_items({
+		count,
+		item: row.last_item.name,
+		sender: row.last_item.sender,
+	});
+}
+
+function SortHeader(props: {
+	k: SortKey;
+	label: string;
+	sort: Sort;
+	onSort: (k: SortKey) => void;
+}) {
+	const active = props.sort.key === props.k;
+	const Arrow = props.sort.dir === "asc" ? ArrowUp : ArrowDown;
+	return (
+		<th
+			scope="col"
+			aria-sort={
+				active
+					? props.sort.dir === "asc"
+						? "ascending"
+						: "descending"
+					: "none"
+			}
+			className="p-2 font-medium"
+		>
+			<button
+				type="button"
+				onClick={() => props.onSort(props.k)}
+				className="inline-flex items-center gap-1 rounded hover:text-neutral-900"
+			>
+				{props.label}
+				{active && <Arrow aria-hidden size={14} />}
+			</button>
+		</th>
+	);
+}
+
 const BADGE: Record<ConnState["kind"], string> = {
 	Connected: "bg-emerald-100 text-emerald-800",
 	Connecting: "bg-amber-100 text-amber-800",
@@ -98,6 +152,7 @@ export function RoomOverview() {
 	const [live, setLive] = useState<Overview | null>(null);
 	const [now, setNow] = useState(Date.now);
 	const [error, setError] = useState<string | null>(null);
+	const [sort, setSort] = useState(() => loadSort());
 	// Events are newer than the loader's snapshot; ignore another room's.
 	const o = live?.room_id === id ? live : loaded;
 
@@ -122,7 +177,22 @@ export function RoomOverview() {
 		}
 	}
 
+	function onSort(key: SortKey) {
+		const next: Sort = {
+			key,
+			dir: sort.key === key && sort.dir === "asc" ? "desc" : "asc",
+		};
+		setSort(next);
+		saveSort(next);
+	}
+
 	const locale = getLocale();
+	const sorted = sortRows(o.slots, sort.key, sort.dir);
+	const groups = [
+		{ label: m.overview_group_mine(), rows: sorted.filter((s) => s.mine) },
+		{ label: m.overview_group_others(), rows: sorted.filter((s) => !s.mine) },
+	].filter((g) => g.rows.length > 0);
+	const sortable = { sort, onSort };
 	const connected = o.slots.filter((s) => s.state.kind === "Connected").length;
 
 	return (
@@ -169,63 +239,88 @@ export function RoomOverview() {
 				<table className="w-full text-left text-sm">
 					<thead className="border-b border-neutral-300 text-neutral-600">
 						<tr>
-							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_player()}
-							</th>
-							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_game()}
-							</th>
+							<SortHeader
+								k="player"
+								label={m.overview_col_player()}
+								{...sortable}
+							/>
+							<SortHeader
+								k="game"
+								label={m.overview_col_game()}
+								{...sortable}
+							/>
 							<th scope="col" className="p-2 font-medium">
 								{m.overview_col_state()}
 							</th>
+							<SortHeader
+								k="percent"
+								label={m.overview_col_checks()}
+								{...sortable}
+							/>
+							<SortHeader
+								k="goal"
+								label={m.overview_col_goal()}
+								{...sortable}
+							/>
+							<SortHeader
+								k="activity"
+								label={m.overview_col_activity()}
+								{...sortable}
+							/>
 							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_checks()}
-							</th>
-							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_goal()}
-							</th>
-							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_activity()}
+								{m.overview_col_items()}
 							</th>
 						</tr>
 					</thead>
 					<tbody className="divide-y divide-neutral-200">
-						{o.slots.map((s) => (
-							<tr key={s.name}>
-								<th scope="row" className="p-2 font-medium">
-									{s.name}
+						{groups.map((g) => [
+							<tr key={`group-${g.label}`} className="bg-neutral-50">
+								<th
+									scope="colgroup"
+									colSpan={7}
+									className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
+								>
+									{g.label}
 								</th>
-								<td className="p-2">{s.game}</td>
-								<td className="p-2">
-									<span
-										className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
-									>
-										{stateText(s.state, now)}
-									</span>
-								</td>
-								<td className="p-2">
-									<span className="tabular-nums">
-										{s.checked}/{s.total}
-									</span>
-									<progress
-										aria-hidden
-										value={s.checked}
-										max={s.total || 1}
-										className="block h-1.5 w-24 accent-emerald-600"
-									/>
-								</td>
-								<td className="p-2">{goalLabel(s.goal_status)}</td>
-								<td className="p-2">
-									{s.last_activity === null ? (
-										"—"
-									) : (
-										<time dateTime={new Date(s.last_activity).toISOString()}>
-											{relativeTime(s.last_activity, now, locale)}
-										</time>
-									)}
-								</td>
-							</tr>
-						))}
+							</tr>,
+							...g.rows.map((s) => (
+								<tr key={s.name}>
+									<th scope="row" className="p-2 font-medium">
+										{s.name}
+									</th>
+									<td className="p-2">{s.game}</td>
+									<td className="p-2">
+										<span
+											className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
+										>
+											{stateText(s.state, now)}
+										</span>
+									</td>
+									<td className="p-2">
+										<span className="tabular-nums">
+											{s.checked}/{s.total}
+										</span>
+										<progress
+											aria-hidden
+											value={s.checked}
+											max={s.total || 1}
+											className="block h-1.5 w-24 accent-emerald-600"
+										/>
+									</td>
+									<td className="p-2">{goalLabel(s.goal_status)}</td>
+									<td className="p-2">
+										{s.last_activity === null ? (
+											"—"
+										) : (
+											<time dateTime={new Date(s.last_activity).toISOString()}>
+												{relativeTime(s.last_activity, now, locale)}
+											</time>
+										)}
+									</td>
+									<td className="p-2 tabular-nums">{itemsText(s)}</td>
+								</tr>
+							)),
+						])}
 					</tbody>
 				</table>
 			</div>

@@ -1,0 +1,145 @@
+import { expect, test } from "vitest";
+import type { SlotRow } from "./ipc.ts";
+import { loadSort, type SortKey, saveSort, sortRows } from "./overview.ts";
+
+function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
+	return {
+		name,
+		game: "Pokemon Emerald",
+		mine: false,
+		state: { kind: "Connected" },
+		checked: 0,
+		total: 100,
+		goal_status: null,
+		last_activity: null,
+		items_received: null,
+		last_item: null,
+		...over,
+	};
+}
+
+const rows = [
+	row("Brock", { game: "Zelda", checked: 50, total: 100, goal_status: 20 }),
+	row("Ash", { game: "Metroid", checked: 10, total: 20, last_activity: 5 }),
+	row("Misty", { mine: true, game: "Zelda", checked: 3, total: 10 }),
+	row("Gary", { game: "Metroid", checked: 80, total: 0, goal_status: 30 }),
+	row("Ada", { mine: true, game: "Kirby", checked: 9, total: 10 }),
+	row("Cleo", { game: "Zelda", checked: 50, total: 100, last_activity: 9 }),
+];
+const names = (r: SlotRow[]) => r.map((s) => s.name);
+const KEYS: SortKey[] = [
+	"player",
+	"game",
+	"done",
+	"percent",
+	"goal",
+	"activity",
+];
+
+test("your slots stay first for every key and direction", () => {
+	for (const key of KEYS)
+		for (const dir of ["asc", "desc"] as const) {
+			const sorted = sortRows(rows, key, dir);
+			expect(
+				sorted.slice(0, 2).every((s) => s.mine),
+				`${key} ${dir}`,
+			).toBe(true);
+			expect(sorted).toHaveLength(rows.length);
+		}
+});
+
+test("player sorts by name both ways", () => {
+	expect(names(sortRows(rows, "player", "asc"))).toEqual([
+		"Ada",
+		"Misty",
+		"Ash",
+		"Brock",
+		"Cleo",
+		"Gary",
+	]);
+	expect(names(sortRows(rows, "player", "desc"))).toEqual([
+		"Misty",
+		"Ada",
+		"Gary",
+		"Cleo",
+		"Brock",
+		"Ash",
+	]);
+});
+
+test("ties break by player ascending, whatever the direction", () => {
+	expect(names(sortRows(rows, "game", "asc")).slice(2)).toEqual([
+		"Ash",
+		"Gary",
+		"Brock",
+		"Cleo",
+	]);
+	expect(names(sortRows(rows, "game", "desc")).slice(2)).toEqual([
+		"Brock",
+		"Cleo",
+		"Ash",
+		"Gary",
+	]);
+});
+
+test("done sorts by checked count", () => {
+	expect(names(sortRows(rows, "done", "desc"))).toEqual([
+		"Ada",
+		"Misty",
+		"Gary",
+		"Brock",
+		"Cleo",
+		"Ash",
+	]);
+});
+
+test("percent sorts by checked/total, a zero total counting as null", () => {
+	expect(names(sortRows(rows, "percent", "asc"))).toEqual([
+		"Misty",
+		"Ada",
+		"Ash",
+		"Brock",
+		"Cleo",
+		"Gary",
+	]);
+	expect(names(sortRows(rows, "percent", "desc"))).toEqual([
+		"Ada",
+		"Misty",
+		"Ash",
+		"Brock",
+		"Cleo",
+		"Gary",
+	]);
+});
+
+test("nulls go last in both directions", () => {
+	for (const dir of ["asc", "desc"] as const) {
+		expect(names(sortRows(rows, "goal", dir)).slice(-2)).toEqual([
+			"Ash",
+			"Cleo",
+		]);
+		expect(names(sortRows(rows, "activity", dir)).slice(-2)).toEqual([
+			"Brock",
+			"Gary",
+		]);
+	}
+	expect(names(sortRows(rows, "activity", "desc")).slice(2, 4)).toEqual([
+		"Cleo",
+		"Ash",
+	]);
+});
+
+test("sort is saved and restored, defaulting to player ascending", () => {
+	const map = new Map<string, string>();
+	const store = {
+		getItem: (k: string) => map.get(k) ?? null,
+		setItem: (k: string, v: string) => void map.set(k, v),
+	};
+	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+	saveSort({ key: "percent", dir: "desc" }, store);
+	expect(loadSort(store)).toEqual({ key: "percent", dir: "desc" });
+	map.set("overview_sort", '{"key":"bogus","dir":"up"}');
+	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+	map.set("overview_sort", "not json");
+	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+});

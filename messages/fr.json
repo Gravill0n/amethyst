@@ -64,5 +64,9 @@
 	"overview_goal_connected": "Connecté",
 	"overview_goal_ready": "Prêt",
 	"overview_goal_playing": "En jeu",
-	"overview_goal_goal": "Terminé"
+	"overview_goal_goal": "Terminé",
+	"overview_col_items": "Objets reçus",
+	"overview_items": "{count} · {item} de {sender}",
+	"overview_group_mine": "Vos emplacements",
+	"overview_group_others": "Autres joueurs"
 }
