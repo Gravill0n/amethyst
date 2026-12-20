@@ -6,12 +6,16 @@ import {
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
+import { LanguageSwitch } from "./LanguageSwitch.tsx";
+import { m } from "./paraglide/messages.js";
+import { getLocale } from "./paraglide/runtime.js";
 
 // Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
 const rootRoute = createRootRoute({
 	component: () => (
-		<header className="p-4">
-			<h1 className="text-2xl font-semibold">Amethyst</h1>
+		<header className="flex items-center justify-between p-4">
+			<h1 className="text-2xl font-semibold">{m.app_title()}</h1>
+			<LanguageSwitch />
 		</header>
 	),
 });
@@ -23,6 +27,10 @@ declare module "@tanstack/react-router" {
 		router: typeof router;
 	}
 }
+
+// Client-rendered app: set <html lang> before mounting.
+// https://inlang.com/m/gerre34r/library-inlang-paraglideJs/vite
+document.documentElement.lang = getLocale();
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root not found");

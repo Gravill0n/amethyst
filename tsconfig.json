@@ -15,6 +15,7 @@
 		"noUnusedParameters": true,
 		"noFallthroughCasesInSwitch": true,
 		"allowImportingTsExtensions": true,
+		"allowJs": true,
 		"erasableSyntaxOnly": true,
 		"resolveJsonModule": true
 	},
