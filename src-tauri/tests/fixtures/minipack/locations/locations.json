@@ -1,0 +1,33 @@
+[
+  {
+    "name": "Overworld",
+    "access_rules": ["sword", "bow"],
+    "visibility_rules": "map_on",
+    "children": [
+      {
+        "name": "Cave",
+        "access_rules": ["$has|lamp|2, [shield]", ["mode:2", "a,b"]],
+        "sections": [
+          { "name": "Chest", "item_count": 3 },
+          { "name": "Boss", "hosted_item": "boss_a, boss_b", "clear_as_group": true, "access_rules": ["{}"] },
+          { "name": "Odd", "access_rules": ["^$level|x,{@Overworld/Cave/Chest}", "^nope"] }
+        ],
+        "children": [
+          { "name": "​Inner", "sections": [{ "name": "​Item" }] }
+        ]
+      },
+      {
+        "name": "Town",
+        "sections": [{ "ref": "Cave/Chest" }, { "name": "Lost", "ref": "Nowhere/Chest" }]
+      }
+    ]
+  },
+  {
+    "name": "Forms",
+    "children": [
+      { "name": "Str", "access_rules": "sword", "sections": [{ "name": "S" }] },
+      { "name": "Arr", "access_rules": [["sword"]], "sections": [{ "name": "S" }] },
+      { "name": "Parent", "parent": "Overworld" }
+    ]
+  }
+]

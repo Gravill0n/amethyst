@@ -5,19 +5,24 @@
 //! case-insensitive and the first loaded item that can provide a code wins;
 //! watches fire synchronously, in registration order, after an item's state
 //! actually changed, with the watched code as the only argument.
+//! `FindObjectForCode` sends `@` codes only to locations (`@loc/sec` first, then
+//! `@loc`) and other codes only to items.
 
 use mlua::{
-    AppDataRefMut, Function, Lua, MetaMethod, Result, Table, UserData, UserDataMethods, Value,
+    AppDataRefMut, Function, IntoLua, Lua, MetaMethod, Result, Table, UserData, UserDataMethods,
+    Value,
 };
 
 use super::{record_unimplemented, stub};
 use crate::pack::Pack;
 use crate::pack::items::{Item, parse_items};
+use crate::pack::locations::Locations;
 
 /// Tracker data of one Lua state (stored as app data).
 struct TrackerState {
     pack: Pack,
     items: Vec<Item>,
+    locations: Locations,
     watches: Vec<Watch>,
 }
 
@@ -33,11 +38,13 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     lua.set_app_data(TrackerState {
         pack,
         items: Vec::new(),
+        locations: Locations::default(),
         watches: Vec::new(),
     });
     let g = lua.globals();
     let tracker: Table = g.get("Tracker")?;
     tracker.raw_set("AddItems", lua.create_function(add_items)?)?;
+    tracker.raw_set("AddLocations", lua.create_function(add_locations)?)?;
     tracker.raw_set(
         "ProviderCountForCode",
         lua.create_function(|lua, (_, code): (Value, String)| {
@@ -51,12 +58,21 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     tracker.raw_set(
         "FindObjectForCode",
         lua.create_function(|lua, (_, code): (Value, String)| {
-            // ponytail: linear scan per lookup; cache by code if it shows up in profiles.
-            Ok(state(lua)
-                .items
-                .iter()
-                .position(|i| i.can_provide(&code))
-                .map(ItemRef))
+            // ponytail: linear scans per lookup; cache by code if it shows up in profiles.
+            let st = state(lua);
+            if let Some(path) = code.strip_prefix('@') {
+                let sec = st.locations.find_section(path);
+                let loc = st.locations.find_location(path);
+                drop(st);
+                return match (sec, loc) {
+                    (Some(i), _) => SectionRef(i).into_lua(lua),
+                    (None, Some(i)) => LocationRef(i).into_lua(lua),
+                    _ => Ok(Value::Nil),
+                };
+            }
+            let item = st.items.iter().position(|i| i.can_provide(&code));
+            drop(st);
+            item.map(ItemRef).into_lua(lua)
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
@@ -81,6 +97,22 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
         }
         Err(e) => {
             eprintln!("Tracker:AddItems({path}) failed: {e}");
+            Ok(false)
+        }
+    }
+}
+
+fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
+    let text = state(lua).pack.read_text(&path);
+    match text.and_then(|t| state(lua).locations.add_json(&t)) {
+        Ok(unsupported) => {
+            for key in unsupported {
+                record_unimplemented(lua, &key);
+            }
+            Ok(true)
+        }
+        Err(e) => {
+            eprintln!("Tracker:AddLocations({path}) failed: {e}");
             Ok(false)
         }
     }
@@ -179,6 +211,61 @@ impl UserData for ItemRef {
             },
         );
     }
+}
+
+/// Lua handle to a location section (index into `Locations::sections`).
+/// Like PopTracker, a `ref` section is its own object here (`ChestCount` 0).
+struct SectionRef(usize);
+
+impl UserData for SectionRef {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
+            let st = state(lua);
+            let sec = &st.locations.sections[this.0];
+            Ok(match key.as_str() {
+                "ChestCount" => Value::Integer(sec.item_count),
+                "AvailableChestCount" => Value::Integer(sec.available_chest_count()),
+                "FullID" => Value::String(lua.create_string(&sec.full_id)?),
+                _ => {
+                    drop(st);
+                    unknown_prop(lua, &format!("LocationSection.{key}"))?
+                }
+            })
+        });
+        methods.add_meta_method(
+            MetaMethod::NewIndex,
+            |lua, this, (key, value): (String, Value)| {
+                if key != "AvailableChestCount" {
+                    record_unimplemented(lua, &format!("LocationSection.{key}"));
+                    return Ok(());
+                }
+                let n = lua
+                    .coerce_number(value)?
+                    .ok_or_else(|| mlua::Error::runtime("AvailableChestCount: number expected"))?;
+                // ponytail: no section-changed handlers yet (AddOnLocationSectionChangedHandler is not M0).
+                state(lua).locations.sections[this.0].set_available_chest_count(n as i64);
+                Ok(())
+            },
+        );
+    }
+}
+
+/// Lua handle to a location (index into `Locations::locations`).
+#[expect(dead_code, reason = "read by AccessibilityLevel (T6)")]
+struct LocationRef(usize);
+
+impl UserData for LocationRef {
+    fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        methods.add_meta_method(MetaMethod::Index, |lua, _, key: String| {
+            unknown_prop(lua, &format!("Location.{key}"))
+        });
+    }
+}
+
+/// Records `full` and returns a no-op stub for it.
+fn unknown_prop(lua: &Lua, full: &str) -> Result<Value> {
+    record_unimplemented(lua, full);
+    Ok(Value::Function(stub(lua, full.to_owned())?))
 }
 
 #[cfg(test)]
@@ -323,5 +410,119 @@ mod items {
             .eval()
             .unwrap();
         assert_eq!(n, 0);
+    }
+}
+
+#[cfg(test)]
+mod locations {
+    use super::*;
+    use crate::lua::{api_usage, new_state};
+    use std::path::PathBuf;
+
+    fn minipack_state() -> Lua {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        let lua = new_state().unwrap();
+        install(&lua, Pack::open(&dir).unwrap()).unwrap();
+        let ok: bool = lua
+            .load(
+                r#"return Tracker:AddItems("items/items.json")
+                    and Tracker:AddLocations("locations/locations.json")"#,
+            )
+            .eval()
+            .unwrap();
+        assert!(ok);
+        lua
+    }
+
+    #[test]
+    fn section_lookup_exposes_counts_and_full_id() {
+        let lua = minipack_state();
+        let out: (i64, i64, String, String) = lua
+            .load(
+                r#"
+                local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                local inner = Tracker:FindObjectForCode("@Cave/\u{200b}Inner/\u{200b}Item")
+                return s.ChestCount, s.AvailableChestCount, s.FullID, inner.FullID
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(
+            out,
+            (
+                3,
+                3,
+                "Overworld/Cave/Chest".into(),
+                "Overworld/Cave/\u{200b}Inner/\u{200b}Item".into()
+            )
+        );
+    }
+
+    #[test]
+    fn available_chest_count_writes_are_clamped_and_shared() {
+        let lua = minipack_state();
+        let out: (i64, i64, i64) = lua
+            .load(
+                r#"
+                local a = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                local b = Tracker:FindObjectForCode("@Cave/Chest")
+                a.AvailableChestCount = a.AvailableChestCount - 1
+                local x = b.AvailableChestCount
+                b.AvailableChestCount = -5
+                local y = a.AvailableChestCount
+                a.AvailableChestCount = 99
+                return x, y, b.AvailableChestCount
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (2, 2, 3));
+    }
+
+    #[test]
+    fn at_codes_find_locations_and_never_items() {
+        let lua = minipack_state();
+        let out: (bool, bool, bool, bool) = lua
+            .load(
+                r#"
+                return Tracker:FindObjectForCode("@Overworld/Cave") ~= nil,
+                    Tracker:FindObjectForCode("@sword") == nil,
+                    Tracker:FindObjectForCode("Overworld/Cave/Chest") == nil,
+                    Tracker:FindObjectForCode("@Overworld/Cave/Nope") == nil
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (true, true, true, true));
+    }
+
+    #[test]
+    fn unknown_section_and_location_props_are_recorded_stubs() {
+        let lua = minipack_state();
+        lua.load(
+            r#"
+            local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+            local _ = s.Highlight
+            s.CapturedItem = 1
+            local _ = Tracker:FindObjectForCode("@Overworld").AccessibilityLevel
+            "#,
+        )
+        .exec()
+        .unwrap();
+        let u = api_usage(&lua).unimplemented;
+        assert!(u.contains("LocationSection.Highlight"));
+        assert!(u.contains("LocationSection.CapturedItem"));
+        assert!(u.contains("Location.AccessibilityLevel"));
+        assert!(u.contains("location parent"));
+    }
+
+    #[test]
+    fn add_locations_reports_missing_files() {
+        let lua = minipack_state();
+        let ok: bool = lua
+            .load(r#"return Tracker:AddLocations("locations/nope.json")"#)
+            .eval()
+            .unwrap();
+        assert!(!ok);
     }
 }

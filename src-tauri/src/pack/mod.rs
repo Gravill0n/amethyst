@@ -1,6 +1,7 @@
 //! PopTracker pack loading: manifest, variants, file resolution.
 
 pub mod items;
+pub mod locations;
 
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
