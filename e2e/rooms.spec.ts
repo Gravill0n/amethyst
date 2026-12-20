@@ -116,7 +116,9 @@ test("French pass shows no English", async ({ page }) => {
 	let text = (await page.locator("body").textContent()) ?? "";
 	for (const word of ENGLISH) expect(text).not.toContain(word);
 
+	// The first load opens the active room; go back to the list.
 	await page.goto("/?mockRooms=2&mockActive=1");
+	await page.getByRole("link", { name: "Retour aux salons" }).click();
 	const room1 = page.getByRole("listitem", { name: "Room 1" });
 	await expect(room1).toContainText("2 de vos emplacements");
 	await expect(room1).toContainText("Actif");

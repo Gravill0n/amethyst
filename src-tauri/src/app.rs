@@ -4,11 +4,13 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::Manager;
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::watch;
 
-use crate::room::{self, ProbeError, RoomProbe, RoomRunner};
+use crate::room::{self, Overview, ProbeError, RoomBanner, RoomProbe, RoomRunner};
 use crate::rooms::{self, ProbeSlot, Room, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
 
@@ -140,6 +142,68 @@ pub fn add_room(
     Ok(id)
 }
 
+/// Makes room `id` active (persisted) and starts it with `start(room, password)`. Returns `None`
+/// without calling `start` when the room has a password that can't be read: nothing connects and
+/// `current_overview` reports `PasswordUnavailable`. The caller stops any previous runner first.
+pub fn activate(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+    start: impl FnOnce(&Room, &str) -> RoomRunner,
+) -> Result<Option<RoomRunner>, String> {
+    let room = file
+        .rooms
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| format!("unknown room {id}"))?
+        .clone();
+    set_active(config_dir, file, Some(id.to_owned()))?;
+    let password = if room.has_password {
+        // `NoEntry` and `Unavailable` both mean we can't connect.
+        match secrets.get(id) {
+            Ok(Some(pw)) => pw,
+            _ => return Ok(None),
+        }
+    } else {
+        String::new()
+    };
+    Ok(Some(start(&room, &password)))
+}
+
+/// Persists `active`. `file` only changes once `rooms.json` is written.
+pub fn set_active(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    active: Option<RoomId>,
+) -> Result<(), String> {
+    let mut next = file.clone();
+    next.active = active;
+    rooms::save(&rooms_path(config_dir), &next).map_err(|e| {
+        eprintln!("could not save rooms.json: {e}");
+        "could not save rooms.json".to_owned()
+    })?;
+    *file = next;
+    Ok(())
+}
+
+/// The active room's overview: live from its runner, or (an active room with no runner) the
+/// password-unavailable state, with no rows since nothing is connected. `None` when no room is
+/// active. Holds because every path that sets `active` also activates (`activate`).
+pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option<Overview> {
+    let id = file.active.as_deref()?;
+    if let Some(r) = runner {
+        return Some(r.snapshot());
+    }
+    let room = file.rooms.iter().find(|r| r.id == id)?;
+    Some(Overview {
+        room_id: room.id.clone(),
+        seed_name: room.seed_name.clone(),
+        banner: Some(RoomBanner::PasswordUnavailable),
+        slots: vec![],
+    })
+}
+
 #[tauri::command]
 fn list_rooms(state: tauri::State<AppState>) -> RoomsState {
     rooms_state(&state.rooms.lock().unwrap())
@@ -169,17 +233,88 @@ async fn probe_room(
     room::probe(&server, &password, &slot).await
 }
 
-/// Sync command: runs on a blocking thread, as the keyring needs. Doesn't start any connection.
+/// Sync command: runs on a blocking thread, as the keyring needs. The new room becomes active, so
+/// it is started too.
 #[tauri::command]
-fn save_room(state: tauri::State<AppState>, input: SaveRoomInput) -> Result<RoomId, SaveError> {
+fn save_room(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    input: SaveRoomInput,
+) -> Result<RoomId, SaveError> {
     let mut file = state.rooms.lock().unwrap();
-    add_room(
+    let id = add_room(
         &state.config_dir,
         &mut file,
         &state.secrets,
         input,
         crate::ap::run_uuid(),
-    )
+    )?;
+    start_room(&app, &state, &mut file, &id).map_err(SaveError::Other)?;
+    Ok(id)
+}
+
+/// Stops any runner, then activates room `id` and streams its overview. Called with `state.rooms`
+/// locked (lock order: rooms, then runner). Must run on a blocking thread: it reads the keyring.
+fn start_room(
+    app: &AppHandle,
+    state: &AppState,
+    file: &mut RoomsFile,
+    id: &str,
+) -> Result<(), String> {
+    let mut runner = state.runner.lock().unwrap();
+    runner.take(); // dropping it closes its connections
+    let next = activate(&state.config_dir, file, &state.secrets, id, |room, pw| {
+        // `start` spawns tokio tasks, so it needs the runtime's context.
+        tauri::async_runtime::block_on(async { RoomRunner::start(room, pw, &state.cache_dir) })
+    })?;
+    if let Some(r) = &next {
+        emit_overviews(app.clone(), r.subscribe());
+    }
+    *runner = next;
+    Ok(())
+}
+
+/// Emits the full overview on every change, at most 4 times a second. Ends once the runner's slot
+/// tasks are gone (the watch channel closes).
+fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
+    tauri::async_runtime::spawn(async move {
+        while changed.changed().await.is_ok() {
+            let state = app.state::<AppState>();
+            let snapshot = state
+                .runner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(RoomRunner::snapshot);
+            if let Some(o) = snapshot
+                && let Err(e) = app.emit("overview", o)
+            {
+                eprintln!("could not emit overview: {e}");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
+/// Sync command: runs on a blocking thread, as the keyring needs.
+#[tauri::command]
+fn activate_room(app: AppHandle, state: tauri::State<AppState>, id: String) -> Result<(), String> {
+    let mut file = state.rooms.lock().unwrap();
+    start_room(&app, &state, &mut file, &id)
+}
+
+/// Closes every connection and clears the active room, so the next launch doesn't reconnect.
+#[tauri::command]
+fn disconnect_room(state: tauri::State<AppState>) -> Result<(), String> {
+    let mut file = state.rooms.lock().unwrap();
+    state.runner.lock().unwrap().take();
+    set_active(&state.config_dir, &mut file, None)
+}
+
+#[tauri::command]
+fn get_overview(state: tauri::State<AppState>) -> Option<Overview> {
+    let file = state.rooms.lock().unwrap();
+    current_overview(&file, state.runner.lock().unwrap().as_ref())
 }
 
 pub fn run() {
@@ -195,13 +330,24 @@ pub fn run() {
                 rooms,
                 runner: Mutex::new(None),
             });
+            // Auto-connect the persisted active room.
+            let state = app.state::<AppState>();
+            let mut file = state.rooms.lock().unwrap();
+            if let Some(id) = file.active.clone()
+                && let Err(e) = start_room(app.handle(), &state, &mut file, &id)
+            {
+                eprintln!("could not reconnect room {id}: {e}");
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             list_rooms,
             delete_room,
             probe_room,
-            save_room
+            save_room,
+            activate_room,
+            disconnect_room,
+            get_overview
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -406,6 +552,68 @@ mod tests {
             serde_json::to_string(&SaveError::Other("x".into())).unwrap(),
             r#"{"kind":"Other","detail":"x"}"#
         );
+    }
+
+    fn no_runner(_: &Room, _: &str) -> RoomRunner {
+        panic!("must not connect")
+    }
+
+    #[test]
+    fn activate_with_missing_or_unreadable_secret_connects_nothing() {
+        let dir = temp_dir("activate-nopw");
+        let mut secrets = MemoryStore::default();
+        for unavailable in [false, true] {
+            secrets.unavailable = unavailable;
+            let mut file = two_rooms();
+            file.active = None;
+            let runner = activate(&dir, &mut file, &secrets, "a", no_runner).unwrap();
+            assert!(runner.is_none());
+            assert_eq!(rooms::load(&rooms_path(&dir)).active.as_deref(), Some("a"));
+            let o = current_overview(&file, None).unwrap();
+            assert_eq!(o.room_id, "a");
+            assert_eq!(o.banner, Some(RoomBanner::PasswordUnavailable));
+            assert!(o.slots.is_empty());
+        }
+    }
+
+    #[test]
+    fn activate_starts_the_room_with_its_password() {
+        let dir = temp_dir("activate");
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        let cache = temp_dir("activate-cache");
+        let mut file = two_rooms();
+        for (id, want) in [("a", "pw-a"), ("b", "")] {
+            let mut got = None;
+            let runner = activate(&dir, &mut file, &secrets, id, |room, pw| {
+                got = Some((room.id.clone(), pw.to_owned()));
+                // No slots: nothing is spawned, so no runtime is needed.
+                RoomRunner::start(room, pw, &cache)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(got, Some((id.to_owned(), want.to_owned())));
+            assert_eq!(file.active.as_deref(), Some(id));
+            let o = current_overview(&file, Some(&runner)).unwrap();
+            assert_eq!((o.room_id.as_str(), o.banner), (id, None));
+        }
+    }
+
+    #[test]
+    fn activate_of_unknown_room_fails_and_keeps_active() {
+        let dir = temp_dir("activate-unknown");
+        let mut file = two_rooms();
+        assert!(activate(&dir, &mut file, &MemoryStore::default(), "zzz", no_runner).is_err());
+        assert_eq!(file, two_rooms());
+    }
+
+    #[test]
+    fn disconnect_clears_active_and_overview() {
+        let dir = temp_dir("disconnect");
+        let mut file = two_rooms();
+        set_active(&dir, &mut file, None).unwrap();
+        assert_eq!(rooms::load(&rooms_path(&dir)).active, None);
+        assert_eq!(current_overview(&file, None), None);
     }
 
     #[test]

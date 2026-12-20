@@ -17,7 +17,7 @@ import {
 	SlotRow,
 	saveRoom,
 } from "./ipc.ts";
-import { createMock } from "./mock/ipc.ts";
+import { createMock, seedMock } from "./mock/ipc.ts";
 
 // mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
 beforeAll(() => {
@@ -210,4 +210,27 @@ test("mock delete records the call and can report an unavailable keyring", async
 	expect(RoomsState.parse(await mock.handle("list_rooms", {})).rooms).toEqual(
 		[],
 	);
+});
+
+test("mock banner param and state round trip", async () => {
+	const mock = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockBanner=PasswordRejected"),
+	);
+	const o = Overview.parse(await mock.handle("get_overview", {}));
+	expect(o.banner).toBe("PasswordRejected");
+	expect(o.slots).toHaveLength(12);
+	expect(
+		seedMock(new URLSearchParams("mockRooms=1&mockBanner=nope")).banner,
+	).toBeNull();
+
+	const state = seedMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	await createMock(new URLSearchParams(), state).handle("disconnect_room", {});
+	const restored = createMock(
+		new URLSearchParams(),
+		JSON.parse(JSON.stringify(state)),
+	);
+	expect(await restored.handle("get_overview", {})).toBeNull();
+	expect(await restored.handle("list_rooms", {})).toMatchObject({
+		active: null,
+	});
 });

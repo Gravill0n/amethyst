@@ -2,9 +2,9 @@ import {
 	createRootRoute,
 	createRoute,
 	createRouter,
-	Link,
 	Outlet,
 	RouterProvider,
+	redirect,
 } from "@tanstack/react-router";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -13,6 +13,7 @@ import { listRooms } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
+import { loadOverview, RoomOverview } from "./routes/room.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 
@@ -29,10 +30,20 @@ const rootRoute = createRootRoute({
 	),
 });
 
+// Only a launch at `/` jumps to the active room, so "Back to rooms" still shows the list.
+let launchAtRoot = location.pathname === "/";
+
 const roomsRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/",
-	loader: listRooms,
+	loader: async () => {
+		const state = await listRooms();
+		const launch = launchAtRoot;
+		launchAtRoot = false;
+		if (launch && state.active)
+			throw redirect({ to: "/room/$id", params: { id: state.active } });
+		return state;
+	},
 	component: RoomList,
 	errorComponent: () => (
 		<p role="alert" className="p-4">
@@ -40,18 +51,6 @@ const roomsRoute = createRoute({
 		</p>
 	),
 });
-
-// Placeholder: Task 14 fills the room overview.
-function Placeholder({ text }: { text: string }) {
-	return (
-		<main className="mx-auto max-w-3xl p-4">
-			<p>{text}</p>
-			<Link to="/" className="text-sm underline">
-				{m.rooms_back()}
-			</Link>
-		</main>
-	);
-}
 
 const setupRoute = createRoute({
 	getParentRoute: () => rootRoute,
@@ -62,7 +61,13 @@ const setupRoute = createRoute({
 const roomRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id",
-	component: () => <Placeholder text={m.room_placeholder()} />,
+	loader: ({ params }) => loadOverview(params.id),
+	component: RoomOverview,
+	errorComponent: () => (
+		<p role="alert" className="p-4">
+			{m.overview_load_failed()}
+		</p>
+	),
 });
 
 const router = createRouter({
