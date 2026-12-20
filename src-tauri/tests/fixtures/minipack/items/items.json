@@ -1,0 +1,32 @@
+[
+  { "name": "Sword", "type": "toggle", "img": "images/sword.png", "codes": "sword" },
+  { "name": "Shield", "type": "toggle", "codes": "shield, Mirror_Shield", "initial_active_state": true },
+  {
+    "name": "Bow",
+    "type": "progressive",
+    "allow_disabled": false,
+    "initial_stage_idx": 1,
+    "stages": [
+      { "name": "Bow", "codes": "bow" },
+      { "name": "Silver Bow", "codes": "silver_bow" }
+    ]
+  },
+  {
+    "name": "Mode",
+    "type": "progressive",
+    "allow_disabled": false,
+    "loop": true,
+    "codes": "mode",
+    "initial_stage_idx": 9,
+    "stages": [
+      { "codes": "mode_a", "inherit_codes": false },
+      { "codes": "mode_b", "inherit_codes": false }
+    ]
+  },
+  {
+    "name": "Gloves",
+    "type": "progressive",
+    "stages": [{ "codes": "glove1" }, { "codes": "glove2" }]
+  },
+  { "name": "Rupees", "type": "consumable", "codes": "rupee" }
+]

@@ -1,0 +1,249 @@
+//! One loaded PopTracker pack: a sandboxed Lua state that ran the pack's `scripts/init.lua`.
+//!
+//! Like PopTracker, a failing script does not stop loading: errors are logged and kept
+//! ([`PackEngine::errors`]), and the engine is returned anyway.
+
+use std::collections::BTreeMap;
+
+use mlua::{Lua, Result};
+
+use crate::ap::protocol::ClientMessage;
+use crate::ap::session::HandlerEvent;
+use crate::lua::{self, ApiUsage, archipelago, scripthost, tracker};
+use crate::pack::Pack;
+use crate::pack::rules::AccessibilityLevel;
+
+/// A section as Lua reads it: `.AccessibilityLevel` and `.AvailableChestCount`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SectionState {
+    pub level: AccessibilityLevel,
+    pub available: i64,
+}
+
+/// Every section and location by full ID (`Location/Child/Section`), sorted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Snapshot {
+    pub sections: BTreeMap<String, SectionState>,
+    /// A location's `.AccessibilityLevel` (its own rules; never `Cleared`).
+    pub locations: BTreeMap<String, AccessibilityLevel>,
+}
+
+pub struct PackEngine {
+    lua: Lua,
+}
+
+impl PackEngine {
+    /// Creates a fresh state for `pack` (its selected variant) and runs `scripts/init.lua`.
+    /// Only a broken Lua runtime is an `Err`; pack script errors land in [`Self::errors`].
+    pub fn load(pack: Pack) -> Result<PackEngine> {
+        let lua = lua::new_state()?;
+        tracker::install(&lua, pack.clone())?;
+        scripthost::install(&lua, pack.clone())?;
+        archipelago::install(&lua)?;
+        scripthost::load_script(&lua, &pack, "scripts/init.lua");
+        Ok(PackEngine { lua })
+    }
+
+    pub fn lua(&self) -> &Lua {
+        &self.lua
+    }
+
+    /// Pack script errors so far (failed `LoadScript`, watch callbacks, rule functions).
+    pub fn errors(&self) -> Vec<String> {
+        lua::script_errors(&self.lua)
+    }
+
+    pub fn api_usage(&self) -> ApiUsage {
+        lua::api_usage(&self.lua)
+    }
+
+    /// The connected slot, as `Archipelago.TeamNumber`/`PlayerNumber` read it (-1 before).
+    /// Call it before dispatching that connection's `Clear`, like apclientpp does.
+    pub fn set_slot(&self, team: i64, slot: i64) {
+        archipelago::set_slot(&self.lua, team, slot)
+    }
+
+    /// Runs the pack's Archipelago handlers for `event` (errors land in [`Self::errors`]).
+    pub fn dispatch(&self, event: &HandlerEvent) {
+        archipelago::dispatch(&self.lua, event)
+    }
+
+    /// Packets the pack queued with `Archipelago:Get`/`SetNotify`, for the caller to send.
+    pub fn take_outgoing(&self) -> Vec<ClientMessage> {
+        archipelago::take_outgoing(&self.lua)
+    }
+
+    pub fn watch_count(&self) -> usize {
+        tracker::watch_count(&self.lua)
+    }
+
+    /// All sections and locations with current levels.
+    pub fn snapshot(&self) -> Snapshot {
+        tracker::snapshot(&self.lua)
+    }
+
+    /// The section a `@` code (e.g. a `LOCATION_MAPPING` entry, possibly a partial
+    /// path) finds via `Tracker:FindObjectForCode`; `None` if it finds no section.
+    pub fn section_for_code(&self, code: &str) -> Option<SectionState> {
+        tracker::section_for_code(&self.lua, code)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn minipack() -> Pack {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        Pack::open(&dir).unwrap()
+    }
+
+    fn global<T: mlua::FromLua>(e: &PackEngine, expr: &str) -> T {
+        e.lua().load(format!("return {expr}")).eval().unwrap()
+    }
+
+    #[test]
+    fn load_runs_variant_init_with_its_module_name() {
+        let e = PackEngine::load(minipack()).unwrap();
+        assert_eq!(global::<String>(&e, "INIT_MODULE"), "init");
+        assert_eq!(e.watch_count(), 1);
+        assert!(global::<bool>(
+            &e,
+            "Tracker:ProviderCountForCode('shield') == 1"
+        ));
+    }
+
+    #[test]
+    fn load_script_returns_false_for_missing_and_failing_files() {
+        let e = PackEngine::load(minipack()).unwrap();
+        let loaded: (bool, bool, bool, bool) = e
+            .lua()
+            .load("return LOADED.logic, LOADED.missing, LOADED.broken, BROKEN_RAN")
+            .eval()
+            .unwrap();
+        assert_eq!(loaded, (true, false, false, true));
+        let errors = e.errors();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors[0].contains("scripts/missing.lua"));
+        assert!(errors[1].contains("broken on purpose"));
+    }
+
+    #[test]
+    fn variant_without_own_init_runs_root_init() {
+        let pack = minipack().with_variant("items_only").unwrap();
+        // The root init only returns a value: nothing loaded, nothing failed.
+        let e = PackEngine::load(pack).unwrap();
+        assert!(e.errors().is_empty());
+        assert_eq!(e.watch_count(), 0);
+    }
+
+    #[test]
+    fn tracker_flags_are_plain_properties() {
+        let e = PackEngine::load(minipack()).unwrap();
+        let out: (bool, bool, bool, bool, bool, bool) = e
+            .lua()
+            .load(
+                r#"
+                local a = Tracker.AllowDeferredLogicUpdate
+                local b = Tracker.BulkUpdate
+                Tracker.BulkUpdate = 1
+                local c = Tracker.BulkUpdate
+                Tracker.BulkUpdate = 0
+                local d = Tracker.BulkUpdate
+                Tracker.BulkUpdate = "x"
+                local f = Tracker.BulkUpdate
+                Tracker.AllowDeferredLogicUpdate = nil
+                return a, b, c, d, f, Tracker.AllowDeferredLogicUpdate
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (true, false, true, false, true, false));
+    }
+
+    #[test]
+    fn deferred_logic_update_defaults_on_for_ap_variants_only() {
+        let off = PackEngine::load(minipack().with_variant("items_only").unwrap()).unwrap();
+        assert!(!global::<bool>(&off, "Tracker.AllowDeferredLogicUpdate"));
+    }
+
+    #[test]
+    fn other_tracker_keys_still_store_and_guard() {
+        let e = PackEngine::load(minipack()).unwrap();
+        let v: i64 = e
+            .lua()
+            .load("Tracker.Custom = 3; Tracker:OpenLink('x'); return Tracker.Custom")
+            .eval()
+            .unwrap();
+        assert_eq!(v, 3);
+        assert!(e.api_usage().unimplemented.contains("Tracker:OpenLink"));
+    }
+
+    #[test]
+    fn api_usage_records_implemented_calls_and_props() {
+        let e = PackEngine::load(minipack()).unwrap();
+        e.lua()
+            .load(r#"local _ = Tracker:FindObjectForCode("sword").Active"#)
+            .exec()
+            .unwrap();
+        let used = e.api_usage().used;
+        for name in [
+            "ScriptHost:LoadScript",
+            "ScriptHost:AddWatchForCode",
+            "Tracker:AddItems",
+            "Tracker:AddLocations",
+            "Tracker:AddMaps",
+            "Tracker:AddLayouts",
+            "Tracker:FindObjectForCode",
+            "Tracker.AllowDeferredLogicUpdate",
+            "JsonItem.Active",
+        ] {
+            assert!(used.contains(name), "{name} in {used:?}");
+        }
+        assert!(!used.contains("Tracker.BulkUpdate"));
+    }
+
+    #[test]
+    fn snapshot_matches_lua_reads_and_codes_resolve_like_find_object() {
+        let e = PackEngine::load(minipack()).unwrap();
+        e.lua()
+            .load(
+                r#"Tracker:FindObjectForCode("sword").Active = true
+                Tracker:FindObjectForCode("@Forms/Str/S").AvailableChestCount = 0"#,
+            )
+            .exec()
+            .unwrap();
+        let snap = e.snapshot();
+        let lua_view: (i64, i64) = e
+            .lua()
+            .load(
+                r#"local s = Tracker:FindObjectForCode("@Cave/Chest")
+                return s.AccessibilityLevel, s.AvailableChestCount"#,
+            )
+            .eval()
+            .unwrap();
+        let chest = snap.sections["Overworld/Cave/Chest"];
+        assert_eq!((chest.level as i64, chest.available), lua_view);
+        assert_eq!(e.section_for_code("@Cave/Chest"), Some(chest));
+        assert_eq!(
+            snap.sections["Forms/Str/S"],
+            SectionState {
+                level: AccessibilityLevel::Cleared,
+                available: 0
+            }
+        );
+        assert_eq!(snap.locations["Forms/Str"], AccessibilityLevel::Normal);
+        assert_eq!(e.section_for_code("@Forms/Str"), None, "a location");
+        assert_eq!(e.section_for_code("Forms/Str/S"), None, "no @");
+    }
+
+    #[test]
+    fn snapshot_reads_are_not_pack_usage() {
+        let e = PackEngine::load(minipack()).unwrap();
+        assert!(!e.snapshot().sections.is_empty());
+        e.section_for_code("@Cave/Chest").unwrap();
+        let used = e.api_usage().used;
+        assert!(!used.iter().any(|n| n.starts_with("Location")), "{used:?}");
+    }
+}

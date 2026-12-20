@@ -1,0 +1,11 @@
+﻿{
+  "name": "Minipack Tracker",
+  "game_name": "Pokémon Minipack",
+  "package_version": "0.1.0",
+  "package_uid": "minipack",
+  "variants": {
+    "items_only": { "display_name": "Items Only", "flags": [] },
+    "standard": { "display_name": "Map Tracker", "flags": ["ap"] },
+    "alt": { "display_name": "Alt Tracker", "flags": ["ap"] }
+  }
+}

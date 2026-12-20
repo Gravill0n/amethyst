@@ -1,0 +1,3640 @@
+{
+  "sections": {
+    "@Cities/Dewford Gym/Battle Girl Jocelyn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Gym/Battle Girl Laura": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Gym/Battle Girl Lilith": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Gym/Black Belt Cristian": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Gym/Black Belt Takao": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Gym/Knuckle Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Dewford Gym/Leader Brawly": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Dewford Gym/Sailor Brenden": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Gym/TM08 from Brawly": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Town/Knuckle Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Dewford Town/Old Rod from Fisherman": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Dewford Town/Silk Scarf from Man in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Town/TM08 from Brawly": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Dewford Town/TM36 from Sludge Bomb Man": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Ever Grande City/Champion Wallace": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Ever Grande City/Elite Four Drake": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Ever Grande City/Elite Four Glacia": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Ever Grande City/Elite Four Phoebe": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Ever Grande City/Elite Four Sidney": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Fallarbor Town/Hidden Item in Crater": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Fallarbor Town/TM27 from Cozmo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree City/Feather Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Fortree City/TM10 from Hidden Power Lady": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Fortree City/TM40 from Winona": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Fortree City/Wingull Delivery Reward": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Fortree Gym/Bird Keeper Darius": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree Gym/Bird Keeper Edwardo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree Gym/Bird Keeper Humberto": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Fortree Gym/Bird Keeper Jared": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree Gym/Camper Flint": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree Gym/Feather Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Fortree Gym/Leader Winona": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree Gym/Picnicker Ashley": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Fortree Gym/TM40 from Winona": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lavaridge Gym/Battle Girl Danielle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/Cooltrainer Gerald": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/Heat Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lavaridge Gym/Hiker Eli": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/Kindler Axle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/Kindler Cole": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lavaridge Gym/Kindler Jace": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/Kindler Jeff": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/Kindler Keegan": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lavaridge Gym/Leader Flannery": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Gym/TM50 from Flannery": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Town/Charcoal from Man": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lavaridge Town/Go Goggles from Rival": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lavaridge Town/Heat Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lavaridge Town/Hidden Item in Springs": {
+      "level": 5,
+      "available": 1
+    },
+    "@Cities/Lavaridge Town/TM50 from Flannery": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lilycove City/Berry from Gentleman Above Ledges": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lilycove City/Hidden Item on Beach East": {
+      "level": 5,
+      "available": 1
+    },
+    "@Cities/Lilycove City/Hidden Item on Beach North": {
+      "level": 5,
+      "available": 1
+    },
+    "@Cities/Lilycove City/Hidden Item on Beach West": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lilycove City/Item on Peninsula": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lilycove City/Pokeblock Case from Contest Hall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Lilycove City/Rival Brendan or May": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Lilycove City/TM44 from Man in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Littleroot Town/Amulet Coin from Mom": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Littleroot Town/Aurora Ticket from Norman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Littleroot Town/Eon Ticket from Norman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Littleroot Town/Mystic Ticket from Norman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Littleroot Town/Old Sea Map from Norman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Littleroot Town/Pokeballs from Rival": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Littleroot Town/S.S. Ticket from Norman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/Acro Bike": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mauville City/Basement Key from Wattson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/Coin Case from Lady in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/Dynamo Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mauville City/HM06 from Rock Smash Guy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/Mach Bike": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/Rival Wally": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville City/TM24 from Wattson": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Mauville City/TM34 from Wattson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/Battle Girl Vivian": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/Bug Maniac Angelo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/Dynamo Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mauville Gym/Guitarist Kirk": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/Guitarist Shawn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/Leader Wattson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/TM34 from Wattson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mauville Gym/Youngster Ben": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep City/HM08 from Steven": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep City/Item": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mossdeep City/King's Rock from Boy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep City/Mind Badge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep City/Super Rod from Fisherman in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep City/TM04 from Tate & Liza": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Gentleman Clifford": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mossdeep Gym/Gentleman Nate": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Hex Maniac Kathleen": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Hex Maniac Sylvia": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mossdeep Gym/Leaders Tate & Liza": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Mind Badge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Psychic Blake": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mossdeep Gym/Psychic Hannah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Psychic Macey": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Psychic Maura": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mossdeep Gym/Psychic Nicholas": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Psychic Preston": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/Psychic Samantha": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Mossdeep Gym/Psychic Virgil": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Mossdeep Gym/TM04 from Tate & Liza": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Oldale Town/Gift from Shop Tutorial": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Pacifidlog Town/TM21 from Man in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Pacifidlog Town/TM27 from Man in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg City/Balance Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Petalburg City/HM03 from Wally's Uncle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg City/Hidden Item Past Pond South": {
+      "level": 5,
+      "available": 1
+    },
+    "@Cities/Petalburg City/Item Past Pond North": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg City/Item Past Pond South": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg City/TM42 from Norman": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Petalburg Gym/Balance Badge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Petalburg Gym/Cooltrainer Alexia": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg Gym/Cooltrainer Berke": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg Gym/Cooltrainer George": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Petalburg Gym/Cooltrainer Jody": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg Gym/Cooltrainer Mary": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg Gym/Cooltrainer Parker": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Petalburg Gym/Cooltrainer Randall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg Gym/Leader Norman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Petalburg Gym/TM42 from Norman": {
+      "level": 7,
+      "available": 0
+    },
+    "@Cities/Rustboro City/Exp. Share from Mr. Stone": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Gift from Boy in Apartments": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Gift from Devon Employee": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/HM01 from Cutter's House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Item Behind Fences": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Letter from Mr. Stone": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Quick Claw from School Teacher": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Rival Brendan or May": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/Stone Badge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro City/TM39 from Roxanne": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro Gym/Hiker Marc": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro Gym/Leader Roxanne": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro Gym/Stone Badge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro Gym/TM39 from Roxanne": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro Gym/Youngster Josh": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Rustboro Gym/Youngster Tommy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Slateport City/Deep Sea Scale from Capt. Stern": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Slateport City/Deep Sea Tooth from Capt. Stern": {
+      "level": 0,
+      "available": 1
+    },
+    "@Cities/Slateport City/Powder Jar from Lady in Market": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Slateport City/Soothe Bell from Woman in Fan Club": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Slateport City/TM41 from Sailor in Battle Tent": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Slateport City/TM46 from Aqua Grunt in Museum": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Slateport City/Team Aqua Grunts": {
+      "level": 6,
+      "available": 2
+    },
+    "@Cities/Sootopolis City/Berries from Girl on Grass": {
+      "level": 6,
+      "available": 2
+    },
+    "@Cities/Sootopolis City/HM07 from Wallace": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis City/Rain Badge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis City/TM03 from Juan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis City/TM31 from Black Belt in House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Beauty Bridget": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Beauty Connie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Beauty Olivia": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Beauty Tiffany": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Lady Brianna": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Lady Daphne": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Lass Andrea": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Lass Crissy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Leader Juan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Pokefan Annika": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Pokefan Bethany": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/Rain Badge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Sootopolis Gym/TM03 from Juan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Cities/Verdanturf Town/TM45 from Woman in Battle Tent": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Beauty Thalia": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Item in East Side Northwest Room": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Item in West Side North Room": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Ruin Maniac Garrison": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Tuber Charlie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Tuber Jani": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Young Couple Kira & Dan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/1F - Youngster Demetrius": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/B1F - Item in North Rooms": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/B1F - Item in South Rooms": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/B1F - Item in Storage Room": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/B1F - Sailor Duncan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/Captain's Office Key": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Item in Room 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Item in Room 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Item in Room 6": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Room 1 Key": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Room 2 Key": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Room 4 Key": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Room 6 Key": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Abandoned Ship/HF - Scanner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Fiery Path/Item Behind Boulders 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Fiery Path/Item Behind Boulders 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/1F - HM05 from Hiker": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/1F - Item Before Ladder": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/1F - TM47 from Steven": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/B1F - Item in Alcove": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/B2F - Hidden Item After Crumbling Floor": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/B2F - Hidden Item on Platform": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/B2F - Item After Crumbling Floor": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Granite Cave/B2F - Item After Mud Slope": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Dragon Tamer Nicolas": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Item Before Steven's Cave": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Item Below Waterfall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Item Northeast": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Item West": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Old Couple John & Jay": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/1F - Rival Steven": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Meteor Falls/B1F - Item in North Cave": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/1F - Cleanse Tag from Woman in NE Corner": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/2F - Black Belt Zander": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/2F - Hex Maniac Leah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/2F - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/2F - Pokemaniac Mark": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/2F - Young Couple Dez & Luke": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/3F - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/3F - Pokemon Breeder Gabrielle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/3F - Psychic Kayla": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/3F - Psychic William": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/4F - Hex Maniac Tasha": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/4F - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/5F - Black Belt Atsushi": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/5F - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/6F - Hex Maniac Valerie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/6F - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/6F - Psychic Cedric": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Exterior - Hidden Item First Grave": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Exterior - Hidden Item Second Grave": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Exterior - Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Exterior - Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Hidden Item Grave": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Hidden Item in Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Magma Emblem from Old Lady": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Team Aqua Grunt 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Mt. Pyre/Summit - Team Aqua Grunt 4": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/New Mauville/Item 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/New Mauville/Item 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/New Mauville/Item 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/New Mauville/Item 4": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/New Mauville/Item 5": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Bug Catcher James": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Bug Catcher Lyle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Gift from Devon Employee": {
+      "level": 7,
+      "available": 0
+    },
+    "@Dungeons/Petalburg Woods/Hidden Item After Grunt": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Hidden Item Past Tree North": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Hidden Item Past Tree South": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Hidden Item Southeast": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Item Northwest": {
+      "level": 7,
+      "available": 0
+    },
+    "@Dungeons/Petalburg Woods/Item Past Tree Northeast": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Item Past Tree South": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Item Southwest": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Miracle Seed from Lady": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Petalburg Woods/Team Aqua Grunt": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Rusturf Tunnel/HM04 from Tunneler": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Rusturf Tunnel/Hiker Mike": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Rusturf Tunnel/Item East": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Rusturf Tunnel/Item West": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Rusturf Tunnel/Recover Devon Goods": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Rusturf Tunnel/Team Aqua Grunt": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Gentleman Micah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Gentleman Thomas": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Hidden Item in Lower Deck Trash Can": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Lady Naomi": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Pokefan Colton": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Rich Boy Garret": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Sailor Leonard": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Sailor Phillip": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/TM49 from Thief": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/S.S. Tidal/Young Couple Lea & Jed": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/N - Item in Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/NE - Hidden Item East": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/NE - Hidden Item North": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/NE - Item on Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/NW - Item Behind Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/SE - Hidden Item in South Grass 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/SE - Hidden Item in South Grass 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/SE - Item in Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Safari Zone/SW - Item Behind Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 1 - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 1 - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 3 - Aqua Admin Shelly": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 3 - Team Aqua Grunt": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 4 - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 4 - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 9 - Aqua Leader Archie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Seafloor Cavern/Room 9 - Item Before Kyogre": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Shoal Cave/Entrance - Item on Ledge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Shoal Cave/Ice Room - Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Shoal Cave/Ice Room - Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Shoal Cave/Inner Room - Item in Center": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Shoal Cave/Lower Room - Focus Band from Black Belt": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Shoal Cave/Stairs Room - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Gift from Man": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 4": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 5": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 6": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Space Center/Team Magma Grunt 7": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/1F - Team Aqua Grunt": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Item in Center Room 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Item in Center Room 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Item in East Room": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Team Aqua Grunt 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B1F - Team Aqua Grunt 4": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B2F - Aqua Admin Matt": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B2F - Item in Long Hallway": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B2F - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B2F - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Aqua Hideout/B2F - Team Aqua Grunt 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/1F - Item on Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/1F - Team Magma Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/1F - Team Magma Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Item on East Platform": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Item on West Platform": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 4": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 5": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 6": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 7": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/2F - Team Magma Grunt 8": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/3F - Item After Groudon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/3F - Item Before Last Floor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/3F - Item in Drill Room": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/3F - Team Magma Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/3F - Team Magma Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/3F - Team Magma Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/4F - Item Before Groudon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/4F - Magma Admin Tabitha": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/4F - Magma Leader Maxie": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/4F - Team Magma Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/4F - Team Magma Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Team Magma Hideout/4F - Team Magma Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Cooltrainer Albert": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Cooltrainer Edgar": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Cooltrainer Hope": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Cooltrainer Katelynn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Cooltrainer Quincy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Hidden Item on Southeast Ledge": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Item East": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Item on Southeast Ledge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/1F - Rival Wally": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Cooltrainer Halle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Cooltrainer Michelle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Cooltrainer Mitchell": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Cooltrainer Samuel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Cooltrainer Shannon": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Item Behind Boulders": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B1F - Item on Northeast Ledge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Cooltrainer Caroline": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Cooltrainer Dianne": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Cooltrainer Felix": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Cooltrainer Julie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Cooltrainer Owen": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Cooltrainer Vito": {
+      "level": 6,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Hidden Item Above Waterfall": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Hidden Item in Northeast Corner": {
+      "level": 5,
+      "available": 1
+    },
+    "@Dungeons/Victory Road/B2F - Item Above Waterfall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Islands/Artisan Cave/1F - Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Islands/Artisan Cave/B1F - Hidden Item 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Islands/Artisan Cave/B1F - Hidden Item 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Islands/Artisan Cave/B1F - Hidden Item 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Islands/Artisan Cave/B1F - Hidden Item 4": {
+      "level": 0,
+      "available": 1
+    },
+    "@Islands/Artisan Cave/B1F - Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Islands/Navel Rock/Hidden Item Sacred Ash": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Camper Ethan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Hidden Item in Corner": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Hidden Item in Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Hiker Eric": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Item Below Hideout": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Picnicker Autumn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Picnicker Diana": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Jagged Pass/Triathlete Julio": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Beauty Melissa": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Beauty Sheila": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Beauty Shirley": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Expert Shelby": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Hiker Sawyer": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Magma Admin Tabitha": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Magma Leader Maxie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Meteorite from Machine": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Team Magma Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Mt. Chimney/Team Magma Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 102/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 102/Bug Catcher Rick": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 102/Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 102/Lass Tiana": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 102/Youngster Allen": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 102/Youngster Calvin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Aroma Lady Daisy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 103/Black Belt Rhett": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 103/Fisherman Andrew": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Guitarist Marcos": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Item Near Berries": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 103/Item in Tree Maze": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Pokefan Miguel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Rival Brendan or May": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 103/Swimmer Isabelle": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Swimmer Pete": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 103/Twins Amy & Liv": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 North/Berry Trees Flower Shop": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 104 North/Berry Trees North": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 104 North/Berry from Girl in Flower Shop": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Fisherman Ivan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Gift from Woman Near Berries": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Hidden Item Behind Flower Shop 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 North/Hidden Item Behind Flower Shop 2": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Item Behind Flower Shop": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Item Behind Tree": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 North/Item East Past Pond": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Lass Haley": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Rich Boy Winston": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/TM09 from Boy": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 North/Twins Gina & Mina": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/Wailmer Pail from Flower Shop Lady": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 North/White Herb from Lady Near Flower Shop": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 South/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 104 South/Fisherman Darian": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 South/Hidden Item on Beach 1": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 104 South/Hidden Item on Beach 2": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 South/Hidden Item on Beach 3": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 104 South/Item Near Briney on Ledge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 104 South/Lady Cindy": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 104 South/Youngster Billy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 105/Bird Keeper Josue": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 105/Hidden Item Between Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 105/Hidden Item on Small Island": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 105/Item on Island": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 105/Ruin Maniac Andres": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 105/Ruin Maniac Foster": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 105/Swimmer Beverly": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 105/Swimmer Dominik": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 105/Swimmer Imani": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 105/Swimmer Luis": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 106/Fisherman Elliot": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 106/Fisherman Ned": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 106/Hidden Item on Beach 1": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 106/Hidden Item on Beach 2": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 106/Hidden Item on Beach 3": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 106/Item on West Beach": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 106/Swimmer Douglas": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 106/Swimmer Kyla": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 107/Sis and Bro Lisa & Ray": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 107/Swimmer Beth": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 107/Swimmer Darrin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 107/Swimmer Denise": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 107/Swimmer Tony": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 107/Triathlete Camron": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 108/Cooltrainer Carolina": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 108/Hidden Item on Rock": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 108/Item Between Trainers": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 108/Sailor Cory": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 108/Swimmer Jerome": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 108/Swimmer Matthew": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 108/Swimmer Missy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 108/Swimmer Tara": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Beauty Johanna": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Bird Keeper Elijah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Fisherman Carter": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Hidden Item in Front of Couple": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 109/Hidden Item on Beach Behind Old Man": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 109/Hidden Item on Beach Southeast": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Hidden Item on Beach Southwest": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 109/Hidden Item on Beach Under Umbrella": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 109/Hidden Item on Beach West": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Item on Beach": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Item on Island": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Sailor Dwayne": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Sailor Edmond": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Sailor Huey": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Seashore House Reward": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Soft Sand from Tuber": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Swimmer Alice": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Swimmer David": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Tuber Austina": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Tuber Chandler": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Tuber Gwen": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Tuber Hailey": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Tuber Lola": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Tuber Ricky": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 109/Tuber Simon": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 109/Young Couple Mel & Paul": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 110/Collector Edwin": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Fisherman Dale": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Guitarist Joseph": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Hidden Item Behind Two Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Hidden Item North of Rival": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 110/Hidden Item South of Berries": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 110/Hidden Item South of Rival": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Item South of Berries": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Item South of Rival": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Item on Island": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Itemfinder from Rival": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Pokefan Isabel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Pokefan Kaleb": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Psychic Edward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Psychic Jaclyn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Rival Brendan or May": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Triathlete Abigail": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Triathlete Alyssa": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Triathlete Anthony": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Triathlete Benjamin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Triathlete Jacob": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 110/Triathlete Jasmine": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 110/Youngster Timmy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Camper Beau": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 Desert/Camper Branden": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Camper Drew": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Hidden Item Behind Tower": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Hidden Item on Rock 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Hidden Item on Rock 2": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 Desert/Item Near Tower": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Item South": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Picnicker Becky": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 Desert/Picnicker Celia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Picnicker Heidi": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 Desert/Ruin Maniac Bryan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 111 Desert/Ruin Maniac Dusty": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 North/Berry Trees East": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 North/Berry Trees West": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 North/Berry from Girl Near Berry Trees": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 North/Black Belt Daisuke": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 North/Cooltrainer Brooke": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 North/Cooltrainer Wilton": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 North/TM43 from Man Near Tree": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Aroma Lady Celina": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Camper Travis": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 South/Camper Tyron": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Item Near Winstrates": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 South/Item West of Pond Near Winstrates": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Kindler Hayden": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Picnicker Bianca": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Picnicker Irene": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Winstrate Family Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Winstrate Vicky": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 111 South/Winstrate Victor": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Winstrate Victoria": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 111 South/Winstrate Vivi": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 112/Aroma Lady Shayla": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 112/Berry Trees": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 112/Camper Larry": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 112/Hiker Brice": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 112/Hiker Trent": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 112/Item on Ledges": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 112/Kindler Bryant": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 112/Picnicker Carol": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Bird Keeper Coby": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 113/Camper Lawrence": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Hidden Item Mound Between Trainers": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 113/Hidden Item Mound West of Three Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 113/Hidden Item Mound West of Workshop": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 113/Item Near Fallarbor South": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Item Past Three Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 113/Item on Ledge": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Ninja Boy Lao": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Ninja Boy Lung": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 113/Parasol Lady Madeline": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Picnicker Sophie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Pokemaniac Wyatt": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 113/Soot Sack from Glass Blower": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Twins Tori & Tia": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 113/Youngster Dillon": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 113/Youngster Jaylen": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 114/Berry from Man Near House": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Camper Shane": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 114/Fisherman Claude": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Fisherman Kai": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Fisherman Nolan": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 114/Hidden Item Rock in Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 114/Hidden Item West of Bridge": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 114/Hiker Lenny": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 114/Hiker Lucas": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Item Above Waterfall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Item Behind Smashable Rock": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 114/Item Between Trainers": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Kindler Bernie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Picnicker Angelina": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 114/Picnicker Charlotte": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Picnicker Nancy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/Pokemaniac Steve": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 114/Sr. and Jr. Tyra & Ivy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/TM05 from Roaring Man": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 114/TM28 from Fossil Maniac's Brother": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 115/Battle Girl Cyndy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Battle Girl Helene": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Berry Trees Behind Smashable Rock": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Berry Trees North": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 115/Black Belt Koichi": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Black Belt Nob": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 115/Collector Hector": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Expert Timothy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Hidden Item Behind Trainer on Beach": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 115/Item Behind Smashable Rock": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Item Near Mud Slope": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Item North Near Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 115/Item Past Mud Slope": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Item on Beach": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Item on Ledge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 115/Ninja Boy Jaiden": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Psychic Alix": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 115/Psychic Marlene": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 115/Triathlete Kyra": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 East/Hidden Item in East": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 116 East/Item in East": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Berry Trees": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 116 West/Bug Catcher Jose": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 116 West/Gift from Devon Researcher": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Hidden Item in Tree Maze": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 116 West/Hiker Clark": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Hiker Devan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Item Near Tunnel": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 116 West/Item in Grass": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Item in Tree Maze 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 116 West/Item in Tree Maze 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Lady Sarah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Lass Janice": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 116 West/Rich Boy Dawson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/School Kid Jerry": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/School Kid Karen": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 116 West/Youngster Joey": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 116 West/Youngster Johnson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Battle Girl Aisha": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 117/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 117/Bug Maniac Derek": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Hidden Item Behind Flower Patch": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 117/Item Behind Flower Patch": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 117/Item Behind Tree": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Pokemon Breeder Isaac": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Pokemon Breeder Lydia": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 117/Psychic Brandi": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Sr. and Jr. Anna & Meg": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Triathlete Dylan": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 117/Triathlete Maria": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 117/Triathlete Melina": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 118/Aroma Lady Rose": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 118/Berry Trees": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 118/Bird Keeper Chester": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 118/Bird Keeper Perry": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 118/Fisherman Barny": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 118/Fisherman Wade": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 118/Good Rod from Fisherman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 118/Guitarist Dalton": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 118/Hidden Item East on Rock": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 118/Hidden Item West on Rock": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 118/Item": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 118/Youngster Deandre": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Berry Trees Above Waterfall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Berry Trees North": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 119 North/Guitarist Fabian": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 North/HM02 from Rival": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Hidden Item Next to Waterfall": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 North/Hidden Item in East Tall Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Item Above North Waterfall 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 North/Item Above North Waterfall 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Item Near South Waterfall": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Item on River Bank": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Ninja Boy Hideo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 North/Ninja Boy Yasu": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 North/Rival Brendan or May": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Berry Trees South": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 119 South/Bird Keeper Hugh": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 South/Bird Keeper Phil": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Bug Catcher Doug": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Bug Catcher Greg": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 South/Bug Catcher Kent": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Bug Maniac Brent": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Bug Maniac Donald": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 South/Bug Maniac Taylor": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Fisherman Chris": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Hidden Item Across South Rail": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Hidden Item in South Tall Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Item Across River South": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Item East of Mud Slope": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 South/Item Near Mud Slope": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Item in South Tall Grass 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 South/Item in South Tall Grass 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Kindler Dayton": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 119 South/Ninja Boy Takashi": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Parasol Lady Rachel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Pokemon Ranger Catherine": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 119 South/Pokemon Ranger Jackson": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Battle Girl Callie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Berry Trees Pond": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 120/Berry Trees South": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 120/Berry Trees in Side Area": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 120/Berry from Lady Near Berry Trees": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Bird Keeper Colin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Bird Keeper Robert": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Bug Maniac Jeffrey": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Cooltrainer Jennifer": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Cooltrainer Leonel": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Devon Scope from Steven": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Hidden Item Behind Southwest Pool": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 120/Hidden Item Behind Trees": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Hidden Item in North Tall Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 120/Hidden Item in Tall Grass Maze": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 120/Item Behind Southwest Pool": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Item Near North Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 120/Item in North Puddles": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Item in Scorched Slab": {
+      "level": 0,
+      "available": 1
+    },
+    "@Routes/Route 120/Item in Tall Grass Maze": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Item in Tall Grass South": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Ninja Boy Keigo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Ninja Boy Riley": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Parasol Lady Angelica": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Parasol Lady Clarissa": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Pokemon Ranger Jenna": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 120/Pokemon Ranger Lorenzo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 120/Ruin Maniac Chip": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Berry Trees East": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 121 East/Cooltrainer Cristin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Cooltrainer Marcel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Gentleman Walter": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 121 East/Hidden Item Behind Tree": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Hidden Item in Maze 1": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Hidden Item in Maze 2": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Item Near Safari Zone": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Item in Maze 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Item in Maze 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Pokefan Vanessa": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Pokemon Breeder Myles": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Pokemon Breeder Pat": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 East/Sr. and Jr. Kate & Joy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 West/Beauty Jessica": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 121 West/Berry Trees West": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 121 West/Bug Maniac Cale": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 121 West/Hex Maniac Tammy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 121 West/Hidden Item West of Grunts": {
+      "level": 7,
+      "available": 0
+    },
+    "@Routes/Route 123 East/Berry Trees East 1-3": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 123 East/Berry Trees East 4-6": {
+      "level": 6,
+      "available": 3
+    },
+    "@Routes/Route 123 East/Bird Keeper Alberto": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Collector Ed": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Cooltrainer Braxton": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Cooltrainer Wendy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Expert Fredrick": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Guitarist Fernando": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Hex Maniac Kindra": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Hidden Item East Behind Tree 1": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Hidden Item East Behind Tree 2": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Hidden Item in North Path Grass": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Hidden Item on Rock Before Ledges": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Item on Ledges 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Item on Ledges 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Item on Ledges 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Item on Ledges 4": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Ninja Boy Jonas": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Parasol Lady Kayley": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Psychic Cameron": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/Psychic Jacki": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 East/TM19 from Girl near Berries": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Aroma Lady Violet": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Berries from Berry Master": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry Trees Berry Master 1 & 2": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry Trees Berry Master 11 & 12": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry Trees Berry Master 3 & 4": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry Trees Berry Master 5 & 6": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry Trees Berry Master 7 & 8": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry Trees Berry Master 9 & 10": {
+      "level": 6,
+      "available": 2
+    },
+    "@Routes/Route 123 West/Berry from Berry Master's Wife": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Bug Catcher Davis": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Cooltrainer Jazmyn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Hidden Item Behind House": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Item Below Ledges": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 123 West/Twins Miu & Yuki": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Item in Northeast Area": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Item in Northwest Area": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Item in Southwest Area": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Sis and Bro Lila & Roy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Swimmer Chad": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Swimmer Declan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Swimmer Grace": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Swimmer Jenny": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Swimmer Roland": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Swimmer Spencer": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Triathlete Isabella": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in Big Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in North Tunnel 1": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in North Tunnel 2": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in Small Area Middle": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in Small Area North": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in Small Area South": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 124/Underwater - Hidden Item in Tunnel Alcove": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 125/Bird Keeper Presley": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Expert Auron": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Item Between Trainers": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Sailor Ernest": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Sr. and Jr. Kim & Iris": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Swimmer Nolen": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Swimmer Sharon": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Swimmer Stan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 125/Swimmer Tanya": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Item in Separated Area": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Swimmer Barry": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Swimmer Brenda": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Swimmer Dean": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Swimmer Leonardo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Swimmer Nikki": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Swimmer Sienna": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Triathlete Isobel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Triathlete Pablo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item Northeast": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item Southeast": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item in North Alcove": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item in Northwest Alcove": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item in Southwest Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item in West Area 1": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item in West Area 2": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 126/Underwater - Hidden Item in West Area 3": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 127/Bird Keeper Aidan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Black Belt Koji": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Cooltrainer Athena": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Fisherman Henry": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Fisherman Jonah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Fisherman Roger": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Item Between Trainers": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Item East": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Item North": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Triathlete Camden": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Triathlete Donny": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 127/Underwater - Hidden Item in Center Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 127/Underwater - Hidden Item in East Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 127/Underwater - Hidden Item in Northeast Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 127/Underwater - Hidden Item in West Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 128/Cooltrainer Alexa": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Cooltrainer Ruben": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Fisherman Wayne": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Hidden Item Center Island": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 128/Hidden Item North Island": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 128/Hidden Item Southwest Island": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 128/Swimmer Carlee": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Swimmer Harrison": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Triathlete Isaiah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Triathlete Katelyn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 128/Underwater - Hidden Item in East Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 128/Underwater - Hidden Item in Small Area": {
+      "level": 5,
+      "available": 1
+    },
+    "@Routes/Route 129/Swimmer Clarence": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 129/Swimmer Reed": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 129/Swimmer Tisha": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 129/Triathlete Allison": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 129/Triathlete Chase": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 130/Berry Tree on Mirage Island": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 130/Swimmer Katie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 130/Swimmer Rodney": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 130/Swimmer Santiago": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Sis and Bro Reli & Ian": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Swimmer Herman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Swimmer Kara": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Swimmer Kevin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Swimmer Richard": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Swimmer Susie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 131/Triathlete Talia": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Black Belt Kiyo": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Cooltrainer Darcy": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Cooltrainer Jonathan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Expert Makayla": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Expert Paxton": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Fisherman Ronald": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Swimmer Dana": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 132/Swimmer Gilbert": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Bird Keeper Beck": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Cooltrainer Warren": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Expert Conor": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Expert Mollie": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Item 3": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Swimmer Debra": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Swimmer Franklin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 133/Swimmer Linda": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Battle Girl Reyna": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Bird Keeper Alex": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Black Belt Hitoshi": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Cooltrainer Marley": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Dragon Tamer Aaron": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Sailor Hudson": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Sailor Kelvin": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Swimmer Jack": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Route 134/Swimmer Laurel": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 1 - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 1 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 2 - Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 2 - Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 2 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 3 - Item 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 3 - Item 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 3 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 4 - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 4 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 5 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 6 - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 6 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 7 - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 7 - Reward": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Trick House/Puzzle 8 - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Weather Institute/1F - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Weather Institute/1F - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Weather Institute/2F - Aqua Admin Shelly": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Weather Institute/2F - Team Aqua Grunt 1": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Weather Institute/2F - Team Aqua Grunt 2": {
+      "level": 6,
+      "available": 1
+    },
+    "@Routes/Weather Institute/2F - Team Aqua Grunt 3": {
+      "level": 6,
+      "available": 1
+    }
+  }
+}

@@ -9,7 +9,7 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 |---|---|---|
 | Data source | AP websocket protocol, one connection per slot, `tags: ["Tracker"]` | Works for archipelago.gg rooms *and* self-hosted servers; doesn't kick the game client |
 | Logic | Run existing PopTracker packs (JSON + Lua) through our own API compat layer | Reuses community logic + maps; no Python/apworld dependency |
-| App | Tauri (Rust backend, web UI), `mlua` for Lua | Small binary, native Lua |
+| App | Tauri (Rust backend, web UI), `mlua` with Lua 5.3 (matches PopTracker 0.35.4) | Small binary, native Lua |
 | Frontend | Vite + React + TanStack Router/Store, Tailwind, lucide-react, zod, Paraglide (i18n); Biome, Vitest, Playwright | Same stack as astral-tower / scorepad |
 | Session shape | One big multiworld, many of your slots | One room config → N slot connections |
 | Slots shown | **Everyone** in the room from M1: your slots get full tracking, others are status-only | Room-wide picture from day one |
@@ -88,20 +88,22 @@ Measured against the three target packs (E = Emerald, P = Platinum, C = Celeste)
 | Area | M0 (Emerald) | M2 (all three) | Later / unused by targets |
 |---|---|---|---|
 | Pack files | `manifest.json` (BOM-safe), variants + per-variant search path, `scripts/init.lua`, items/locations/maps/layouts JSON, `settings.json` | — | `classes` |
-| `Tracker` | `AddItems/Locations/Maps/Layouts`, `FindObjectForCode`, `ProviderCountForCode`, `BulkUpdate`, `AllowDeferredLogicUpdate`, `UiHint` (no-op ok) | `ActiveVariantUID` (P,C), `OpenLink` (C) | `AddClasses` |
+| `Tracker` | `AddItems/Locations/Maps/Layouts`, `FindObjectForCode`, `ProviderCountForCode`, `BulkUpdate`, `AllowDeferredLogicUpdate`, `UiHint` (no-op ok); item `.Active`/`.CurrentStage`, section `.AvailableChestCount`/`.ChestCount` (measured in M0, see docs/m0-report.md) | `ActiveVariantUID` (P,C), `OpenLink` (C) | `AddClasses` |
 | `ScriptHost` | `LoadScript`, `AddWatchForCode` | `require` (P,C), `CreateLuaItem` (P,C), `AddOnLocationSectionChangedHandler` (P,C), `AddOnFrameHandler` (P), `RunScriptAsync` (C) | memory/variable watches |
 | `Archipelago` | `Add{Clear,Item,Location,Bounced,Retrieved,SetReply}Handler`, `PlayerNumber`, `TeamNumber`, `Get`, `SetNotify` | `GetPlayerGame` (P,C), `GetPlayerAlias`, `GetItemName`, `Seed`, `ClientStatus`, `CheckedLocations`, `MissingLocations` (C) | `AddScoutHandler`, `LocationChecks/Scouts`, `StatusUpdate` |
 | Enums | — | `AccessibilityLevel.*` (P), `Highlight.*` (P,C), `ImageReference:FromPackRelativePath` (P) | — |
 | Items | `toggle`, `progressive` | `consumable`, `static`, `progressive_toggle` (P), `composite_toggle` (C), `LuaItem` | `toggle_badged` |
 | Rules | AND `,` / OR list, `$func\|args`, `[]`, `{}`, `@loc/section` | `^$func` (P: 246, C: 745) | — |
 | Layouts (M3) | — | `array`, `itemgrid`, `group`, `dock`, `tabbed`, `map`, `layout`, `container`, `item`, `canvas` | — |
-| Lua stdlib | `string`, `table` | `math` (incl. `random`), `require` | `io`, `os`, `debug` — none of the targets use them → sandbox can drop them |
+| Lua stdlib | Lua 5.3 (as PopTracker 0.35.4): `string`, `table` | `math` (incl. `random`), `require` | `io`, `os`, `debug` — none of the targets use them → sandbox can drop them |
 
 ## Milestones
 
 Each milestone ends with something runnable.
 
 ### M0 — Spike: PopTracker compat go/no-go
+**Status:** done (2026-12-20, branch feat/m0-poptracker-spike) — GO, see docs/m0-report.md
+
 - Rust `ApClient`: connect one slot (Tracker tag), fetch data package, receive items / checked locations / slot_data.
 - Load the **Pokémon Emerald** pack in `mlua`, implement only what it calls (unimplemented API → loud log, not crash).
 - Dev binary output: every location + accessibility level. Record the AP packets as fixtures → `cargo test` parity check.
@@ -175,4 +177,4 @@ Each milestone ends with something runnable.
 
 - `RunScriptAsync` (Celeste): run on a worker Lua state, or synchronously on load as a first cut?
 - Hint requests: confirm a `Tracker`-tagged connection may send `Say` (`!hint`); else open a `TextOnly` connection for it.
-- Which PopTracker version to diff against in M0 (packs target 0.35.4)?
+- ~~Which PopTracker version to diff against in M0 (packs target 0.35.4)?~~ → 0.35.4 (runs Lua 5.3); fixtures need an AP server ≥ 0.6.1.
