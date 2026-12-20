@@ -17,13 +17,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
+use serde::Serialize;
+use tokio::sync::{Semaphore, watch};
 use tokio::task::JoinHandle;
 
 use super::net::{self, NetError};
 use super::session::{HandlerEvent, Session};
 
-/// Connection state of one slot.
-#[derive(Debug, Clone, PartialEq, Default)]
+/// Connection state of one slot. Serialised as `{"kind": "Connecting"}`,
+/// `{"kind": "Reconnecting", "detail": {"attempt", "retry_at"}}`,
+/// `{"kind": "Refused", "detail": [reasons]}`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+#[serde(tag = "kind", content = "detail")]
 pub enum ConnState {
     #[default]
     Connecting,
@@ -38,7 +43,7 @@ pub enum ConnState {
     Refused(Vec<String>),
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct LastItem {
     pub name: String,
     pub sender: String,
@@ -98,13 +103,17 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Runs `cfg`'s slot until it is refused or `cancel` completes.
+/// Runs `cfg`'s slot until it is refused or `cancel` completes. Every status update pings
+/// `changed`. Each attempt holds a `gate` permit from connecting until `Connected` or failure, which
+/// caps concurrent handshakes.
 pub fn spawn_slot(
     cfg: SlotConfig,
     shared: Shared,
+    changed: watch::Sender<()>,
+    gate: Arc<Semaphore>,
     cancel: impl Future<Output = ()> + Send + 'static,
 ) -> JoinHandle<()> {
-    tokio::spawn(run_slot(cfg, shared, cancel, |n| {
+    tokio::spawn(run_slot(cfg, shared, changed, gate, cancel, |n| {
         let nanos = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .unwrap_or_default()
@@ -116,6 +125,8 @@ pub fn spawn_slot(
 async fn run_slot(
     cfg: SlotConfig,
     shared: Shared,
+    changed: watch::Sender<()>,
+    gate: Arc<Semaphore>,
     cancel: impl Future<Output = ()>,
     delay: impl Fn(u32) -> Duration,
 ) {
@@ -133,13 +144,24 @@ async fn run_slot(
     let mut attempt = 0;
     loop {
         tracker.connected_at = None;
+        let mut permit = tokio::select! {
+            p = gate.clone().acquire_owned() => Some(p.expect("the gate is never closed")),
+            () = cancel.as_mut() => return,
+        };
         let res = net::run(
             &cfg.server,
             &mut session,
-            |s, ev| tracker.apply(&mut shared.lock().unwrap(), &cfg.name, s, ev, now_ms()),
+            |s, ev| {
+                if matches!(ev, HandlerEvent::Clear(_)) {
+                    permit = None;
+                }
+                tracker.apply(&mut shared.lock().unwrap(), &cfg.name, s, ev, now_ms());
+                changed.send_replace(());
+            },
             cancel.as_mut(),
         )
         .await;
+        drop(permit);
         let err = match res {
             Ok(()) => return, // cancelled
             Err(NetError::Refused(r)) => Some(r),
@@ -161,6 +183,7 @@ async fn run_slot(
                 retry_at: now_ms() + wait.as_millis() as u64,
             },
         };
+        changed.send_replace(());
         if refused {
             return;
         }
@@ -249,7 +272,7 @@ impl Tracker {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
@@ -296,7 +319,7 @@ mod tests {
         (addr, seen)
     }
 
-    fn room_info() -> Value {
+    pub(crate) fn room_info() -> Value {
         json!({
             "cmd": "RoomInfo", "password": false, "games": ["Pokemon Emerald"], "tags": ["AP"],
             "version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
@@ -307,7 +330,7 @@ mod tests {
         })
     }
 
-    fn data_package() -> Value {
+    pub(crate) fn data_package() -> Value {
         json!({"cmd": "DataPackage", "data": {"games": {
             "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
             "Pokemon Emerald": {"item_name_to_id": {"Potion": 13, "Badge": 20},
@@ -404,6 +427,8 @@ mod tests {
         let task = tokio::spawn(run_slot(
             cfg(&addr, "Bob", false),
             shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
             std::future::pending(),
             |_| Duration::from_millis(300),
         ));
@@ -433,6 +458,8 @@ mod tests {
         let task = run_slot(
             cfg(&addr, "Nobody", false),
             shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
             std::future::pending(),
             |_| Duration::from_millis(1),
         );
@@ -452,6 +479,8 @@ mod tests {
         run_slot(
             cfg("ws://h:1/path", "Bob", false),
             shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
             std::future::pending(),
             |_| Duration::ZERO,
         )
@@ -479,6 +508,8 @@ mod tests {
         let task = tokio::spawn(run_slot(
             cfg(&addr, "Bob", false),
             shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
             tokio::time::sleep(Duration::from_millis(400)),
             |_| Duration::from_millis(1),
         ));
@@ -507,6 +538,8 @@ mod tests {
         let task = spawn_slot(
             cfg(&addr, "Alice", true),
             shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
             std::future::pending(),
         );
         let bob = wait_for(&shared, "Bob", |s| s.goal_status == Some(30)).await;

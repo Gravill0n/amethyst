@@ -40,6 +40,16 @@ pub struct Room {
     pub known_slot: String,
     pub seed_name: String,
     pub my_slots: Vec<String>,
+    /// Every player slot of the room's team, from the setup probe.
+    pub slots: Vec<ProbeSlot>,
+}
+
+/// One player slot of a room.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ProbeSlot {
+    pub slot: i64,
+    pub name: String,
+    pub game: String,
 }
 
 /// A room as the web UI sees it.
@@ -130,6 +140,18 @@ mod tests {
             known_slot: "Alice".into(),
             seed_name: "12345678901234567890".into(),
             my_slots: vec!["Alice".into(), "Bob".into()],
+            slots: vec![
+                ProbeSlot {
+                    slot: 1,
+                    name: "Alice".into(),
+                    game: "Pokemon Emerald".into(),
+                },
+                ProbeSlot {
+                    slot: 2,
+                    name: "Bob".into(),
+                    game: "A Link to the Past".into(),
+                },
+            ],
         }
     }
 

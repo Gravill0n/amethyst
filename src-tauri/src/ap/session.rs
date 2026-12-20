@@ -82,6 +82,7 @@ pub struct Session {
     awaiting_datapackage: bool,
     slot: Option<SlotState>,
     next_item: i64,
+    seed_name: String,
 }
 
 impl Session {
@@ -96,6 +97,7 @@ impl Session {
             awaiting_datapackage: false,
             slot: None,
             next_item: 0,
+            seed_name: String::new(),
         }
     }
 
@@ -118,6 +120,11 @@ impl Session {
 
     pub fn slot(&self) -> Option<&SlotState> {
         self.slot.as_ref()
+    }
+
+    /// The room's seed, from the last `RoomInfo` (empty before it).
+    pub fn seed_name(&self) -> &str {
+        &self.seed_name
     }
 
     /// Uses `data` for `game` as if it came from the cache (replay: no download needed).
@@ -157,6 +164,9 @@ impl Session {
     pub fn handle(&mut self, msg: &ServerMessage) -> (Vec<ClientMessage>, Vec<HandlerEvent>) {
         let mut out = Vec::new();
         let mut ev = Vec::new();
+        if let ServerMessage::RoomInfo(r) = msg {
+            self.seed_name.clone_from(&r.seed_name);
+        }
         match msg {
             ServerMessage::RoomInfo(_) if self.status_only => out.push(self.connect()),
             ServerMessage::DataPackage(_) if self.status_only => {}

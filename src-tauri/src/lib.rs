@@ -3,6 +3,7 @@ pub mod dump;
 pub mod engine;
 pub mod lua;
 pub mod pack;
+pub mod room;
 pub mod rooms;
 pub mod secrets;
 
