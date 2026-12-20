@@ -53,6 +53,7 @@ struct RawManifest {
 /// An extracted pack directory with a selected variant.
 #[derive(Debug, Clone)]
 pub struct Pack {
+    /// Canonical pack directory; every resolved file must stay under it.
     pub root: PathBuf,
     pub manifest: Manifest,
     /// Selected variant uid.
@@ -61,20 +62,26 @@ pub struct Pack {
 
 impl Pack {
     /// Opens `dir` (holding `manifest.json`, or a single subdir that does) and
-    /// selects the first `ap`-flagged variant.
+    /// selects the first `ap`-flagged variant. Variants whose uid is not a single plain
+    /// directory name are dropped (the uid is joined onto paths; trust boundary).
     pub fn open(dir: &Path) -> Result<Pack> {
-        let root = find_root(dir)?;
+        let root = find_root(dir)?.canonicalize()?;
         let text = read_bom_stripped(&root.join("manifest.json"))?;
         let raw: RawManifest = serde_json::from_str(&text)?;
-        let variants = raw
-            .variants
-            .into_iter()
-            .map(|(uid, v)| {
-                let mut v: Variant = serde_json::from_value(v)?;
-                v.uid = uid;
-                Ok(v)
-            })
-            .collect::<Result<Vec<_>>>()?;
+        let mut variants = Vec::new();
+        for (uid, v) in raw.variants {
+            let mut parts = Path::new(&uid).components();
+            if !matches!(
+                (parts.next(), parts.next()),
+                (Some(Component::Normal(_)), None)
+            ) {
+                eprintln!("ignoring pack variant {uid:?}: not a plain directory name");
+                continue;
+            }
+            let mut v: Variant = serde_json::from_value(v)?;
+            v.uid = uid;
+            variants.push(v);
+        }
         let variant = variants
             .iter()
             .find(|v| v.is_ap())
@@ -102,21 +109,27 @@ impl Pack {
     }
 
     /// Resolves a pack-relative path: `<root>/<variant>/<rel>` first, then `<root>/<rel>`.
-    /// Rejects absolute paths and `..` (trust boundary).
+    /// Rejects absolute paths, `..` and files (via symlinks) outside the pack (trust boundary).
     pub fn resolve(&self, rel: &str) -> Result<PathBuf> {
         let rel = Path::new(rel);
+        let escapes = || invalid(&format!("path escapes pack: {}", rel.display()));
         if !rel
             .components()
             .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
         {
-            return Err(invalid(&format!("path escapes pack: {}", rel.display())));
+            return Err(escapes());
         }
         let shadow = self.root.join(&self.variant).join(rel);
-        Ok(if shadow.is_file() {
+        let path = if shadow.is_file() {
             shadow
         } else {
             self.root.join(rel)
-        })
+        }
+        .canonicalize()?;
+        if !path.starts_with(&self.root) {
+            return Err(escapes());
+        }
+        Ok(path)
     }
 
     /// Reads a pack text file (JSON, Lua, ...) with the UTF-8 BOM stripped.
@@ -266,6 +279,78 @@ mod tests {
         let pack = Pack::open(&outer);
         fs::remove_dir_all(&outer).unwrap();
         assert_eq!(pack.unwrap().manifest.package_uid, "minipack");
+    }
+
+    /// A temp pack with the given manifest `variants` JSON; removed by the caller.
+    fn temp_pack(name: &str, variants: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("amethyst-pack-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(
+            dir.join("manifest.json"),
+            format!(r#"{{"package_uid":"p","variants":{variants}}}"#),
+        )
+        .unwrap();
+        dir
+    }
+
+    #[test]
+    fn variant_uids_that_are_not_one_plain_dir_name_are_dropped() {
+        let dir = temp_pack(
+            "badvariants",
+            r#"{"/etc":{"flags":["ap"]},"../x":{"flags":["ap"]},"a/b":{"flags":["ap"]},
+                ".":{"flags":["ap"]},"":{"flags":["ap"]},"ok":{"flags":["ap"]}}"#,
+        );
+        let pack = Pack::open(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        let pack = pack.unwrap();
+        let uids: Vec<_> = pack
+            .manifest
+            .variants
+            .iter()
+            .map(|v| v.uid.as_str())
+            .collect();
+        assert_eq!(uids, ["ok"]);
+        assert_eq!(pack.variant, "ok");
+        for bad in ["/etc", "../x", "a/b"] {
+            assert!(pack.clone().with_variant(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn pack_with_only_bad_ap_variants_has_no_default() {
+        let dir = temp_pack("onlybad", r#"{"/etc":{"flags":["ap"]}}"#);
+        let pack = Pack::open(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(pack.is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinks_pointing_outside_the_pack_are_not_readable() {
+        let dir = temp_pack("symlink", r#"{"v":{"flags":["ap"]}}"#);
+        let outside = dir.with_extension("outside");
+        fs::write(&outside, "secret").unwrap();
+        fs::create_dir_all(dir.join("v")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("leak.lua")).unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("v/shadow.lua")).unwrap();
+        std::os::unix::fs::symlink("/etc", dir.join("etc")).unwrap();
+        fs::write(dir.join("inside.lua"), "ok").unwrap();
+        std::os::unix::fs::symlink(dir.join("inside.lua"), dir.join("alias.lua")).unwrap();
+        let pack = Pack::open(&dir).unwrap();
+        let results = [
+            pack.read_text("leak.lua"),
+            pack.read_text("shadow.lua"),
+            pack.read_text("etc/passwd"),
+            pack.read_text("alias.lua"),
+        ];
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_file(&outside).unwrap();
+        let [leak, shadow, etc, alias] = results;
+        assert!(leak.is_err());
+        assert!(shadow.is_err());
+        assert!(etc.is_err());
+        assert_eq!(alias.unwrap(), "ok", "in-pack symlinks still work");
     }
 
     #[test]
