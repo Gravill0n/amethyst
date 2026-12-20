@@ -18,7 +18,7 @@ Inputs (all outside this repo, never committed):
 Output: one line per dump in the PopTracker log,
 
 ```
-AMETHYST_DUMP {"_VERSION":"Lua 5.4","PlayerNumber":4,"sections":{"@Cities/...":{"level":6,"available":1},...}}
+AMETHYST_DUMP {"_VERSION":"Lua 5.3","PlayerNumber":4,"sections":{"@Cities/...":{"level":6,"available":1},...}}
 ```
 
 `sections` has one entry per unique `@` code in the pack's `LOCATION_MAPPING`
@@ -113,15 +113,102 @@ d = json.load(sys.stdin); s = d["sections"]
 print(d["_VERSION"], "player", d["PlayerNumber"], "sections", len(s), "null", sum(v is None for v in s.values()))'
 ```
 
-Expected: `valid`, then `Lua 5.4 player 4 sections 909 null 0`.
+Expected: `valid`, then `Lua 5.3 player 4 sections 909 null 0`.
 
-## 6. Further points
+## 6. Recording the three points (as done on 2026-12-20)
 
-For each later point (mid, near goal), bring the scratch server to that state,
-then either reload the pack in PopTracker or disconnect and reconnect on the AP
-menu. Each reconnect fires the Clear handler, so a fresh final `AMETHYST_DUMP`
-line follows. Tee each run to its own log (`poptracker-<point>.log`).
-Because of `--disable_save`, restarting the server returns it to "start".
+All three points come from **one** server session (start → mid → near goal);
+`--disable_save` means a restart goes back to "start". To type into the
+server console from scripts, start it with a FIFO as stdin:
+
+```sh
+cd ~/.cache/amethyst-m0 && mkfifo console.fifo
+tail -f console.fifo | script -qfc "~/Applications/Archipelago_0.6.8_linux-x86_64.AppImage \
+  --executable=ArchipelagoServer --host localhost --port 38281 --disable_save \
+  $HOME/.cache/amethyst-m0/AP_*.archipelago" /dev/null > server.log 2>&1 &
+# send a console command:  echo '/players' > console.fifo
+```
+
+At each point, in `src-tauri/` (`D=./target/debug/amethyst-dev`, `P=<extracted pack>`,
+`F=tests/fixtures/emerald`):
+
+1. `$D dump --pack $P --server localhost:38281 --slot Gravi_Emerald --record $F/<point>.jsonl`
+   (start only: add `--record-datapackage $F/datapackage.json`).
+2. Run PopTracker (step 4) teed to `poptracker-<point>.log`, wait for the dump, quit.
+3. `$D expected ~/.cache/amethyst-m0/poptracker-<point>.log > $F/<point>.expected.json`.
+
+### start
+No actions.
+
+### mid
+Console commands (one per line into `console.fifo`):
+
+```
+/send Gravi_Emerald Stone Badge
+/send Gravi_Emerald Knuckle Badge
+/send Gravi_Emerald Dynamo Badge
+/send Gravi_Emerald Heat Badge
+/send Gravi_Emerald HM01 Cut
+/send Gravi_Emerald HM05 Flash
+/send Gravi_Emerald HM06 Rock Smash
+/send Gravi_Emerald HM04 Strength
+/send Gravi_Emerald Acro Bike
+/send Gravi_Emerald Old Rod
+/send_location Gravi_Emerald Littleroot Town - Amulet Coin from Mom
+/send_location Gravi_Emerald Littleroot Town - Pokeballs from Rival
+/send_location Gravi_Emerald Oldale Town - Gift from Shop Tutorial
+/send_location Gravi_Emerald Dewford Town - Old Rod from Fisherman
+/send_location Gravi_Emerald Dewford Gym - Knuckle Badge
+/send_location Gravi_Emerald Dewford Gym - Leader Brawly
+/send_location Gravi_Emerald Petalburg Woods - Gift from Devon Employee
+/send_location Gravi_Emerald Petalburg Woods - Item Northwest
+/send_location Gravi_Emerald Mauville City - Acro Bike
+/send_location Gravi_Emerald Mauville Gym - Dynamo Badge
+```
+
+Then data storage event flags (bits from the pack's `flag_mapping.lua`):
+
+```sh
+$D ds-set --server localhost:38281 --slot Gravi_Emerald \
+  pokemon_emerald_events_0_4=458767 pokemon_emerald_keys_0_4=817
+```
+
+`458767` = gym bits 0–3 + bits 16–18 (Mr. Stone, letter, Stern);
+`817` = key bits 0, 4, 5, 8, 9 (Cut, Flash, Rock Smash, Acro Bike, Mach Bike).
+
+### near goal
+Console commands, generated from the recorded data package
+(`$F/datapackage.json`), run after the mid commands:
+
+```sh
+python3 - <<'EOF' > near.cmds
+import json
+d = json.load(open("tests/fixtures/emerald/datapackage.json"))["Pokemon Emerald"]
+for i in ["Balance Badge", "Feather Badge", "Mind Badge", "Rain Badge", "HM02 Fly",
+          "HM03 Surf", "HM07 Waterfall", "HM08 Dive", "Mach Bike", "Good Rod",
+          "Super Rod", "S.S. Ticket"]:
+    print("/send Gravi_Emerald " + i)
+prefixes = ("Route 1", "Rustboro", "Slateport", "Petalburg Gym", "Fortree", "Lilycove",
+            "Mossdeep", "Sootopolis", "Verdanturf", "Fallarbor", "Lavaridge")
+locs = sorted(l for l in d["location_name_to_id"] if l.startswith(prefixes))
+for l in locs[::3][:150]:
+    print("/send_location Gravi_Emerald " + l)
+EOF
+while read -r l; do echo "$l" > ~/.cache/amethyst-m0/console.fifo; sleep 0.15; done < near.cmds
+$D ds-set --server localhost:38281 --slot Gravi_Emerald \
+  pokemon_emerald_events_0_4=134217727 pokemon_emerald_keys_0_4=268435455 \
+  pokemon_emerald_legendaries_0_4=63
+```
+
+`134217727` = event bits 0–26 (everything but the Champion);
+`268435455` = key bits 0–27; `63` = legendary bits 0–5.
+
+Item and location names were picked from the data package, not the spoiler.
+Note that the server console prints where each `/send_location` item goes:
+don't keep `server.log` around if you want to stay unspoiled.
+
+Result on 2026-12-20: at all three points PopTracker 0.35.4 and `amethyst-dev dump`
+agree on all 909 sections (level and available count).
 
 ## Sources
 
@@ -130,4 +217,4 @@ Because of `--disable_save`, restarting the server returns it to "start".
 - `ScriptHost:AddOnFrameHandler` (since 0.25.9), `LocationSection`, `AccessibilityLevel`:
   `doc/PACKS.md`; enum values from `api/lua/definition/poptracker.lua`.
 - Archipelago handlers and `Archipelago.PlayerNumber`: `doc/AUTOTRACKING.md`.
-- `print` flushes stdout per line: Lua 5.4 `lauxlib.h` (`lua_writeline`).
+- `print` flushes stdout per line (`lua_writeline` in `lauxlib.h`). PopTracker 0.35.4 runs Lua 5.3 (`_VERSION` in the dump).
