@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use tungstenite::{Message, WebSocket};
 
-use super::protocol::{ClientMessage, ServerMessage, encode_frame};
+use super::protocol::{ClientMessage, encode_frame};
 use super::session::{HandlerEvent, Session};
 
 /// How long to wait for any frame before the slot is connected (RoomInfo, DataPackage, Connected).
@@ -54,6 +54,19 @@ impl Client {
         quiet: Duration,
         mut on_event: impl FnMut(&HandlerEvent),
     ) -> Result<(), String> {
+        self.run_frames_until_quiet(session, quiet, |s, text| {
+            s.handle_frame(text, |_, e| on_event(e))
+        })
+    }
+
+    /// Like [`Self::run_until_quiet`], but hands each raw server text frame to `on_frame`, which
+    /// processes it (normally via [`Session::handle_frame`]) and returns the packets to send.
+    pub fn run_frames_until_quiet(
+        &mut self,
+        session: &mut Session,
+        quiet: Duration,
+        mut on_frame: impl FnMut(&mut Session, &str) -> Result<Vec<ClientMessage>, String>,
+    ) -> Result<(), String> {
         loop {
             let timeout = if session.slot().is_some() {
                 quiet
@@ -81,18 +94,8 @@ impl Client {
                 }
                 Err(e) => return Err(format!("read: {e}")),
             };
-            let msgs = ServerMessage::parse_frame(text.as_str())
-                .map_err(|e| format!("bad server frame: {e}"))?;
-            for msg in &msgs {
-                let (out, events) = session.handle(msg);
-                for ev in &events {
-                    if let HandlerEvent::Error(reason) = ev {
-                        return Err(reason.clone());
-                    }
-                    on_event(ev);
-                }
-                self.send(&out)?;
-            }
+            let out = on_frame(session, text.as_str())?;
+            self.send(&out)?;
         }
     }
 

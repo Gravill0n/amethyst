@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::datapackage::DataPackageCache;
-use super::protocol::{ClientMessage, Connect, GetDataPackage, ServerMessage};
+use super::protocol::{ClientMessage, Connect, GameData, GetDataPackage, ServerMessage};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HandlerEvent {
@@ -84,6 +84,40 @@ impl Session {
 
     pub fn slot(&self) -> Option<&SlotState> {
         self.slot.as_ref()
+    }
+
+    /// Uses `data` for `game` as if it came from the cache (replay: no download needed).
+    pub fn preload_datapackage(&mut self, game: &str, data: &GameData) {
+        self.names.insert(game, data);
+    }
+
+    /// The package in use for `game` (downloaded, cached or preloaded).
+    pub fn datapackage(&self, game: &str) -> Option<&GameData> {
+        self.names.get(game)
+    }
+
+    /// Runs every packet of one server text frame through [`Self::handle`], handing each event
+    /// to `on_event` together with the session as it is after that packet. Returns the packets to
+    /// send. A refusal ([`HandlerEvent::Error`]) or an unparsable frame is an `Err`.
+    pub fn handle_frame(
+        &mut self,
+        text: &str,
+        mut on_event: impl FnMut(&Session, &HandlerEvent),
+    ) -> Result<Vec<ClientMessage>, String> {
+        let msgs =
+            ServerMessage::parse_frame(text).map_err(|e| format!("bad server frame: {e}"))?;
+        let mut out = Vec::new();
+        for msg in &msgs {
+            let (o, events) = self.handle(msg);
+            for ev in &events {
+                if let HandlerEvent::Error(reason) = ev {
+                    return Err(reason.clone());
+                }
+                on_event(self, ev);
+            }
+            out.extend(o);
+        }
+        Ok(out)
     }
 
     pub fn handle(&mut self, msg: &ServerMessage) -> (Vec<ClientMessage>, Vec<HandlerEvent>) {
@@ -223,7 +257,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ap::protocol::GameData;
     use serde_json::json;
     use std::collections::BTreeMap;
 
@@ -432,6 +465,59 @@ mod tests {
         assert_eq!(slot.game, "Pokemon Emerald");
         assert_eq!(slot.checked, BTreeSet::from([101, 102, 103, 999]));
         assert!(slot.missing.is_empty());
+    }
+
+    #[test]
+    fn preloaded_package_names_events_and_skips_its_download() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("preload"));
+        let ServerMessage::DataPackage(d) = data_package() else {
+            unreachable!()
+        };
+        let emerald = &d.data.games["Pokemon Emerald"];
+        s.preload_datapackage("Pokemon Emerald", emerald);
+        assert_eq!(
+            s.handle(&room_info()).0,
+            vec![ClientMessage::GetDataPackage(GetDataPackage {
+                games: vec!["Archipelago".into(), "Clique".into()]
+            })]
+        );
+        assert_eq!(s.handle(&connected()).1[1], loc(103, "Route 103"));
+        assert_eq!(s.datapackage("Pokemon Emerald"), Some(emerald));
+        assert_eq!(s.datapackage("Clique"), None);
+    }
+
+    #[test]
+    fn handle_frame_runs_every_packet_and_stops_on_refusal() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("frame"));
+        let frame = json!([
+            serde_json::to_value(connected()).unwrap(),
+            {"cmd": "ReceivedItems", "index": 0, "items": [{"item": 13, "location": 1, "player": 1}]}
+        ])
+        .to_string();
+        let mut seen = Vec::new();
+        let out = s
+            .handle_frame(&frame, |s, e| seen.push((s.slot().is_some(), e.clone())))
+            .unwrap();
+        assert!(out.is_empty());
+        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert!(seen.iter().all(|(connected, _)| *connected));
+        assert_eq!(seen[3].1, item(0, 13, "Unknown", 1));
+
+        assert_eq!(
+            s.handle_frame(
+                &json!([serde_json::to_value(room_info()).unwrap()]).to_string(),
+                |_, _| {}
+            )
+            .unwrap()
+            .len(),
+            1
+        );
+        let refused = json!([{"cmd": "ConnectionRefused", "errors": ["InvalidSlot"]}]).to_string();
+        let err = s
+            .handle_frame(&refused, |_, _| panic!("no events"))
+            .unwrap_err();
+        assert_eq!(err, "Connection refused: InvalidSlot");
+        assert!(s.handle_frame("not json", |_, _| {}).is_err());
     }
 
     #[test]

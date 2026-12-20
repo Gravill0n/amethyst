@@ -21,6 +21,7 @@ struct Names {
 pub struct DataPackageCache {
     dir: PathBuf,
     games: HashMap<String, Names>,
+    data: HashMap<String, GameData>,
 }
 
 impl DataPackageCache {
@@ -28,12 +29,17 @@ impl DataPackageCache {
         DataPackageCache {
             dir: dir.into(),
             games: HashMap::new(),
+            data: HashMap::new(),
         }
     }
 
     /// Loads `game` from the cache file for `checksum`. True when the file exists, parses, and its
-    /// own checksum matches (apclientpp compares the stored checksum too).
+    /// own checksum matches (apclientpp compares the stored checksum too), or when `game` is
+    /// already in memory under `checksum`.
     pub fn load(&mut self, game: &str, checksum: &str) -> bool {
+        if self.get(game).is_some_and(|d| d.checksum == checksum) {
+            return true;
+        }
         let Some(path) = cache_path(&self.dir, game, checksum) else {
             return false;
         };
@@ -67,6 +73,11 @@ impl DataPackageCache {
         }
     }
 
+    /// The package in use for `game`, as the server sent it.
+    pub fn get(&self, game: &str) -> Option<&GameData> {
+        self.data.get(game)
+    }
+
     pub fn item_name(&self, game: &str, id: i64) -> String {
         self.lookup(game, |n| n.items.get(&id))
     }
@@ -83,7 +94,9 @@ impl DataPackageCache {
             .unwrap_or_else(|| "Unknown".into())
     }
 
-    fn insert(&mut self, game: &str, data: &GameData) {
+    /// Uses `data` for `game` without touching the cache directory.
+    pub fn insert(&mut self, game: &str, data: &GameData) {
+        self.data.insert(game.to_owned(), data.clone());
         let flip = |m: &std::collections::BTreeMap<String, i64>| {
             m.iter().map(|(name, id)| (*id, name.clone())).collect()
         };
