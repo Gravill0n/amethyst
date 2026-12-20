@@ -8,7 +8,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::protocol::GameData;
 
@@ -70,15 +69,7 @@ impl DataPackageCache {
             return;
         };
         let text = serde_json::to_string(data).expect("GameData always serialises");
-        // Unique per writer, so two sessions storing the same game never share a temp file.
-        static WRITES: AtomicU64 = AtomicU64::new(0);
-        let n = WRITES.fetch_add(1, Ordering::Relaxed);
-        let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
-        let written = fs::create_dir_all(&self.dir)
-            .and_then(|_| fs::write(&tmp, text))
-            .and_then(|_| fs::rename(&tmp, &path));
-        if let Err(e) = written {
-            let _ = fs::remove_file(&tmp);
+        if let Err(e) = crate::write_atomic(&path, text.as_bytes()) {
             eprintln!("could not cache data package {}: {e}", path.display());
         }
     }
