@@ -1,0 +1,206 @@
+//! Data package cache: one file per game and checksum, `<dir>/<game>-<checksum>.json`, holding that
+//! game's package as the server sent it (a 0.6.8 server sends exactly `item_name_to_id`,
+//! `location_name_to_id` and `checksum`: MultiServer `reduced_games_package`).
+//!
+//! Name lookup mirrors apclientpp `get_item_name`/`get_location_name`: the given game, then
+//! "Archipelago", else "Unknown".
+
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use super::protocol::GameData;
+
+#[derive(Debug, Default)]
+struct Names {
+    items: HashMap<i64, String>,
+    locations: HashMap<i64, String>,
+}
+
+#[derive(Debug)]
+pub struct DataPackageCache {
+    dir: PathBuf,
+    games: HashMap<String, Names>,
+}
+
+impl DataPackageCache {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        DataPackageCache {
+            dir: dir.into(),
+            games: HashMap::new(),
+        }
+    }
+
+    /// Loads `game` from the cache file for `checksum`. True when the file exists, parses, and its
+    /// own checksum matches (apclientpp compares the stored checksum too).
+    pub fn load(&mut self, game: &str, checksum: &str) -> bool {
+        let Some(path) = cache_path(&self.dir, game, checksum) else {
+            return false;
+        };
+        let Ok(text) = fs::read_to_string(&path) else {
+            return false;
+        };
+        match serde_json::from_str::<GameData>(&text) {
+            Ok(data) if data.checksum == checksum => {
+                self.insert(game, &data);
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                eprintln!("ignoring bad data package cache {}: {e}", path.display());
+                false
+            }
+        }
+    }
+
+    /// Uses `data` for `game` and writes it to the cache. A write failure is logged: the cache only
+    /// saves a download next time.
+    pub fn store(&mut self, game: &str, data: &GameData) {
+        self.insert(game, data);
+        let Some(path) = cache_path(&self.dir, game, &data.checksum) else {
+            eprintln!("not caching data package for {game:?}: unusable checksum");
+            return;
+        };
+        let text = serde_json::to_string(data).expect("GameData always serialises");
+        if let Err(e) = fs::create_dir_all(&self.dir).and_then(|_| fs::write(&path, text)) {
+            eprintln!("could not cache data package {}: {e}", path.display());
+        }
+    }
+
+    pub fn item_name(&self, game: &str, id: i64) -> String {
+        self.lookup(game, |n| n.items.get(&id))
+    }
+
+    pub fn location_name(&self, game: &str, id: i64) -> String {
+        self.lookup(game, |n| n.locations.get(&id))
+    }
+
+    fn lookup<'a>(&'a self, game: &str, f: impl Fn(&'a Names) -> Option<&'a String>) -> String {
+        [game, "Archipelago"]
+            .iter()
+            .find_map(|g| self.games.get(*g).and_then(&f))
+            .cloned()
+            .unwrap_or_else(|| "Unknown".into())
+    }
+
+    fn insert(&mut self, game: &str, data: &GameData) {
+        let flip = |m: &std::collections::BTreeMap<String, i64>| {
+            m.iter().map(|(name, id)| (*id, name.clone())).collect()
+        };
+        self.games.insert(
+            game.to_owned(),
+            Names {
+                items: flip(&data.item_name_to_id),
+                locations: flip(&data.location_name_to_id),
+            },
+        );
+    }
+}
+
+/// `None` when the server-supplied checksum is not plain hex. The game name may hold any
+/// character, so everything outside `[A-Za-z0-9 _-]` becomes `_`.
+fn cache_path(dir: &Path, game: &str, checksum: &str) -> Option<PathBuf> {
+    let hex = !checksum.is_empty()
+        && checksum.len() <= 128
+        && checksum.bytes().all(|b| b.is_ascii_hexdigit());
+    if !hex {
+        return None;
+    }
+    let game: String = game
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || " _-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    Some(dir.join(format!("{game}-{checksum}.json")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("amethyst-dp-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn game(checksum: &str) -> GameData {
+        GameData {
+            item_name_to_id: BTreeMap::from([("Potion".into(), 13)]),
+            location_name_to_id: BTreeMap::from([("Route 101 - Item".into(), 3860000)]),
+            checksum: checksum.into(),
+        }
+    }
+
+    #[test]
+    fn store_then_load_in_fresh_cache() {
+        let dir = temp_dir("roundtrip");
+        DataPackageCache::new(&dir).store("Pokemon Emerald", &game("abc123"));
+        assert!(dir.join("Pokemon Emerald-abc123.json").is_file());
+
+        let mut cache = DataPackageCache::new(&dir);
+        assert!(!cache.load("Pokemon Emerald", "def456"));
+        assert!(cache.load("Pokemon Emerald", "abc123"));
+        assert_eq!(cache.item_name("Pokemon Emerald", 13), "Potion");
+        assert_eq!(
+            cache.location_name("Pokemon Emerald", 3860000),
+            "Route 101 - Item"
+        );
+    }
+
+    #[test]
+    fn lookup_falls_back_to_archipelago_then_unknown() {
+        let mut cache = DataPackageCache::new(temp_dir("fallback"));
+        cache.store(
+            "Archipelago",
+            &GameData {
+                item_name_to_id: BTreeMap::from([("Nothing".into(), -1)]),
+                location_name_to_id: BTreeMap::from([("Cheat Console".into(), -1)]),
+                checksum: "aa".into(),
+            },
+        );
+        assert_eq!(cache.item_name("Pokemon Emerald", -1), "Nothing");
+        assert_eq!(cache.location_name("Other", -1), "Cheat Console");
+        assert_eq!(cache.item_name("Pokemon Emerald", 99), "Unknown");
+    }
+
+    #[test]
+    fn file_with_other_checksum_inside_is_a_miss() {
+        let dir = temp_dir("mismatch");
+        fs::create_dir_all(&dir).unwrap();
+        let text = serde_json::to_string(&game("abc123")).unwrap();
+        fs::write(dir.join("G-ffff.json"), text).unwrap();
+        assert!(!DataPackageCache::new(&dir).load("G", "ffff"));
+    }
+
+    #[test]
+    fn hostile_names_and_checksums_stay_inside_dir() {
+        let dir = Path::new("/cache");
+        assert_eq!(
+            cache_path(dir, "../../etc/passwd", "ab12"),
+            Some(dir.join("______etc_passwd-ab12.json"))
+        );
+        assert_eq!(
+            cache_path(dir, "Pokémon\\x", "AB"),
+            Some(dir.join("Pok_mon_x-AB.json"))
+        );
+        assert_eq!(cache_path(dir, "G", "../x"), None);
+        assert_eq!(cache_path(dir, "G", ""), None);
+        assert_eq!(cache_path(dir, "G", &"a".repeat(129)), None);
+    }
+
+    #[test]
+    fn bad_checksum_still_usable_in_memory() {
+        let dir = temp_dir("badsum");
+        let mut cache = DataPackageCache::new(&dir);
+        cache.store("G", &game("not/hex"));
+        assert_eq!(cache.item_name("G", 13), "Potion");
+        assert!(!dir.exists());
+    }
+}

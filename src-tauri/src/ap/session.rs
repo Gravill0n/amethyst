@@ -1,0 +1,480 @@
+//! One slot's AP session as a pure state machine: feed it server packets, get back the packets to
+//! send and the handler events to run, in PopTracker order. No sockets.
+//!
+//! Behaviour reference (read for behaviour only): PopTracker 0.35.4 `src/ap/aptracker.h` and
+//! apclientpp `apclient.hpp`.
+//! - RoomInfo: every game in `games` plus "Archipelago" whose package is not cached under the
+//!   advertised checksum is requested; Connect goes out once the DataPackage answer arrived.
+//! - Connected: item index restarts at 0; Clear(slot_data, null when absent), then Location for
+//!   each `checked_locations` entry in packet order.
+//! - ReceivedItems: only the item whose index equals the expected one is emitted; anything else is
+//!   skipped (PopTracker leaves a Sync on a gap as a TODO; so do we, but we log it).
+//! - RoomUpdate: Location only for ids not yet checked.
+//! - Retrieved: one event per key, ordered by key (apclientpp hands over a `std::map`).
+//! - SetReply: original_value is null when absent. Bounced: the whole packet.
+//! - Names come from the own slot's game, then "Archipelago", else "Unknown".
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use serde_json::Value;
+
+use super::datapackage::DataPackageCache;
+use super::protocol::{ClientMessage, Connect, GetDataPackage, ServerMessage};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum HandlerEvent {
+    Clear(Value),
+    Item {
+        index: i64,
+        id: i64,
+        name: String,
+        player: i64,
+    },
+    Location {
+        id: i64,
+        name: String,
+    },
+    Retrieved {
+        key: String,
+        value: Value,
+    },
+    SetReply {
+        key: String,
+        value: Value,
+        original_value: Value,
+    },
+    Bounced(Value),
+    Error(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotState {
+    pub team: i64,
+    pub slot: i64,
+    pub game: String,
+    pub slot_data: Value,
+    pub checked: BTreeSet<i64>,
+    pub missing: BTreeSet<i64>,
+}
+
+#[derive(Debug)]
+pub struct Session {
+    name: String,
+    password: String,
+    uuid: String,
+    names: DataPackageCache,
+    awaiting_datapackage: bool,
+    slot: Option<SlotState>,
+    next_item: i64,
+}
+
+impl Session {
+    pub fn new(name: &str, password: &str, uuid: &str, cache_dir: impl Into<PathBuf>) -> Self {
+        Session {
+            name: name.to_owned(),
+            password: password.to_owned(),
+            uuid: uuid.to_owned(),
+            names: DataPackageCache::new(cache_dir),
+            awaiting_datapackage: false,
+            slot: None,
+            next_item: 0,
+        }
+    }
+
+    pub fn slot(&self) -> Option<&SlotState> {
+        self.slot.as_ref()
+    }
+
+    pub fn handle(&mut self, msg: &ServerMessage) -> (Vec<ClientMessage>, Vec<HandlerEvent>) {
+        let mut out = Vec::new();
+        let mut ev = Vec::new();
+        match msg {
+            ServerMessage::RoomInfo(r) => {
+                let mut games: BTreeSet<&str> = r.games.iter().map(String::as_str).collect();
+                games.insert("Archipelago");
+                let missing: Vec<String> = games
+                    .into_iter()
+                    .filter(|g| {
+                        !r.datapackage_checksums
+                            .get(*g)
+                            .is_some_and(|sum| self.names.load(g, sum))
+                    })
+                    .map(str::to_owned)
+                    .collect();
+                if missing.is_empty() {
+                    out.push(self.connect());
+                } else {
+                    self.awaiting_datapackage = true;
+                    out.push(ClientMessage::GetDataPackage(GetDataPackage {
+                        games: missing,
+                    }));
+                }
+            }
+            ServerMessage::DataPackage(d) => {
+                for (game, data) in &d.data.games {
+                    self.names.store(game, data);
+                }
+                if std::mem::take(&mut self.awaiting_datapackage) {
+                    out.push(self.connect());
+                }
+            }
+            ServerMessage::ConnectionRefused(r) => {
+                ev.push(HandlerEvent::Error(if r.errors.is_empty() {
+                    "Connection refused, no reason provided.".into()
+                } else {
+                    format!("Connection refused: {}", r.errors.join(", "))
+                }))
+            }
+            ServerMessage::Connected(c) => {
+                self.next_item = 0;
+                let game = c
+                    .slot_info
+                    .get(&c.slot)
+                    .map(|s| s.game.clone())
+                    .unwrap_or_default();
+                let slot_data = c.slot_data.clone().unwrap_or(Value::Null);
+                ev.push(HandlerEvent::Clear(slot_data.clone()));
+                ev.extend(
+                    c.checked_locations
+                        .iter()
+                        .map(|&id| HandlerEvent::Location {
+                            id,
+                            name: self.names.location_name(&game, id),
+                        }),
+                );
+                self.slot = Some(SlotState {
+                    team: c.team,
+                    slot: c.slot,
+                    game,
+                    slot_data,
+                    checked: c.checked_locations.iter().copied().collect(),
+                    missing: c.missing_locations.iter().copied().collect(),
+                });
+            }
+            ServerMessage::ReceivedItems(r) => {
+                if r.index > self.next_item {
+                    eprintln!(
+                        "ReceivedItems starts at index {}, expected {}: skipped (resync not implemented)",
+                        r.index, self.next_item
+                    );
+                }
+                let game = self.game();
+                for (index, it) in (r.index..).zip(&r.items) {
+                    if index != self.next_item {
+                        continue;
+                    }
+                    ev.push(HandlerEvent::Item {
+                        index,
+                        id: it.item,
+                        name: self.names.item_name(&game, it.item),
+                        player: it.player,
+                    });
+                    self.next_item += 1;
+                }
+            }
+            ServerMessage::RoomUpdate(u) => {
+                let (Some(slot), Some(ids)) = (&mut self.slot, &u.checked_locations) else {
+                    return (out, ev);
+                };
+                for &id in ids {
+                    if slot.checked.insert(id) {
+                        slot.missing.remove(&id);
+                        ev.push(HandlerEvent::Location {
+                            id,
+                            name: self.names.location_name(&slot.game, id),
+                        });
+                    }
+                }
+            }
+            ServerMessage::Retrieved(r) => {
+                let mut keys: Vec<_> = r.keys.iter().collect();
+                keys.sort_by_key(|(k, _)| *k);
+                ev.extend(keys.into_iter().map(|(k, v)| HandlerEvent::Retrieved {
+                    key: k.clone(),
+                    value: v.clone(),
+                }));
+            }
+            ServerMessage::SetReply(r) => ev.push(HandlerEvent::SetReply {
+                key: r.key.clone(),
+                value: r.value.clone(),
+                original_value: r.original_value.clone().unwrap_or(Value::Null),
+            }),
+            ServerMessage::Bounced(_) => ev.push(HandlerEvent::Bounced(
+                serde_json::to_value(msg).expect("server packets always serialise"),
+            )),
+            ServerMessage::Other(_) => {}
+        }
+        (out, ev)
+    }
+
+    fn connect(&self) -> ClientMessage {
+        ClientMessage::Connect(Connect::tracker(&self.name, &self.password, &self.uuid))
+    }
+
+    fn game(&self) -> String {
+        self.slot
+            .as_ref()
+            .map(|s| s.game.clone())
+            .unwrap_or_default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ap::protocol::GameData;
+    use serde_json::json;
+    use std::collections::BTreeMap;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("amethyst-sess-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn packet(v: Value) -> ServerMessage {
+        ServerMessage::parse_frame(&json!([v]).to_string())
+            .unwrap()
+            .remove(0)
+    }
+
+    fn room_info() -> ServerMessage {
+        packet(json!({
+            "cmd": "RoomInfo", "password": false,
+            "games": ["Archipelago", "Pokemon Emerald", "Clique"],
+            "tags": ["AP"],
+            "version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+            "generator_version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+            "permissions": {"release": 1, "remaining": 2, "collect": 6},
+            "hint_cost": 10, "location_check_points": 1,
+            "datapackage_checksums": {"Archipelago": "a1", "Pokemon Emerald": "e1", "Clique": "c1"},
+            "seed_name": "1", "time": 1.0
+        }))
+    }
+
+    fn data_package() -> ServerMessage {
+        packet(json!({"cmd": "DataPackage", "data": {"games": {
+            "Archipelago": {"item_name_to_id": {"Nothing": -1},
+                            "location_name_to_id": {"Cheat Console": -1}, "checksum": "a1"},
+            "Pokemon Emerald": {"item_name_to_id": {"Potion": 13, "Badge": 20},
+                                "location_name_to_id": {"Route 101": 101, "Route 102": 102, "Route 103": 103},
+                                "checksum": "e1"},
+            "Clique": {"item_name_to_id": {"Button": 13},
+                       "location_name_to_id": {"Press": 1}, "checksum": "c1"}
+        }}}))
+    }
+
+    fn connected() -> ServerMessage {
+        packet(json!({
+            "cmd": "Connected", "team": 0, "slot": 4,
+            "players": [{"team": 0, "slot": 4, "alias": "G", "name": "G"}],
+            "missing_locations": [101],
+            "checked_locations": [103, 102],
+            "slot_info": {
+                "1": {"name": "C", "game": "Clique", "type": 1, "group_members": []},
+                "4": {"name": "G", "game": "Pokemon Emerald", "type": 1, "group_members": []}
+            },
+            "slot_data": {"goal": 1}
+        }))
+    }
+
+    fn connect_msg() -> ClientMessage {
+        ClientMessage::Connect(Connect::tracker("G", "pw", "u1"))
+    }
+
+    fn loc(id: i64, name: &str) -> HandlerEvent {
+        HandlerEvent::Location {
+            id,
+            name: name.into(),
+        }
+    }
+
+    fn item(index: i64, id: i64, name: &str, player: i64) -> HandlerEvent {
+        HandlerEvent::Item {
+            index,
+            id,
+            name: name.into(),
+            player,
+        }
+    }
+
+    #[test]
+    fn cold_cache_fetches_all_games_then_connects() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("cold"));
+        let (out, ev) = s.handle(&room_info());
+        assert_eq!(
+            out,
+            vec![ClientMessage::GetDataPackage(GetDataPackage {
+                games: vec![
+                    "Archipelago".into(),
+                    "Clique".into(),
+                    "Pokemon Emerald".into()
+                ]
+            })]
+        );
+        assert!(ev.is_empty());
+        let (out, ev) = s.handle(&data_package());
+        assert_eq!(out, vec![connect_msg()]);
+        assert!(ev.is_empty());
+    }
+
+    #[test]
+    fn warm_cache_skips_cached_checksums() {
+        let dir = temp_dir("warm");
+        let mut cache = DataPackageCache::new(&dir);
+        for (g, sum) in [("Archipelago", "a1"), ("Pokemon Emerald", "e1")] {
+            cache.store(
+                g,
+                &GameData {
+                    item_name_to_id: BTreeMap::new(),
+                    location_name_to_id: BTreeMap::new(),
+                    checksum: sum.into(),
+                },
+            );
+        }
+        // Clique is cached under an old checksum only.
+        cache.store(
+            "Clique",
+            &GameData {
+                item_name_to_id: BTreeMap::new(),
+                location_name_to_id: BTreeMap::new(),
+                checksum: "c0".into(),
+            },
+        );
+        let mut s = Session::new("G", "pw", "u1", &dir);
+        let (out, _) = s.handle(&room_info());
+        assert_eq!(
+            out,
+            vec![ClientMessage::GetDataPackage(GetDataPackage {
+                games: vec!["Clique".into()]
+            })]
+        );
+
+        let mut cache = DataPackageCache::new(&dir);
+        cache.store(
+            "Clique",
+            &GameData {
+                item_name_to_id: BTreeMap::new(),
+                location_name_to_id: BTreeMap::new(),
+                checksum: "c1".into(),
+            },
+        );
+        let mut s = Session::new("G", "pw", "u1", &dir);
+        assert_eq!(s.handle(&room_info()).0, vec![connect_msg()]);
+    }
+
+    #[test]
+    fn scripted_session_yields_poptracker_order() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("script"));
+        let frames = [
+            room_info(),
+            data_package(),
+            connected(),
+            packet(json!({"cmd": "ReceivedItems", "index": 0, "items": [
+                {"item": 13, "location": 1, "player": 1, "flags": 0},
+                {"item": 20, "location": 101, "player": 4, "flags": 1}
+            ]})),
+            // Old indexes again, overlapping the next one: only index 2 is new.
+            packet(json!({"cmd": "ReceivedItems", "index": 1, "items": [
+                {"item": 20, "location": 101, "player": 4},
+                {"item": -1, "location": -1, "player": 0}
+            ]})),
+            // A gap (expected 3): skipped.
+            packet(json!({"cmd": "ReceivedItems", "index": 5, "items": [
+                {"item": 13, "location": 1, "player": 1}
+            ]})),
+            packet(json!({"cmd": "RoomUpdate", "checked_locations": [102, 101, 999]})),
+            packet(json!({"cmd": "Retrieved", "keys": {"z": 1, "a": null}})),
+            packet(json!({"cmd": "SetReply", "key": "k", "value": 2})),
+            packet(json!({"cmd": "SetReply", "key": "k", "value": 3, "original_value": 2})),
+            packet(json!({"cmd": "Bounced", "tags": ["DeathLink"], "data": {"x": 1}})),
+            packet(json!({"cmd": "PrintJSON", "data": []})),
+        ];
+        let events: Vec<HandlerEvent> = frames.iter().flat_map(|f| s.handle(f).1).collect();
+        assert_eq!(
+            events,
+            vec![
+                HandlerEvent::Clear(json!({"goal": 1})),
+                loc(103, "Route 103"),
+                loc(102, "Route 102"),
+                // Names from the own game (Emerald), even for an item another game sent.
+                item(0, 13, "Potion", 1),
+                item(1, 20, "Badge", 4),
+                item(2, -1, "Nothing", 0),
+                loc(101, "Route 101"),
+                loc(999, "Unknown"),
+                HandlerEvent::Retrieved {
+                    key: "a".into(),
+                    value: Value::Null
+                },
+                HandlerEvent::Retrieved {
+                    key: "z".into(),
+                    value: json!(1)
+                },
+                HandlerEvent::SetReply {
+                    key: "k".into(),
+                    value: json!(2),
+                    original_value: Value::Null
+                },
+                HandlerEvent::SetReply {
+                    key: "k".into(),
+                    value: json!(3),
+                    original_value: json!(2)
+                },
+                HandlerEvent::Bounced(
+                    json!({"cmd": "Bounced", "tags": ["DeathLink"], "data": {"x": 1}})
+                ),
+            ]
+        );
+        let slot = s.slot().unwrap();
+        assert_eq!((slot.team, slot.slot), (0, 4));
+        assert_eq!(slot.game, "Pokemon Emerald");
+        assert_eq!(slot.checked, BTreeSet::from([101, 102, 103, 999]));
+        assert!(slot.missing.is_empty());
+    }
+
+    #[test]
+    fn reconnect_restarts_item_index() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("reconnect"));
+        let items = packet(json!({"cmd": "ReceivedItems", "index": 0, "items": [
+            {"item": 13, "location": 1, "player": 1}
+        ]}));
+        s.handle(&connected());
+        assert_eq!(s.handle(&items).1.len(), 1);
+        assert_eq!(s.handle(&items).1.len(), 0);
+        s.handle(&connected());
+        assert_eq!(s.handle(&items).1.len(), 1);
+    }
+
+    #[test]
+    fn missing_slot_data_clears_with_null() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("noslotdata"));
+        let mut c = serde_json::to_value(connected()).unwrap();
+        c.as_object_mut().unwrap().remove("slot_data");
+        let ev = s.handle(&packet(c)).1;
+        assert_eq!(ev[0], HandlerEvent::Clear(Value::Null));
+    }
+
+    #[test]
+    fn connection_refused_surfaces_errors() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("refused"));
+        let ev = s
+            .handle(&packet(json!({"cmd": "ConnectionRefused",
+                                   "errors": ["InvalidSlot", "InvalidPassword"]})))
+            .1;
+        assert_eq!(
+            ev,
+            vec![HandlerEvent::Error(
+                "Connection refused: InvalidSlot, InvalidPassword".into()
+            )]
+        );
+        let ev = s.handle(&packet(json!({"cmd": "ConnectionRefused"}))).1;
+        assert_eq!(
+            ev,
+            vec![HandlerEvent::Error(
+                "Connection refused, no reason provided.".into()
+            )]
+        );
+    }
+}
