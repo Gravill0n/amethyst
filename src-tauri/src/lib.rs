@@ -4,6 +4,7 @@ pub mod engine;
 pub mod lua;
 pub mod pack;
 pub mod rooms;
+pub mod secrets;
 
 use std::fs;
 use std::io::{self, Write};
