@@ -1,0 +1,403 @@
+//! Async websocket transport (ws:// and wss://) that pumps server frames through a [`Session`].
+//!
+//! tokio-tungstenite 0.30 (<https://docs.rs/tokio-tungstenite/0.30.0>): `connect_async` picks TLS
+//! from the URL scheme; with `rustls-tls-webpki-roots` it trusts the webpki roots. Its default
+//! rustls `ClientConfig` uses the process-default crypto provider, which rustls 0.23 picks from
+//! crate features when exactly one of `ring`/`aws_lc_rs` is on
+//! (<https://docs.rs/rustls/0.23.49/rustls/crypto/struct.CryptoProvider.html>), hence our
+//! direct `rustls` dependency with `ring`. Pings are answered by tungstenite while reading.
+//!
+//! Address rules follow AP's CommonClient: a bare `host:port` tries `wss://` first, then `ws://`.
+
+use std::future::Future;
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::{self, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+use super::protocol::{ClientMessage, ServerMessage, encode_frame};
+use super::session::{HandlerEvent, Session};
+
+/// No frame at all (pings included) for this long means the connection is dead.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+
+type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum NetError {
+    /// `ConnectionRefused` with the server's reasons. Terminal.
+    Refused(Vec<String>),
+    /// The server address is malformed. Terminal.
+    Address(String),
+    /// Connect, TLS, read/write or frame error. Retryable.
+    Io(String),
+    /// The server closed the connection. Retryable.
+    Closed,
+    /// No frame within the idle timeout. Retryable.
+    Idle,
+}
+
+impl NetError {
+    pub fn is_retryable(&self) -> bool {
+        matches!(self, NetError::Io(_) | NetError::Closed | NetError::Idle)
+    }
+}
+
+/// Connects to `server`, feeds every server packet to `session`, sends what it answers and hands
+/// each event to `on_event` (with the session as it is after that packet). Runs until the
+/// connection ends (an error) or `cancel` completes (`Ok`).
+pub async fn run(
+    server: &str,
+    session: &mut Session,
+    on_event: impl FnMut(&Session, &HandlerEvent),
+    cancel: impl Future<Output = ()>,
+) -> Result<(), NetError> {
+    run_with_idle(server, session, IDLE_TIMEOUT, on_event, cancel).await
+}
+
+async fn run_with_idle(
+    server: &str,
+    session: &mut Session,
+    idle: Duration,
+    on_event: impl FnMut(&Session, &HandlerEvent),
+    cancel: impl Future<Output = ()>,
+) -> Result<(), NetError> {
+    tokio::select! {
+        r = pump(server, session, idle, on_event) => r,
+        () = cancel => Ok(()),
+    }
+}
+
+async fn pump(
+    server: &str,
+    session: &mut Session,
+    idle: Duration,
+    mut on_event: impl FnMut(&Session, &HandlerEvent),
+) -> Result<(), NetError> {
+    let mut ws = connect(server).await?;
+    loop {
+        let text = match tokio::time::timeout(idle, ws.next()).await {
+            Err(_) => return Err(NetError::Idle),
+            Ok(None | Some(Ok(Message::Close(_)))) => return Err(NetError::Closed),
+            Ok(Some(Err(e))) => return Err(io(e)),
+            Ok(Some(Ok(Message::Text(t)))) => t,
+            Ok(Some(Ok(_))) => continue,
+        };
+        let out = handle_frame(session, text.as_str(), &mut on_event)?;
+        if !out.is_empty() {
+            ws.send(Message::text(encode_frame(&out)))
+                .await
+                .map_err(io)?;
+        }
+    }
+}
+
+/// Like [`Session::handle_frame`], but keeps the refusal reasons as a list.
+fn handle_frame(
+    session: &mut Session,
+    text: &str,
+    on_event: &mut impl FnMut(&Session, &HandlerEvent),
+) -> Result<Vec<ClientMessage>, NetError> {
+    let msgs = ServerMessage::parse_frame(text)
+        .map_err(|e| NetError::Io(format!("bad server frame: {e}")))?;
+    let mut out = Vec::new();
+    for msg in &msgs {
+        if let ServerMessage::ConnectionRefused(r) = msg {
+            return Err(NetError::Refused(r.errors.clone()));
+        }
+        let (o, events) = session.handle(msg);
+        for ev in &events {
+            on_event(session, ev);
+        }
+        out.extend(o);
+    }
+    Ok(out)
+}
+
+fn io(e: tungstenite::Error) -> NetError {
+    match e {
+        tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed => {
+            NetError::Closed
+        }
+        e => NetError::Io(e.to_string()),
+    }
+}
+
+/// Opens the websocket to `server` (see [`urls`]), first URL that works.
+async fn connect(server: &str) -> Result<Ws, NetError> {
+    let mut errors = Vec::new();
+    for url in urls(server)? {
+        match tokio_tungstenite::connect_async(url.as_str()).await {
+            Ok((ws, _)) => return Ok(ws),
+            Err(e) => errors.push(format!("{url}: {e}")),
+        }
+    }
+    Err(NetError::Io(errors.join("; ")))
+}
+
+/// The URLs to try for `server`, in order.
+fn urls(server: &str) -> Result<Vec<String>, NetError> {
+    let host = server
+        .strip_prefix("wss://")
+        .or_else(|| server.strip_prefix("ws://"))
+        .unwrap_or(server);
+    if host.is_empty() || host.contains(['/', '@']) || host.contains(char::is_whitespace) {
+        return Err(NetError::Address(format!(
+            "server must be host:port, ws://host:port or wss://host:port, got {server:?}"
+        )));
+    }
+    // AP's default port, as its clients use for a host without one.
+    let port = if host.contains(':') { "" } else { ":38281" };
+    Ok(if host.len() == server.len() {
+        vec![format!("wss://{host}{port}"), format!("ws://{host}{port}")]
+    } else {
+        vec![format!("{server}{port}")]
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+    use std::time::Instant;
+    use tokio::net::TcpListener;
+    use tokio::task::JoinHandle;
+
+    /// One-connection plain ws mock server: sends `first`, answers each client packet from
+    /// `reply` (closing the socket instead when `reply` returns `None`). Failed handshakes (a TLS
+    /// attempt) are skipped. Returns the packets it saw.
+    async fn mock_server(
+        reply: fn(&Value) -> Option<Vec<Value>>,
+        first: Value,
+    ) -> (String, JoinHandle<Vec<Value>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        let handle = tokio::spawn(async move {
+            let mut ws = loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                if let Ok(ws) = tokio_tungstenite::accept_async(stream).await {
+                    break ws;
+                }
+            };
+            ws.send(Message::text(json!([first]).to_string()))
+                .await
+                .unwrap();
+            let mut seen = Vec::new();
+            while let Some(Ok(Message::Text(t))) = ws.next().await {
+                let packets: Vec<Value> = serde_json::from_str(t.as_str()).unwrap();
+                let mut out = Vec::new();
+                for p in packets {
+                    let r = reply(&p);
+                    seen.push(p);
+                    match r {
+                        Some(r) => out.extend(r),
+                        None => {
+                            let _ = ws.close(None).await;
+                            return seen;
+                        }
+                    }
+                }
+                if !out.is_empty() {
+                    ws.send(Message::text(Value::Array(out).to_string()))
+                        .await
+                        .unwrap();
+                }
+            }
+            seen
+        });
+        (addr, handle)
+    }
+
+    fn room_info() -> Value {
+        json!({
+            "cmd": "RoomInfo", "password": false, "games": ["Pokemon Emerald"], "tags": ["AP"],
+            "version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+            "generator_version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+            "permissions": {}, "hint_cost": 10, "location_check_points": 1,
+            "datapackage_checksums": {"Archipelago": "a1", "Pokemon Emerald": "e1"},
+            "seed_name": "1", "time": 1.0
+        })
+    }
+
+    fn connected() -> Value {
+        json!({"cmd": "Connected", "team": 0, "slot": 4, "players": [],
+            "missing_locations": [2], "checked_locations": [1],
+            "slot_info": {"4": {"name": "Test_Slot", "game": "Pokemon Emerald", "type": 1}},
+            "slot_data": {"goal": 0}})
+    }
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("amethyst-net-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn cmds(seen: &[Value]) -> Vec<Value> {
+        seen.iter().map(|p| p["cmd"].clone()).collect()
+    }
+
+    #[tokio::test]
+    async fn pumps_datapackage_connect_and_items_in_session_order() {
+        let (addr, server) = mock_server(
+            |p| {
+                Some(match p["cmd"].as_str().unwrap() {
+                    "GetDataPackage" => vec![json!({"cmd": "DataPackage", "data": {"games": {
+                        "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
+                        "Pokemon Emerald": {"item_name_to_id": {"Potion": 13},
+                            "location_name_to_id": {"Route 101": 1}, "checksum": "e1"}}}})],
+                    "Connect" => vec![
+                        connected(),
+                        json!({"cmd": "ReceivedItems", "index": 0,
+                            "items": [{"item": 13, "location": 1, "player": 4}]}),
+                    ],
+                    _ => vec![],
+                })
+            },
+            room_info(),
+        )
+        .await;
+        let mut session = Session::new("Test_Slot", "", "0123", temp_dir("ok"));
+        let mut events = Vec::new();
+        let res = run_with_idle(
+            &format!("ws://{addr}"),
+            &mut session,
+            Duration::from_millis(300),
+            |s, e| {
+                assert!(s.slot().is_some() || matches!(e, HandlerEvent::Clear(_)));
+                events.push(e.clone());
+            },
+            std::future::pending(),
+        )
+        .await;
+
+        assert_eq!(res, Err(NetError::Idle));
+        assert!(matches!(&events[0], HandlerEvent::Clear(v) if v["goal"] == 0));
+        assert!(
+            matches!(&events[1], HandlerEvent::Location { id: 1, name } if name == "Route 101")
+        );
+        assert!(matches!(&events[2], HandlerEvent::Item { name, .. } if name == "Potion"));
+        assert_eq!(events.len(), 3);
+        assert_eq!(session.slot().unwrap().slot, 4);
+        let seen = server.await.unwrap();
+        assert_eq!(cmds(&seen), [json!("GetDataPackage"), json!("Connect")]);
+    }
+
+    #[tokio::test]
+    async fn refusal_is_terminal_with_reasons() {
+        let (addr, server) = mock_server(
+            |p| {
+                Some(match p["cmd"].as_str().unwrap() {
+                    "Connect" => {
+                        vec![json!({"cmd": "ConnectionRefused", "errors": ["InvalidSlot"]})]
+                    }
+                    _ => vec![],
+                })
+            },
+            room_info(),
+        )
+        .await;
+        let mut session = Session::status_only("Nobody", "", "0123");
+        let err = run(
+            &format!("ws://{addr}"),
+            &mut session,
+            |_, _| {},
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, NetError::Refused(vec!["InvalidSlot".into()]));
+        assert!(!err.is_retryable());
+        server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn server_close_is_retryable() {
+        let (addr, server) =
+            mock_server(|p| (p["cmd"] != "Connect").then(Vec::new), room_info()).await;
+        let mut session = Session::status_only("Test_Slot", "", "0123");
+        let err = run(
+            &format!("ws://{addr}"),
+            &mut session,
+            |_, _| {},
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, NetError::Closed);
+        assert!(err.is_retryable());
+        assert_eq!(cmds(&server.await.unwrap()), [json!("Connect")]);
+    }
+
+    #[tokio::test]
+    async fn idle_is_retryable() {
+        let (addr, _server) = mock_server(|_| Some(vec![]), room_info()).await;
+        let mut session = Session::status_only("Test_Slot", "", "0123");
+        let err = run_with_idle(
+            &format!("ws://{addr}"),
+            &mut session,
+            Duration::from_millis(100),
+            |_, _| {},
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, NetError::Idle);
+        assert!(err.is_retryable());
+    }
+
+    #[tokio::test]
+    async fn cancellation_returns_promptly() {
+        let (addr, _server) = mock_server(|_| Some(vec![]), room_info()).await;
+        let mut session = Session::status_only("Test_Slot", "", "0123");
+        let start = Instant::now();
+        let res = run(
+            &format!("ws://{addr}"),
+            &mut session,
+            |_, _| {},
+            tokio::time::sleep(Duration::from_millis(100)),
+        )
+        .await;
+        assert_eq!(res, Ok(()));
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[tokio::test]
+    async fn bare_host_port_falls_back_from_wss_to_ws() {
+        let (addr, server) =
+            mock_server(|p| (p["cmd"] != "Connect").then(Vec::new), room_info()).await;
+        let mut session = Session::status_only("Test_Slot", "", "0123");
+        let err = run(&addr, &mut session, |_, _| {}, std::future::pending())
+            .await
+            .unwrap_err();
+        assert_eq!(err, NetError::Closed);
+        assert_eq!(cmds(&server.await.unwrap()), [json!("Connect")]);
+    }
+
+    #[test]
+    fn resolves_addresses() {
+        assert_eq!(
+            urls("example.test:38281").unwrap(),
+            ["wss://example.test:38281", "ws://example.test:38281"]
+        );
+        assert_eq!(urls("ws://h:1").unwrap(), ["ws://h:1"]);
+        assert_eq!(urls("wss://h:1").unwrap(), ["wss://h:1"]);
+        assert_eq!(
+            urls("example.test").unwrap(),
+            ["wss://example.test:38281", "ws://example.test:38281"]
+        );
+        assert_eq!(urls("wss://h").unwrap(), ["wss://h:38281"]);
+        assert_eq!(urls("ws://h").unwrap(), ["ws://h:38281"]);
+        for bad in ["ws://h:1/x", "h:1/", "user@h:1", "h :1", "http://h:1", ""] {
+            assert!(matches!(urls(bad), Err(NetError::Address(_))), "{bad}");
+        }
+    }
+
+    /// Contacts a public host: run by hand with `cargo test --lib ap::net -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn live_wss_handshake() {
+        connect("wss://archipelago.gg:38281").await.unwrap();
+    }
+}
