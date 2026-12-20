@@ -4,6 +4,7 @@ pub mod datapackage;
 pub mod net;
 pub mod protocol;
 pub mod session;
+pub mod slot;
 pub mod ws;
 
 use std::hash::BuildHasher;

@@ -16,6 +16,10 @@
 //!
 //! A status-only session (overview-only slots) answers RoomInfo with [`Connect::status`] at once,
 //! never asks for or caches a data package, and sends nothing after that.
+//!
+//! A full session built with [`Session::watch_client_status`] also answers `Connected` with
+//! `SetNotify` + `Get` for `_read_client_status_{team}_{slot}` of every player slot of its team
+//! (see `ap::slot` for the sources).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -24,7 +28,8 @@ use serde_json::Value;
 
 use super::datapackage::DataPackageCache;
 use super::protocol::{
-    ClientMessage, Connect, GameData, GetDataPackage, NetworkPlayer, NetworkSlot, ServerMessage,
+    ClientMessage, Connect, GameData, Get, GetDataPackage, NetworkPlayer, NetworkSlot,
+    ServerMessage, SetNotify,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,6 +78,7 @@ pub struct Session {
     uuid: String,
     names: DataPackageCache,
     status_only: bool,
+    watch_status: bool,
     awaiting_datapackage: bool,
     slot: Option<SlotState>,
     next_item: i64,
@@ -86,6 +92,7 @@ impl Session {
             uuid: uuid.to_owned(),
             names: DataPackageCache::new(cache_dir),
             status_only: false,
+            watch_status: false,
             awaiting_datapackage: false,
             slot: None,
             next_item: 0,
@@ -97,6 +104,15 @@ impl Session {
         Session {
             status_only: true,
             ..Self::new(name, password, uuid, PathBuf::new())
+        }
+    }
+
+    /// Full sessions only: on `Connected`, also subscribe to and read the client status of every
+    /// player slot (`slot_info` type & 1) of the own team.
+    pub fn watch_client_status(self) -> Self {
+        Session {
+            watch_status: !self.status_only,
+            ..self
         }
     }
 
@@ -207,6 +223,16 @@ impl Session {
                     slot_info: c.slot_info.clone(),
                     players: c.players.clone(),
                 });
+                if self.watch_status {
+                    let keys: Vec<String> = c
+                        .slot_info
+                        .iter()
+                        .filter(|(_, s)| s.slot_type & 1 != 0)
+                        .map(|(n, _)| client_status_key(c.team, *n))
+                        .collect();
+                    out.push(ClientMessage::SetNotify(SetNotify { keys: keys.clone() }));
+                    out.push(ClientMessage::Get(Get { keys }));
+                }
             }
             ServerMessage::ReceivedItems(r) => {
                 if r.index > self.next_item {
@@ -279,6 +305,11 @@ impl Session {
             .map(|s| s.game.clone())
             .unwrap_or_default()
     }
+}
+
+/// The read-only data storage key holding a slot's `ClientStatus`.
+pub fn client_status_key(team: i64, slot: i64) -> String {
+    format!("_read_client_status_{team}_{slot}")
 }
 
 #[cfg(test)]
@@ -593,6 +624,28 @@ mod tests {
         let slot = s.slot().unwrap();
         assert_eq!(slot.checked, BTreeSet::from([101, 102, 103]));
         assert!(slot.missing.is_empty());
+    }
+
+    #[test]
+    fn watching_full_session_reads_and_subscribes_player_statuses() {
+        let mut c = serde_json::to_value(connected()).unwrap();
+        c["team"] = json!(1);
+        c["slot_info"]["7"] = json!({"name": "Grp", "game": "Clique", "type": 2});
+        c["slot_info"]["8"] = json!({"name": "Spec", "game": "", "type": 0});
+        let keys = vec![
+            "_read_client_status_1_1".to_owned(),
+            "_read_client_status_1_4".to_owned(),
+        ];
+        let mut s = Session::new("G", "pw", "u1", temp_dir("watch")).watch_client_status();
+        assert_eq!(
+            s.handle(&packet(c.clone())).0,
+            vec![
+                ClientMessage::SetNotify(SetNotify { keys: keys.clone() }),
+                ClientMessage::Get(Get { keys })
+            ]
+        );
+        let mut s = Session::status_only("G", "pw", "u1").watch_client_status();
+        assert!(s.handle(&packet(c)).0.is_empty());
     }
 
     #[test]
