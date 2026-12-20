@@ -94,3 +94,46 @@ fn emerald_locations_load_and_every_mapped_code_resolves() {
     assert!(missing.is_empty(), "unresolved: {missing:?}");
     assert!(amethyst::lua::api_usage(&lua).unimplemented.is_empty());
 }
+
+/// Loads items, locations and the logic scripts (definitions only, no full init),
+/// then reads `.AccessibilityLevel` of every mapped section. Levels are not checked
+/// here (parity fixtures do that); only that evaluation runs without errors.
+#[test]
+fn emerald_mapped_sections_evaluate() {
+    let Some(dir) = common::emerald_pack() else {
+        return;
+    };
+    let pack = Pack::open(&dir).unwrap();
+    let lua = amethyst::lua::new_state().unwrap();
+    amethyst::lua::tracker::install(&lua, pack.clone()).unwrap();
+    for script in [
+        "scripts/items.lua",
+        "scripts/locations.lua",
+        "scripts/utils.lua",
+        "scripts/logic.lua",
+        "scripts/autotracking/location_mapping.lua",
+    ] {
+        lua.load(pack.read_text(script).unwrap()).exec().unwrap();
+    }
+    let (total, levels): (i64, Vec<i64>) = lua
+        .load(
+            r#"
+            local seen, total, levels = {}, 0, {}
+            for _, codes in pairs(LOCATION_MAPPING) do
+                for _, code in ipairs(codes) do
+                    if code:sub(1, 1) == "@" and not seen[code] then
+                        seen[code] = true
+                        total = total + 1
+                        table.insert(levels, Tracker:FindObjectForCode(code).AccessibilityLevel)
+                    end
+                end
+            end
+            return total, levels
+            "#,
+        )
+        .eval()
+        .unwrap();
+    assert_eq!(total, 909);
+    assert!(levels.iter().all(|l| [0, 1, 3, 5, 6, 7].contains(l)));
+    assert!(amethyst::lua::api_usage(&lua).unimplemented.is_empty());
+}

@@ -7,16 +7,21 @@
 //! actually changed, with the watched code as the only argument.
 //! `FindObjectForCode` sends `@` codes only to locations (`@loc/sec` first, then
 //! `@loc`) and other codes only to items.
+//! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
+//! read after any item, location or chest change, so changes are batched for free.
+
+use std::collections::HashMap;
 
 use mlua::{
     AppDataRefMut, Function, IntoLua, Lua, MetaMethod, Result, Table, UserData, UserDataMethods,
-    Value,
+    Value, Variadic,
 };
 
 use super::{record_unimplemented, stub};
 use crate::pack::Pack;
 use crate::pack::items::{Item, parse_items};
 use crate::pack::locations::Locations;
+use crate::pack::rules::{self, AccessibilityLevel, Env, Levels};
 
 /// Tracker data of one Lua state (stored as app data).
 struct TrackerState {
@@ -24,6 +29,11 @@ struct TrackerState {
     items: Vec<Item>,
     locations: Locations,
     watches: Vec<Watch>,
+    levels: Levels,
+    /// `levels` predate a change.
+    stale: bool,
+    /// `levels` are being computed (reads meanwhile see `None`).
+    updating: bool,
 }
 
 struct Watch {
@@ -40,19 +50,23 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         items: Vec::new(),
         locations: Locations::default(),
         watches: Vec::new(),
+        levels: Levels::default(),
+        stale: true,
+        updating: false,
     });
     let g = lua.globals();
+    let levels = lua.create_table()?;
+    for (name, level) in AccessibilityLevel::ALL {
+        levels.raw_set(name, level as i64)?;
+    }
+    g.raw_set("AccessibilityLevel", levels)?;
     let tracker: Table = g.get("Tracker")?;
     tracker.raw_set("AddItems", lua.create_function(add_items)?)?;
     tracker.raw_set("AddLocations", lua.create_function(add_locations)?)?;
     tracker.raw_set(
         "ProviderCountForCode",
         lua.create_function(|lua, (_, code): (Value, String)| {
-            Ok(state(lua)
-                .items
-                .iter()
-                .map(|i| i.provider_count(&code))
-                .sum::<u32>())
+            Ok(provider_count(&state(lua).items, &code))
         })?,
     )?;
     tracker.raw_set(
@@ -85,6 +99,85 @@ fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
         .expect("tracker::install sets the state before binding the API")
 }
 
+fn provider_count(items: &[Item], code: &str) -> i64 {
+    items
+        .iter()
+        .map(|i| i64::from(i.provider_count(code)))
+        .sum()
+}
+
+/// Recomputes the access levels if something changed since the last computation.
+fn fresh_levels(lua: &Lua) {
+    let locs = {
+        let mut st = state(lua);
+        if !st.stale || st.updating {
+            return;
+        }
+        st.stale = false;
+        st.updating = true;
+        st.levels = Levels::default();
+        // ponytail: snapshot so rule funcs can use the tracker meanwhile; Rc the locations if this shows in profiles.
+        st.locations.clone()
+    };
+    let levels = rules::compute(
+        &locs,
+        &mut LuaEnv {
+            lua,
+            memo: HashMap::new(),
+        },
+    );
+    let mut st = state(lua);
+    st.levels = levels;
+    st.updating = false;
+}
+
+/// Rule access to the Lua state. `$func` results are memoised per computation, like
+/// PopTracker's provider count cache.
+struct LuaEnv<'a> {
+    lua: &'a Lua,
+    memo: HashMap<(String, Vec<String>), i64>,
+}
+
+impl Env for LuaEnv<'_> {
+    fn count(&mut self, code: &str) -> i64 {
+        provider_count(&state(self.lua).items, code)
+    }
+
+    fn call(&mut self, name: &str, args: &[String]) -> i64 {
+        let key = (name.to_owned(), args.to_vec());
+        if let Some(&n) = self.memo.get(&key) {
+            return n;
+        }
+        let n = call_rule_func(self.lua, name, args);
+        self.memo.insert(key, n);
+        n
+    }
+
+    fn level(&mut self, _: &str, _: &[String]) -> AccessibilityLevel {
+        record_unimplemented(self.lua, "access rule ^$func");
+        AccessibilityLevel::None
+    }
+}
+
+/// Calls global `name` with string args, reading the result as PopTracker does: a number
+/// (or numeric string) truncated, `true` as 1, anything else as 0. A missing function or
+/// an error is logged and gives 0.
+// ponytail: no instruction limit (PopTracker: 600000), add a count hook if a pack loops forever.
+fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
+    let Ok(Value::Function(f)) = lua.globals().get::<Value>(name) else {
+        eprintln!("Missing Lua function for ${name}");
+        return 0;
+    };
+    match f.call::<Value>(Variadic::from_iter(args.iter().map(String::as_str))) {
+        Ok(Value::Boolean(b)) => i64::from(b),
+        Ok(v) => lua.coerce_number(v).ok().flatten().map_or(0, |n| n as i64),
+        Err(e) => {
+            eprintln!("Error running ${name}: {e}");
+            0
+        }
+    }
+}
+
 fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
     let text = state(lua).pack.read_text(&path);
     match text.and_then(|t| parse_items(&t)) {
@@ -92,7 +185,9 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
             for ty in skipped {
                 record_unimplemented(lua, &format!("item type {ty}"));
             }
-            state(lua).items.extend(items);
+            let mut st = state(lua);
+            st.items.extend(items);
+            st.stale = true;
             Ok(true)
         }
         Err(e) => {
@@ -104,7 +199,9 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 
 fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
     let text = state(lua).pack.read_text(&path);
-    match text.and_then(|t| state(lua).locations.add_json(&t)) {
+    let added = text.and_then(|t| state(lua).locations.add_json(&t));
+    state(lua).stale = true;
+    match added {
         Ok(unsupported) => {
             for key in unsupported {
                 record_unimplemented(lua, &key);
@@ -205,6 +302,7 @@ impl UserData for ItemRef {
                     }
                 };
                 if changed {
+                    state(lua).stale = true;
                     fire_watches(lua, this.0);
                 }
                 Ok(())
@@ -220,6 +318,14 @@ struct SectionRef(usize);
 impl UserData for SectionRef {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
+            if key == "AccessibilityLevel" {
+                fresh_levels(lua);
+                let st = state(lua);
+                let level = rules::section_level(&st.locations, &st.levels, this.0, |c| {
+                    provider_count(&st.items, c)
+                });
+                return Ok(Value::Integer(level as i64));
+            }
             let st = state(lua);
             let sec = &st.locations.sections[this.0];
             Ok(match key.as_str() {
@@ -243,7 +349,10 @@ impl UserData for SectionRef {
                     .coerce_number(value)?
                     .ok_or_else(|| mlua::Error::runtime("AvailableChestCount: number expected"))?;
                 // ponytail: no section-changed handlers yet (AddOnLocationSectionChangedHandler is not M0).
-                state(lua).locations.sections[this.0].set_available_chest_count(n as i64);
+                let mut st = state(lua);
+                if st.locations.sections[this.0].set_available_chest_count(n as i64) {
+                    st.stale = true;
+                }
                 Ok(())
             },
         );
@@ -251,12 +360,16 @@ impl UserData for SectionRef {
 }
 
 /// Lua handle to a location (index into `Locations::locations`).
-#[expect(dead_code, reason = "read by AccessibilityLevel (T6)")]
+/// `.AccessibilityLevel` is the location's own rule result (never `Cleared`), like PopTracker.
 struct LocationRef(usize);
 
 impl UserData for LocationRef {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
-        methods.add_meta_method(MetaMethod::Index, |lua, _, key: String| {
+        methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
+            if key == "AccessibilityLevel" {
+                fresh_levels(lua);
+                return Ok(Value::Integer(state(lua).levels.location(this.0) as i64));
+            }
             unknown_prop(lua, &format!("Location.{key}"))
         });
     }
@@ -504,7 +617,7 @@ mod locations {
             local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
             local _ = s.Highlight
             s.CapturedItem = 1
-            local _ = Tracker:FindObjectForCode("@Overworld").AccessibilityLevel
+            local _ = Tracker:FindObjectForCode("@Overworld").Owner
             "#,
         )
         .exec()
@@ -512,8 +625,110 @@ mod locations {
         let u = api_usage(&lua).unimplemented;
         assert!(u.contains("LocationSection.Highlight"));
         assert!(u.contains("LocationSection.CapturedItem"));
-        assert!(u.contains("Location.AccessibilityLevel"));
+        assert!(u.contains("Location.Owner"));
         assert!(u.contains("location parent"));
+    }
+
+    /// `minipack_state` plus the fixture's `scripts/logic.lua` and `json` as extra locations.
+    fn rules_state(json: &str) -> Lua {
+        let lua = minipack_state();
+        let logic = state(&lua).pack.read_text("scripts/logic.lua").unwrap();
+        lua.load(logic).exec().unwrap();
+        state(&lua).locations.add_json(json).unwrap();
+        lua
+    }
+
+    #[test]
+    fn accessibility_level_enum_is_global() {
+        let lua = minipack_state();
+        let v: Vec<i64> = lua
+            .load(
+                r#"local L = AccessibilityLevel
+                return {L.None, L.Partial, L.Inspect, L.SequenceBreak, L.Normal, L.Cleared}"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(v, [0, 1, 3, 5, 6, 7]);
+    }
+
+    #[test]
+    fn levels_follow_item_and_chest_changes() {
+        let lua = minipack_state();
+        let out: Vec<i64> = lua
+            .load(
+                r#"
+                local s = Tracker:FindObjectForCode("@Forms/Str/S")
+                local loc = Tracker:FindObjectForCode("@Forms/Str")
+                local out = {s.AccessibilityLevel, loc.AccessibilityLevel}
+                Tracker:FindObjectForCode("sword").Active = true
+                table.insert(out, s.AccessibilityLevel)
+                table.insert(out, loc.AccessibilityLevel)
+                s.AvailableChestCount = 0
+                table.insert(out, s.AccessibilityLevel)
+                table.insert(out, loc.AccessibilityLevel)
+                return out
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, [0, 0, 6, 6, 7, 6]);
+    }
+
+    #[test]
+    fn rule_funcs_get_string_args_and_results_count_like_poptracker() {
+        let lua = rules_state("[]");
+        let mut env = LuaEnv {
+            lua: &lua,
+            memo: HashMap::new(),
+        };
+        let mut call = |name: &str, args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            env.call(name, &args)
+        };
+        assert_eq!(call("value", &["2.9"]), 2, "numeric string, truncated");
+        assert_eq!(call("value", &["-1.5"]), -1);
+        assert_eq!(call("value", &["true"]), 1);
+        assert_eq!(call("value", &["nil"]), 0);
+        assert_eq!(call("value", &["yes"]), 0);
+        assert_eq!(call("has", &["shield"]), 1, "initially active");
+        assert_eq!(call("has", &["shield", "2"]), 0);
+        assert_eq!(call("missing", &[]), 0);
+        assert_eq!(call("boom", &[]), 0);
+    }
+
+    #[test]
+    fn erroring_func_fails_its_group_once_per_evaluation() {
+        let lua = rules_state(
+            r#"[{ "name": "F", "sections": [
+                { "name": "A", "access_rules": ["$boom", "[$boom],sword"] },
+                { "name": "B", "access_rules": ["$boom,sword"] },
+                { "name": "C", "access_rules": ["$has|sword"] }
+            ]}]"#,
+        );
+        let out: (i64, i64, i64, i64) = lua
+            .load(
+                r#"
+                local function at(p) return Tracker:FindObjectForCode(p).AccessibilityLevel end
+                Tracker:FindObjectForCode("sword").Active = true
+                return at("@F/A"), at("@F/B"), at("@F/C"), boom_calls
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (5, 0, 6, 1));
+    }
+
+    #[test]
+    fn level_rules_are_recorded_as_unimplemented() {
+        let lua = rules_state(
+            r#"[{ "name": "F", "sections": [{ "name": "A", "access_rules": ["^$value|6"] }] }]"#,
+        );
+        let level: i64 = lua
+            .load(r#"return Tracker:FindObjectForCode("@F/A").AccessibilityLevel"#)
+            .eval()
+            .unwrap();
+        assert_eq!(level, 0);
+        assert!(api_usage(&lua).unimplemented.contains("access rule ^$func"));
     }
 
     #[test]

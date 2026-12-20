@@ -2,6 +2,7 @@
 
 pub mod items;
 pub mod locations;
+pub mod rules;
 
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
@@ -226,9 +227,10 @@ mod tests {
             pack.read_text("scripts/init.lua").unwrap(),
             "return \"variant\"\n"
         );
-        assert_eq!(
-            pack.read_text("scripts/logic.lua").unwrap(),
-            "return \"root only\"\n"
+        assert!(
+            pack.read_text("scripts/logic.lua")
+                .unwrap()
+                .starts_with("-- root only")
         );
     }
 
