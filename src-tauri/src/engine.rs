@@ -7,7 +7,9 @@ use std::collections::BTreeMap;
 
 use mlua::{Lua, Result};
 
-use crate::lua::{self, ApiUsage, scripthost, tracker};
+use crate::ap::protocol::ClientMessage;
+use crate::ap::session::HandlerEvent;
+use crate::lua::{self, ApiUsage, archipelago, scripthost, tracker};
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
 
@@ -37,6 +39,7 @@ impl PackEngine {
         let lua = lua::new_state()?;
         tracker::install(&lua, pack.clone())?;
         scripthost::install(&lua, pack.clone())?;
+        archipelago::install(&lua)?;
         scripthost::load_script(&lua, &pack, "scripts/init.lua");
         Ok(PackEngine { lua })
     }
@@ -52,6 +55,22 @@ impl PackEngine {
 
     pub fn api_usage(&self) -> ApiUsage {
         lua::api_usage(&self.lua)
+    }
+
+    /// The connected slot, as `Archipelago.TeamNumber`/`PlayerNumber` read it (-1 before).
+    /// Call it before dispatching that connection's `Clear`, like apclientpp does.
+    pub fn set_slot(&self, team: i64, slot: i64) {
+        archipelago::set_slot(&self.lua, team, slot)
+    }
+
+    /// Runs the pack's Archipelago handlers for `event` (errors land in [`Self::errors`]).
+    pub fn dispatch(&self, event: &HandlerEvent) {
+        archipelago::dispatch(&self.lua, event)
+    }
+
+    /// Packets the pack queued with `Archipelago:Get`/`SetNotify`, for the caller to send.
+    pub fn take_outgoing(&self) -> Vec<ClientMessage> {
+        archipelago::take_outgoing(&self.lua)
     }
 
     pub fn watch_count(&self) -> usize {

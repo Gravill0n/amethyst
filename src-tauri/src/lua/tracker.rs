@@ -4,7 +4,8 @@
 //! `src/core/tracker.cpp`, `src/core/scripthost.cpp`): lookups are ASCII
 //! case-insensitive and the first loaded item that can provide a code wins;
 //! watches fire synchronously, in registration order, after an item's state
-//! actually changed, with the watched code as the only argument.
+//! actually changed (or, under `Tracker.BulkUpdate`, when it is switched off), with the
+//! watched code as the only argument.
 //! `FindObjectForCode` sends `@` codes only to locations (`@loc/sec` first, then
 //! `@loc`) and other codes only to items.
 //! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
@@ -35,9 +36,12 @@ struct TrackerState {
     stale: bool,
     /// `levels` are being computed (reads meanwhile see `None`).
     updating: bool,
-    /// `Tracker.BulkUpdate`; stored only, since evaluation is lazy anyway.
+    /// `Tracker.BulkUpdate`: while on, item watches are queued in `bulk_items`
+    /// (logic needs no deferral, it is lazy anyway).
     bulk_update: bool,
-    /// `Tracker.AllowDeferredLogicUpdate`; stored only, like `bulk_update`.
+    /// Items changed during a bulk update, in change order (duplicates kept until replay).
+    bulk_items: Vec<usize>,
+    /// `Tracker.AllowDeferredLogicUpdate`; stored only (logic is lazy).
     allow_deferred_logic_update: bool,
 }
 
@@ -66,6 +70,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         stale: true,
         updating: false,
         bulk_update: false,
+        bulk_items: Vec::new(),
         allow_deferred_logic_update,
     });
     let g = lua.globals();
@@ -154,16 +159,47 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
         let truthy = !matches!(value, Value::Nil | Value::Boolean(false));
         let on = lua.coerce_number(value)?.map_or(truthy, |n| n != 0.0);
         record_used(lua, &format!("Tracker.{name}"));
-        let mut st = state(lua);
         if name == "BulkUpdate" {
-            st.bulk_update = on;
+            set_bulk_update(lua, on);
         } else {
-            st.allow_deferred_logic_update = on;
+            state(lua).allow_deferred_logic_update = on;
         }
         Ok(())
     })?;
     meta.raw_set("__index", index)?;
     meta.raw_set("__newindex", new_index)
+}
+
+/// Sets `Tracker.BulkUpdate`. Switching it off replays the queued item changes like
+/// PopTracker: one watch round per item, keeping only each item's last change, in order.
+/// BulkUpdate stays on during the replay, so changes made by watches meanwhile are
+/// appended and replayed in the same pass.
+pub fn set_bulk_update(lua: &Lua, on: bool) {
+    if on || !state(lua).bulk_update {
+        state(lua).bulk_update = on;
+        return;
+    }
+    {
+        let mut st = state(lua);
+        let queued = std::mem::take(&mut st.bulk_items);
+        st.bulk_items = queued
+            .iter()
+            .enumerate()
+            .filter(|(i, idx)| !queued[i + 1..].contains(idx))
+            .map(|(_, &idx)| idx)
+            .collect();
+    }
+    let mut i = 0;
+    loop {
+        let Some(idx) = state(lua).bulk_items.get(i).copied() else {
+            break;
+        };
+        fire_watches(lua, idx);
+        i += 1;
+    }
+    let mut st = state(lua);
+    st.bulk_items.clear();
+    st.bulk_update = false;
 }
 
 fn prop_name(key: &Value) -> String {
@@ -390,7 +426,13 @@ impl UserData for ItemRef {
                     }
                 };
                 if changed {
-                    state(lua).stale = true;
+                    let mut st = state(lua);
+                    st.stale = true;
+                    if st.bulk_update {
+                        st.bulk_items.push(this.0);
+                        return Ok(());
+                    }
+                    drop(st);
                     fire_watches(lua, this.0);
                 }
                 Ok(())
@@ -620,6 +662,57 @@ mod items {
             .eval()
             .unwrap();
         assert_eq!(log, "sword,glove2");
+    }
+
+    #[test]
+    fn bulk_update_defers_watches_and_replays_them_deduplicated_by_last_change() {
+        let lua = minipack_state();
+        let log: (String, String) = lua
+            .load(
+                r#"
+                local log = {}
+                ScriptHost:AddWatchForCode("s", "sword", function(c) table.insert(log, c) end)
+                ScriptHost:AddWatchForCode("g", "glove1", function(c) table.insert(log, c) end)
+                Tracker.BulkUpdate = true
+                Tracker:FindObjectForCode("sword").Active = true
+                Tracker:FindObjectForCode("glove1").CurrentStage = 1
+                Tracker:FindObjectForCode("sword").Active = false
+                Tracker.BulkUpdate = true
+                local during = table.concat(log, ",")
+                Tracker.BulkUpdate = false
+                return during, table.concat(log, ",")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(log, (String::new(), "glove1,sword".into()));
+    }
+
+    #[test]
+    fn changes_made_while_replaying_bulk_updates_fire_in_the_same_replay() {
+        let lua = minipack_state();
+        let log: (String, bool) = lua
+            .load(
+                r#"
+                local log, bulk = {}, nil
+                ScriptHost:AddWatchForCode("s", "sword", function(c)
+                    table.insert(log, c)
+                    if bulk == nil then bulk = Tracker.BulkUpdate end
+                    Tracker:FindObjectForCode("glove1").CurrentStage = 1
+                end)
+                ScriptHost:AddWatchForCode("g", "glove1", function(c) table.insert(log, c) end)
+                Tracker.BulkUpdate = true
+                Tracker:FindObjectForCode("sword").Active = true
+                Tracker.BulkUpdate = false
+                Tracker:FindObjectForCode("sword").Active = false
+                return table.concat(log, ","), bulk
+                "#,
+            )
+            .eval()
+            .unwrap();
+        // The glove change during replay is queued (BulkUpdate is still on) and replayed
+        // next; the later sword change fires directly (glove1 does not change again).
+        assert_eq!(log, ("sword,glove1,sword".into(), true));
     }
 
     #[test]
