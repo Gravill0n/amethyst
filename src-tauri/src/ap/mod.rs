@@ -3,3 +3,4 @@
 pub mod datapackage;
 pub mod protocol;
 pub mod session;
+pub mod ws;

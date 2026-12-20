@@ -16,4 +16,5 @@ path = "src/bin/amethyst-dev.rs"
 mlua = { version = "0.12.3", features = ["lua53", "vendored"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tungstenite = "0.30.0"
 unicode-normalization = "0.1.26"
