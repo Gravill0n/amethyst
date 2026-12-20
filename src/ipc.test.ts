@@ -196,3 +196,18 @@ test("onOverview delivers parsed overview events", async () => {
 	expect(got).toHaveLength(1);
 	expect(got[0].slots).toHaveLength(12);
 });
+
+test("mock delete records the call and can report an unavailable keyring", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=2&mockNoKeyring=1"));
+	expect(await mock.handle("delete_room", { id: "room-1" })).toEqual({
+		keyring_unavailable: true,
+	});
+	// room-2 has no password, so there is no keyring entry to lose.
+	expect(await mock.handle("delete_room", { id: "room-2" })).toEqual({
+		keyring_unavailable: false,
+	});
+	expect(mock.calls.map((c) => c.cmd)).toEqual(["delete_room", "delete_room"]);
+	expect(RoomsState.parse(await mock.handle("list_rooms", {})).rooms).toEqual(
+		[],
+	);
+});

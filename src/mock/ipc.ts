@@ -37,7 +37,10 @@ const MY_SLOTS = ["Gravi_Emerald", "Gravi_Zelda"];
 
 type MockRoom = RoomSummary & { slots: ProbeSlot[] };
 
-/** Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one). */
+/**
+ * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
+ * `mockNoKeyring=1` makes deleting a password room report an unavailable keyring.
+ */
 export function createMock(params: URLSearchParams) {
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
@@ -53,8 +56,11 @@ export function createMock(params: URLSearchParams) {
 	);
 	let active: string | null =
 		params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null;
+	const noKeyring = params.get("mockNoKeyring") === "1";
 	let ticks = 0;
 	let nextId = rooms.length + 1;
+	/** Every command received, in order, for tests to inspect. */
+	const calls: { cmd: string; args: unknown }[] = [];
 
 	function overview(): Overview | null {
 		const room = rooms.find((r) => r.id === active);
@@ -93,6 +99,7 @@ export function createMock(params: URLSearchParams) {
 	}
 
 	async function handle(cmd: string, args: unknown): Promise<unknown> {
+		calls.push({ cmd, args });
 		const a = (args ?? {}) as Record<string, unknown>;
 		switch (cmd) {
 			case "list_rooms":
@@ -102,9 +109,10 @@ export function createMock(params: URLSearchParams) {
 				};
 			case "delete_room": {
 				const i = rooms.findIndex((r) => r.id === a.id);
+				const hadPassword = i >= 0 && rooms[i].has_password;
 				if (i >= 0) rooms.splice(i, 1);
 				if (active === a.id) active = null;
-				return { keyring_unavailable: false };
+				return { keyring_unavailable: noKeyring && hadPassword };
 			}
 			case "probe_room":
 				if (a.password === "wrong") throw { kind: "WrongPassword" };
@@ -141,6 +149,7 @@ export function createMock(params: URLSearchParams) {
 	}
 
 	return {
+		calls,
 		handle,
 		/** Advances the counts and returns the active room's overview. */
 		tick() {
@@ -157,5 +166,6 @@ export function createMock(params: URLSearchParams) {
 export function installMockIpc() {
 	const mock = createMock(new URLSearchParams(location.search));
 	mockIPC(mock.handle, { shouldMockEvents: true });
+	Object.assign(window, { __mockIpcCalls: mock.calls });
 	setInterval(() => mock.emitTick(), 2000);
 }

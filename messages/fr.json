@@ -1,5 +1,27 @@
 {
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"app_title": "Amethyst",
-	"language_label": "Langue"
+	"language_label": "Langue",
+	"rooms_heading": "Salons",
+	"rooms_add": "Ajouter un salon",
+	"rooms_empty_title": "Aucun salon enregistré",
+	"rooms_empty_body": "Ajoutez un salon Archipelago pour suivre la progression de chaque joueur.",
+	"rooms_server": "Serveur",
+	"rooms_seed": "Graine",
+	"rooms_my_slots": "{count} de vos emplacements",
+	"rooms_has_password": "Protégé par mot de passe",
+	"rooms_active": "Actif",
+	"rooms_open": "Ouvrir",
+	"rooms_open_room": "Ouvrir {name}",
+	"rooms_delete_room": "Supprimer {name}",
+	"rooms_delete_title": "Supprimer {name} ?",
+	"rooms_delete_body": "Le salon et son mot de passe enregistré sont supprimés de cet ordinateur.",
+	"rooms_delete_confirm": "Supprimer",
+	"rooms_delete_cancel": "Annuler",
+	"rooms_delete_keyring_warning": "Salon supprimé, mais son mot de passe n'a pas pu être retiré du trousseau système.",
+	"rooms_delete_failed": "Impossible de supprimer le salon.",
+	"rooms_load_failed": "Impossible de charger les salons enregistrés.",
+	"rooms_back": "Retour aux salons",
+	"setup_placeholder": "La configuration d'un salon arrive bientôt.",
+	"room_placeholder": "La vue d'ensemble du salon arrive bientôt."
 }

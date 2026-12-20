@@ -1,5 +1,27 @@
 {
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"app_title": "Amethyst",
-	"language_label": "Language"
+	"language_label": "Language",
+	"rooms_heading": "Rooms",
+	"rooms_add": "Add room",
+	"rooms_empty_title": "No saved rooms yet",
+	"rooms_empty_body": "Add an Archipelago room to follow every player's progress.",
+	"rooms_server": "Server",
+	"rooms_seed": "Seed",
+	"rooms_my_slots": "{count} of your slots",
+	"rooms_has_password": "Password protected",
+	"rooms_active": "Active",
+	"rooms_open": "Open",
+	"rooms_open_room": "Open {name}",
+	"rooms_delete_room": "Delete {name}",
+	"rooms_delete_title": "Delete {name}?",
+	"rooms_delete_body": "The room and its saved password are removed from this computer.",
+	"rooms_delete_confirm": "Delete",
+	"rooms_delete_cancel": "Cancel",
+	"rooms_delete_keyring_warning": "Room deleted, but its password could not be removed from the system keyring.",
+	"rooms_delete_failed": "Could not delete the room.",
+	"rooms_load_failed": "Could not load the saved rooms.",
+	"rooms_back": "Back to rooms",
+	"setup_placeholder": "Room setup is coming soon.",
+	"room_placeholder": "The room overview is coming soon."
 }
