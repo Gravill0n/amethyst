@@ -1,0 +1,279 @@
+//! PopTracker pack loading: manifest, variants, file resolution.
+
+use std::fs;
+use std::io::{Error, ErrorKind, Result};
+use std::path::{Component, Path, PathBuf};
+
+use serde::Deserialize;
+use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::char::is_combining_mark;
+
+/// One entry of the manifest's `variants` object.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Variant {
+    /// Key in `variants`; also the variant's directory name.
+    #[serde(skip)]
+    pub uid: String,
+    #[serde(default)]
+    pub display_name: String,
+    #[serde(default)]
+    pub flags: Vec<String>,
+}
+
+impl Variant {
+    pub fn is_ap(&self) -> bool {
+        self.flags.iter().any(|f| f == "ap")
+    }
+}
+
+/// The parts of `manifest.json` we use. `variants` keeps manifest order.
+#[derive(Debug, Clone)]
+pub struct Manifest {
+    pub name: String,
+    pub game_name: String,
+    pub package_uid: String,
+    pub variants: Vec<Variant>,
+}
+
+#[derive(Deserialize)]
+struct RawManifest {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    game_name: String,
+    package_uid: String,
+    #[serde(default)]
+    variants: serde_json::Map<String, serde_json::Value>, // ordered (preserve_order)
+}
+
+/// An extracted pack directory with a selected variant.
+#[derive(Debug, Clone)]
+pub struct Pack {
+    pub root: PathBuf,
+    pub manifest: Manifest,
+    /// Selected variant uid.
+    pub variant: String,
+}
+
+impl Pack {
+    /// Opens `dir` (holding `manifest.json`, or a single subdir that does) and
+    /// selects the first `ap`-flagged variant.
+    pub fn open(dir: &Path) -> Result<Pack> {
+        let root = find_root(dir)?;
+        let text = read_bom_stripped(&root.join("manifest.json"))?;
+        let raw: RawManifest = serde_json::from_str(&text)?;
+        let variants = raw
+            .variants
+            .into_iter()
+            .map(|(uid, v)| {
+                let mut v: Variant = serde_json::from_value(v)?;
+                v.uid = uid;
+                Ok(v)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let variant = variants
+            .iter()
+            .find(|v| v.is_ap())
+            .map(|v| v.uid.clone())
+            .ok_or_else(|| invalid("pack has no ap-flagged variant"))?;
+        Ok(Pack {
+            root,
+            manifest: Manifest {
+                name: raw.name,
+                game_name: raw.game_name,
+                package_uid: raw.package_uid,
+                variants,
+            },
+            variant,
+        })
+    }
+
+    /// Selects the variant `uid` instead of the default.
+    pub fn with_variant(mut self, uid: &str) -> Result<Pack> {
+        if !self.manifest.variants.iter().any(|v| v.uid == uid) {
+            return Err(invalid(&format!("unknown variant {uid}")));
+        }
+        self.variant = uid.to_owned();
+        Ok(self)
+    }
+
+    /// Resolves a pack-relative path: `<root>/<variant>/<rel>` first, then `<root>/<rel>`.
+    /// Rejects absolute paths and `..` (trust boundary).
+    pub fn resolve(&self, rel: &str) -> Result<PathBuf> {
+        let rel = Path::new(rel);
+        if !rel
+            .components()
+            .all(|c| matches!(c, Component::Normal(_) | Component::CurDir))
+        {
+            return Err(invalid(&format!("path escapes pack: {}", rel.display())));
+        }
+        let shadow = self.root.join(&self.variant).join(rel);
+        Ok(if shadow.is_file() {
+            shadow
+        } else {
+            self.root.join(rel)
+        })
+    }
+
+    /// Reads a pack text file (JSON, Lua, ...) with the UTF-8 BOM stripped.
+    pub fn read_text(&self, rel: &str) -> Result<String> {
+        read_bom_stripped(&self.resolve(rel)?)
+    }
+
+    /// Whether the AP slot `game` is this pack's `game_name` (accent/case-insensitive).
+    pub fn matches_game(&self, ap_game: &str) -> bool {
+        normalize_game_name(ap_game) == normalize_game_name(&self.manifest.game_name)
+    }
+}
+
+/// NFD, drop combining marks, lowercase: `Pokémon Emerald` → `pokemon emerald`.
+pub fn normalize_game_name(name: &str) -> String {
+    name.nfd()
+        .filter(|c| !is_combining_mark(*c))
+        .collect::<String>()
+        .to_lowercase()
+}
+
+fn find_root(dir: &Path) -> Result<PathBuf> {
+    if dir.join("manifest.json").is_file() {
+        return Ok(dir.to_path_buf());
+    }
+    let mut subdirs = Vec::new();
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_dir() {
+            subdirs.push(path);
+        }
+    }
+    match subdirs.as_slice() {
+        [only] if only.join("manifest.json").is_file() => Ok(only.clone()),
+        _ => Err(Error::new(
+            ErrorKind::NotFound,
+            format!("no manifest.json in {}", dir.display()),
+        )),
+    }
+}
+
+fn read_bom_stripped(path: &Path) -> Result<String> {
+    let text = fs::read_to_string(path)?;
+    Ok(match text.strip_prefix('\u{feff}') {
+        Some(rest) => rest.to_owned(),
+        None => text,
+    })
+}
+
+fn invalid(msg: &str) -> Error {
+    Error::new(ErrorKind::InvalidData, msg.to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn minipack() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack")
+    }
+
+    #[test]
+    fn opens_manifest_with_bom() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert_eq!(pack.manifest.package_uid, "minipack");
+        assert_eq!(pack.manifest.game_name, "Pokémon Minipack");
+    }
+
+    #[test]
+    fn variants_keep_manifest_order() {
+        let pack = Pack::open(&minipack()).unwrap();
+        let uids: Vec<_> = pack
+            .manifest
+            .variants
+            .iter()
+            .map(|v| v.uid.as_str())
+            .collect();
+        assert_eq!(uids, ["items_only", "standard", "alt"]);
+        assert_eq!(pack.manifest.variants[1].display_name, "Map Tracker");
+    }
+
+    #[test]
+    fn default_variant_is_first_ap_flagged() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert_eq!(pack.variant, "standard");
+    }
+
+    #[test]
+    fn variant_can_be_overridden_by_uid() {
+        let pack = Pack::open(&minipack())
+            .unwrap()
+            .with_variant("alt")
+            .unwrap();
+        assert_eq!(pack.variant, "alt");
+        assert!(
+            Pack::open(&minipack())
+                .unwrap()
+                .with_variant("nope")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn variant_dir_shadows_root_and_bom_is_stripped() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert_eq!(
+            pack.read_text("scripts/init.lua").unwrap(),
+            "return \"variant\"\n"
+        );
+        assert_eq!(
+            pack.read_text("scripts/logic.lua").unwrap(),
+            "return \"root only\"\n"
+        );
+    }
+
+    #[test]
+    fn other_variant_falls_back_to_root() {
+        let pack = Pack::open(&minipack())
+            .unwrap()
+            .with_variant("alt")
+            .unwrap();
+        assert_eq!(
+            pack.read_text("scripts/init.lua").unwrap(),
+            "return \"root\"\n"
+        );
+    }
+
+    #[test]
+    fn rejects_paths_escaping_the_pack() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert!(pack.read_text("../minipack/manifest.json").is_err());
+        assert!(pack.read_text("scripts/../../x").is_err());
+        assert!(pack.read_text("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn opens_dir_with_single_subdir() {
+        let outer = std::env::temp_dir().join(format!("amethyst-pack-{}", std::process::id()));
+        let inner = outer.join("Some-Pack-v1");
+        fs::create_dir_all(&inner).unwrap();
+        fs::copy(
+            minipack().join("manifest.json"),
+            inner.join("manifest.json"),
+        )
+        .unwrap();
+        let pack = Pack::open(&outer);
+        fs::remove_dir_all(&outer).unwrap();
+        assert_eq!(pack.unwrap().manifest.package_uid, "minipack");
+    }
+
+    #[test]
+    fn normalizes_game_names() {
+        assert_eq!(normalize_game_name("Pokémon Emerald"), "pokemon emerald");
+    }
+
+    #[test]
+    fn matches_game_ignoring_accents_and_case() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert!(pack.matches_game("Pokemon Minipack"));
+        assert!(pack.matches_game("POKÉMON MINIPACK"));
+        assert!(!pack.matches_game("Pokemon Emerald"));
+    }
+}
