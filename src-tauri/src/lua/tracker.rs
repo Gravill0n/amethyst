@@ -41,6 +41,8 @@ struct TrackerState {
     bulk_update: bool,
     /// Items changed during a bulk update, in change order (duplicates kept until replay).
     bulk_items: Vec<usize>,
+    /// `bulk_items` are being replayed; a nested `BulkUpdate = false` is then a no-op.
+    replaying: bool,
     /// `Tracker.AllowDeferredLogicUpdate`; stored only (logic is lazy).
     allow_deferred_logic_update: bool,
 }
@@ -71,6 +73,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         updating: false,
         bulk_update: false,
         bulk_items: Vec::new(),
+        replaying: false,
         allow_deferred_logic_update,
     });
     let g = lua.globals();
@@ -173,14 +176,20 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
 /// Sets `Tracker.BulkUpdate`. Switching it off replays the queued item changes like
 /// PopTracker: one watch round per item, keeping only each item's last change, in order.
 /// BulkUpdate stays on during the replay, so changes made by watches meanwhile are
-/// appended and replayed in the same pass.
+/// appended and replayed in the same pass. Switching it off from a watch during the
+/// replay does nothing (PopTracker would re-enter and replay the whole queue again,
+/// unboundedly); the running replay drains the queue and then switches it off.
 pub fn set_bulk_update(lua: &Lua, on: bool) {
-    if on || !state(lua).bulk_update {
-        state(lua).bulk_update = on;
-        return;
-    }
     {
         let mut st = state(lua);
+        if st.replaying {
+            return;
+        }
+        if on || !st.bulk_update {
+            st.bulk_update = on;
+            return;
+        }
+        st.replaying = true;
         let queued = std::mem::take(&mut st.bulk_items);
         st.bulk_items = queued
             .iter()
@@ -200,6 +209,7 @@ pub fn set_bulk_update(lua: &Lua, on: bool) {
     let mut st = state(lua);
     st.bulk_items.clear();
     st.bulk_update = false;
+    st.replaying = false;
 }
 
 fn prop_name(key: &Value) -> String {
@@ -713,6 +723,36 @@ mod items {
         // The glove change during replay is queued (BulkUpdate is still on) and replayed
         // next; the later sword change fires directly (glove1 does not change again).
         assert_eq!(log, ("sword,glove1,sword".into(), true));
+    }
+
+    #[test]
+    fn releasing_bulk_update_inside_its_replay_is_a_no_op() {
+        let lua = minipack_state();
+        let out: (String, bool, bool) = lua
+            .load(
+                r#"
+                local log, during = {}, nil
+                ScriptHost:AddWatchForCode("s", "sword", function(c)
+                    table.insert(log, c)
+                    Tracker.BulkUpdate = false
+                    if during == nil then during = Tracker.BulkUpdate end
+                    Tracker:FindObjectForCode("glove1").CurrentStage = 1
+                end)
+                ScriptHost:AddWatchForCode("g", "glove1", function(c)
+                    table.insert(log, c)
+                    Tracker.BulkUpdate = false
+                end)
+                Tracker.BulkUpdate = true
+                Tracker:FindObjectForCode("sword").Active = true
+                Tracker.BulkUpdate = false
+                return table.concat(log, ","), during, Tracker.BulkUpdate
+                "#,
+            )
+            .eval()
+            .unwrap();
+        // The nested release changes nothing: the outer replay keeps draining (including
+        // the glove change queued meanwhile), then switches BulkUpdate off once.
+        assert_eq!(out, ("sword,glove1".into(), true, false));
     }
 
     #[test]
