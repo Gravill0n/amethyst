@@ -241,7 +241,11 @@ impl Tracker {
                         sender: slot
                             .slot_info
                             .get(player)
-                            .map_or_else(|| "Unknown".into(), |p| p.name.clone()),
+                            .map(|p| p.name.clone())
+                            // Slot 0 is the server (e.g. `/send` from its console).
+                            .unwrap_or_else(|| {
+                                if *player == 0 { "Server" } else { "Unknown" }.into()
+                            }),
                     });
                 }
             }
@@ -642,5 +646,18 @@ pub(crate) mod tests {
             })
         );
         assert_eq!(activity, [None, None]);
+    }
+
+    #[test]
+    fn sender_slot_zero_is_the_server_and_other_unknown_slots_are_unknown() {
+        let sender = |player| {
+            let (map, _) = track(&[
+                json!([data_package()]),
+                json!([connected(1), items(0, &[(20, player)])]),
+            ]);
+            map["Alice"].last_item.clone().unwrap().sender
+        };
+        assert_eq!(sender(0), "Server");
+        assert_eq!(sender(99), "Unknown");
     }
 }
