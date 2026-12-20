@@ -5,11 +5,11 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::Manager;
 
-use crate::room::RoomRunner;
-use crate::rooms::{self, RoomId, RoomSummary, RoomsFile};
+use crate::room::{self, ProbeError, RoomProbe, RoomRunner};
+use crate::rooms::{self, ProbeSlot, Room, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
 
 /// Shared app state. `secrets` must only be used from blocking threads (sync commands or
@@ -77,6 +77,69 @@ pub fn remove_room(
     })
 }
 
+/// `save_room` input. No `Debug`: it holds the password.
+#[derive(Deserialize)]
+pub struct SaveRoomInput {
+    pub name: String,
+    pub server: String,
+    /// `None` or empty: no password.
+    pub password: Option<String>,
+    pub known_slot: String,
+    pub seed_name: String,
+    pub my_slots: Vec<String>,
+    pub slots: Vec<ProbeSlot>,
+}
+
+/// Serialised as `{"kind": "SecretStoreUnavailable"}` or `{"kind": "Other", "detail": "…"}`.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum SaveError {
+    SecretStoreUnavailable,
+    Other(String),
+}
+
+/// Adds room `id` and makes it active. The password goes to the keyring before `rooms.json` is
+/// written; if the keyring fails nothing is saved. `file` only changes once `rooms.json` is written.
+pub fn add_room(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    input: SaveRoomInput,
+    id: RoomId,
+) -> Result<RoomId, SaveError> {
+    if input.my_slots.is_empty() {
+        return Err(SaveError::Other("no slot ticked".into()));
+    }
+    let password = input.password.filter(|p| !p.is_empty());
+    if let Some(pw) = &password {
+        secrets
+            .set(&id, pw)
+            .map_err(|_| SaveError::SecretStoreUnavailable)?;
+    }
+    let mut next = file.clone();
+    next.rooms.push(Room {
+        id: id.clone(),
+        name: input.name,
+        server: input.server,
+        has_password: password.is_some(),
+        known_slot: input.known_slot,
+        seed_name: input.seed_name,
+        my_slots: input.my_slots,
+        slots: input.slots,
+    });
+    next.active = Some(id.clone());
+    if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
+        eprintln!("could not save room {id}: {e}");
+        if password.is_some() {
+            // Don't leave an orphan secret behind.
+            let _ = secrets.delete(&id);
+        }
+        return Err(SaveError::Other("could not save rooms.json".into()));
+    }
+    *file = next;
+    Ok(id)
+}
+
 #[tauri::command]
 fn list_rooms(state: tauri::State<AppState>) -> RoomsState {
     rooms_state(&state.rooms.lock().unwrap())
@@ -96,6 +159,29 @@ fn delete_room(state: tauri::State<AppState>, id: String) -> Result<DeleteResult
     })
 }
 
+/// Async: the probe is network I/O and never touches the keyring.
+#[tauri::command]
+async fn probe_room(
+    server: String,
+    password: String,
+    slot: String,
+) -> Result<RoomProbe, ProbeError> {
+    room::probe(&server, &password, &slot).await
+}
+
+/// Sync command: runs on a blocking thread, as the keyring needs. Doesn't start any connection.
+#[tauri::command]
+fn save_room(state: tauri::State<AppState>, input: SaveRoomInput) -> Result<RoomId, SaveError> {
+    let mut file = state.rooms.lock().unwrap();
+    add_room(
+        &state.config_dir,
+        &mut file,
+        &state.secrets,
+        input,
+        crate::ap::run_uuid(),
+    )
+}
+
 pub fn run() {
     tauri::Builder::default()
         .setup(|app| {
@@ -111,7 +197,12 @@ pub fn run() {
             });
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![list_rooms, delete_room])
+        .invoke_handler(tauri::generate_handler![
+            list_rooms,
+            delete_room,
+            probe_room,
+            save_room
+        ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
 }
@@ -119,7 +210,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::rooms::Room;
+    use crate::rooms::{ProbeSlot, Room};
     use crate::secrets::MemoryStore;
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -212,6 +303,109 @@ mod tests {
         assert_eq!(file, two_rooms());
         assert_eq!(secrets.get("zzz").unwrap().as_deref(), Some("other"));
         assert!(!rooms_path(&dir).exists());
+    }
+
+    fn input(password: Option<&str>) -> SaveRoomInput {
+        SaveRoomInput {
+            name: "My room".into(),
+            server: "localhost:38281".into(),
+            password: password.map(Into::into),
+            known_slot: "Alice".into(),
+            seed_name: "SEED".into(),
+            my_slots: vec!["Alice".into(), "Bob".into()],
+            slots: vec![ProbeSlot {
+                slot: 1,
+                name: "Alice".into(),
+                game: "G".into(),
+            }],
+        }
+    }
+
+    #[test]
+    fn save_puts_password_in_keyring_not_rooms_json_and_activates() {
+        let dir = temp_dir("save");
+        let secrets = MemoryStore::default();
+        let mut file = two_rooms();
+        let pw = "s3ntinel-hunter2-pw";
+
+        let id = add_room(&dir, &mut file, &secrets, input(Some(pw)), "new".into()).unwrap();
+
+        assert_eq!(id, "new");
+        assert_eq!(secrets.get("new").unwrap().as_deref(), Some(pw));
+        let text = std::fs::read_to_string(rooms_path(&dir)).unwrap();
+        assert!(!text.contains(pw), "{text}");
+        let on_disk = rooms::load(&rooms_path(&dir));
+        assert_eq!(on_disk, file);
+        assert_eq!(on_disk.active.as_deref(), Some("new"));
+        let saved = on_disk.rooms.last().unwrap();
+        assert!(saved.has_password);
+        assert_eq!(saved.my_slots, vec!["Alice", "Bob"]);
+        assert_eq!(saved.slots.len(), 1);
+        assert_eq!(saved.known_slot, "Alice");
+    }
+
+    #[test]
+    fn save_without_password_writes_no_secret() {
+        let dir = temp_dir("save-nopw");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true; // must not matter without a password
+        let mut file = RoomsFile::default();
+        for pw in [None, Some("")] {
+            add_room(&dir, &mut file, &secrets, input(pw), "x".into()).unwrap();
+            assert!(!file.rooms.last().unwrap().has_password);
+        }
+        secrets.unavailable = false;
+        assert_eq!(secrets.get("x").unwrap(), None);
+    }
+
+    #[test]
+    fn save_with_unavailable_keyring_saves_nothing() {
+        let dir = temp_dir("save-nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+        let err = add_room(&dir, &mut file, &secrets, input(Some("pw")), "new".into());
+        assert_eq!(err, Err(SaveError::SecretStoreUnavailable));
+        assert_eq!(file, two_rooms());
+        assert!(!rooms_path(&dir).exists());
+    }
+
+    #[test]
+    fn save_with_no_ticked_slot_is_refused() {
+        let dir = temp_dir("save-noslot");
+        let secrets = MemoryStore::default();
+        let mut file = RoomsFile::default();
+        let mut bad = input(Some("pw"));
+        bad.my_slots.clear();
+        assert!(matches!(
+            add_room(&dir, &mut file, &secrets, bad, "new".into()),
+            Err(SaveError::Other(_))
+        ));
+        assert_eq!(secrets.get("new").unwrap(), None);
+    }
+
+    #[test]
+    fn failed_rooms_json_write_removes_the_new_secret() {
+        let dir = temp_dir("save-blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let secrets = MemoryStore::default();
+        let mut file = two_rooms();
+        let res = add_room(&dir, &mut file, &secrets, input(Some("pw")), "new".into());
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(file, two_rooms());
+        assert_eq!(secrets.get("new").unwrap(), None);
+    }
+
+    #[test]
+    fn save_errors_serialise_as_tagged_kinds() {
+        assert_eq!(
+            serde_json::to_string(&SaveError::SecretStoreUnavailable).unwrap(),
+            r#"{"kind":"SecretStoreUnavailable"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveError::Other("x".into())).unwrap(),
+            r#"{"kind":"Other","detail":"x"}"#
+        );
     }
 
     #[test]

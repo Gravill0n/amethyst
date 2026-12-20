@@ -13,6 +13,7 @@ import { listRooms } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
+import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 
 // Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
@@ -40,7 +41,7 @@ const roomsRoute = createRoute({
 	),
 });
 
-// Placeholders: Task 13 fills the setup route, Task 14 the room overview.
+// Placeholder: Task 14 fills the room overview.
 function Placeholder({ text }: { text: string }) {
 	return (
 		<main className="mx-auto max-w-3xl p-4">
@@ -55,7 +56,7 @@ function Placeholder({ text }: { text: string }) {
 const setupRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/rooms/new",
-	component: () => <Placeholder text={m.setup_placeholder()} />,
+	component: RoomSetup,
 });
 
 const roomRoute = createRoute({
