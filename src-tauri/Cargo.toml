@@ -1,0 +1,16 @@
+[package]
+name = "amethyst"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "amethyst"
+path = "src/lib.rs"
+
+[[bin]]
+name = "amethyst-dev"
+path = "src/bin/amethyst-dev.rs"
+
+[dependencies]
+mlua = { version = "0.12.3", features = ["lua53", "vendored"] }
