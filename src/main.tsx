@@ -32,6 +32,12 @@ declare module "@tanstack/react-router" {
 // https://inlang.com/m/gerre34r/library-inlang-paraglideJs/vite
 document.documentElement.lang = getLocale();
 
+// Browser-only mock backend; the dynamic import keeps it out of production builds.
+if (import.meta.env.VITE_MOCK_IPC === "1") {
+	const { installMockIpc } = await import("./mock/ipc.ts");
+	installMockIpc();
+}
+
 const root = document.getElementById("root");
 if (!root) throw new Error("#root not found");
 
