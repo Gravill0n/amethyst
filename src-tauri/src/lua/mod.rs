@@ -1,8 +1,10 @@
 //! Sandboxed Lua 5.3 states for PopTracker packs.
 
+pub mod tracker;
+
 use std::collections::BTreeSet;
 
-use mlua::{Lua, LuaOptions, MultiValue, Result, StdLib, Table, Value};
+use mlua::{Function, Lua, LuaOptions, MultiValue, Result, StdLib, Table, Value};
 
 /// PopTracker API usage recorded per Lua state (stored as app data).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -56,20 +58,29 @@ pub fn guard_table(lua: &Lua, table: &Table, api_name: &'static str) -> Result<(
             return Ok(Value::Nil);
         };
         let full = format!("{api_name}:{}", key.to_string_lossy());
-        let stub = lua.create_function(move |lua, _: MultiValue| {
-            let first = lua
-                .app_data_mut::<ApiUsage>()
-                .is_some_and(|mut u| u.unimplemented.insert(full.clone()));
-            if first {
-                eprintln!("UNIMPLEMENTED {full}");
-            }
-            Ok(())
-        })?;
-        Ok(Value::Function(stub))
+        Ok(Value::Function(stub(lua, full)?))
     })?;
     let meta = lua.create_table()?;
     meta.raw_set("__index", index)?;
     table.set_metatable(Some(meta))
+}
+
+/// A no-op that records `full` as unimplemented and logs it on first use.
+pub fn stub(lua: &Lua, full: String) -> Result<Function> {
+    lua.create_function(move |lua, _: MultiValue| {
+        record_unimplemented(lua, &full);
+        Ok(())
+    })
+}
+
+/// Records `full` in [`ApiUsage`], logging `UNIMPLEMENTED <full>` the first time.
+pub fn record_unimplemented(lua: &Lua, full: &str) {
+    let first = lua
+        .app_data_mut::<ApiUsage>()
+        .is_some_and(|mut u| u.unimplemented.insert(full.to_owned()));
+    if first {
+        eprintln!("UNIMPLEMENTED {full}");
+    }
 }
 
 /// Snapshot of the API usage recorded in `lua`.
