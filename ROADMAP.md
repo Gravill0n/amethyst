@@ -19,6 +19,7 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Rooms | Several rooms saved, one active (connected) at a time | Simple switching, bounded connections |
 | Languages | English + French via Paraglide from M1 | Public release, no retrofit later |
 | Platforms | Linux + Windows (macOS later) | No Apple signing cost for v1 |
+| Room passwords | OS keyring (`keyring` crate: Secret Service / Credential Manager); `rooms.json` holds no secrets | Passwords never on disk in plain text (decided in M1) |
 | Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
 | Hints | Read **and request** (`!hint <item>` / `!hint_location`) from the app | One place to manage hints |
 | Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
@@ -71,6 +72,8 @@ AP server ◄──┤ ApClient × N slots                                      
   `Clear/Item/Location/Retrieved/SetReply` handlers exactly as PopTracker would.
 - **Two connection kinds:** *your* slots run the full pipeline (items → pack engine); *other* slots are
   status-only Tracker connections (checked/total, goal) with no pack loaded. Cheap enough for a big room.
+  Goal status is read by *your* full connections (`Get` + `SetNotify` on `_read_client_status_{team}_{slot}`
+  for every player), so status-only connections stay silent after `Connect`.
 - **One Lua state per slot** — packs use globals; two slots of the same game must not collide.
 - **Slot save file** = manual item overrides + pack id/variant, keyed by room seed + slot. Survives restarts.
 - **Pack auto-selection:** slot `game` (from `Connected.slot_info`) ↔ `manifest.json` `game_name`, variant with the `ap` flag.
@@ -111,6 +114,8 @@ Each milestone ends with something runnable.
 - **Also measure:** how many API calls the pack needed that weren't on the "must have" list → sizes M2.
 
 ### M1 — Multi-slot core + overview window
+**Status:** done (2026-12-20, branch feat/m1-multi-slot-core) — 60 min live session with a forced drop, counts match the web tracker, see docs/m1-report.md
+
 - Tauri + Vite/React app shell, EN/FR strings; saved room list, one active room, persisted locally.
 - Room setup flow: host:port + password + one slot name → list all slots → tick yours.
 - Connections for **every** slot (yours = full, others = status-only), auto-reconnect with backoff, per-slot connection state.
@@ -169,7 +174,7 @@ Each milestone ends with something runnable.
 | Packs rely on undocumented PopTracker behaviour | Logic diverges silently | M0 diff-against-PopTracker test; keep a per-pack compat list |
 | Large API surface (`LuaItem`, async scripts, layouts) | M2/M3 balloon | Implement on demand, driven by the packs you actually play |
 | Packs expect manual clicks for things AP doesn't send (settings toggles, options) | Wrong logic | Manual clicks as saved per-slot overrides (M3) |
-| One connection per slot in a 50+ slot room | Server load, rate limits on archipelago.gg | Status-only connections send nothing after `Connect`; measure in M1, fall back to the web tracker API for hosted rooms |
+| One connection per slot in a 50+ slot room | Server load, rate limits on archipelago.gg | Status-only connections send nothing after `Connect`; 4 concurrent handshakes. **M1 measured:** 9 slots on archipelago.gg, p50 ~330 ms / max ~510 ms handshake, no throttling (docs/m1-report.md); 50+ slots still unmeasured, web tracker API stays the fallback |
 | Packs are arbitrary third-party Lua | Security issue for a public app | Sandboxed state from day one, audited in M6 |
 | PopTracker / pack licences | Can't redistribute | Reimplement the API from docs, never bundle packs; confirm PopTracker licence before M6 |
 
