@@ -1,1 +1,6 @@
 src-tauri/target/
+node_modules
+dist
+src/paraglide
+test-results
+playwright-report

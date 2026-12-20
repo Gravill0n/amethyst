@@ -1,0 +1,33 @@
+{
+	"name": "amethyst",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"packageManager": "pnpm@12.11.2",
+	"scripts": {
+		"dev": "vite",
+		"build": "tsc && vite build",
+		"preview": "vite preview",
+		"typecheck": "tsc",
+		"lint": "biome check .",
+		"test": "vitest run --dir src"
+	},
+	"dependencies": {
+		"@tanstack/react-router": "1.170.46",
+		"lucide-react": "1.94.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.9",
+		"@tailwindcss/vite": "4.3.5",
+		"@types/node": "24.19.2",
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0",
+		"@vitejs/plugin-react": "6.3.0",
+		"tailwindcss": "4.3.5",
+		"typescript": "~7.0.2",
+		"vite": "8.3.8",
+		"vitest": "5.1.1"
+	}
+}
