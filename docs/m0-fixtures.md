@@ -1,0 +1,133 @@
+# M0 ground truth: PopTracker dump against a local server
+
+How to get PopTracker 0.35.4's own view of every Emerald location section, so our
+Rust evaluator can be compared against it. Nothing here touches your real game:
+the server hosts a scratch copy of the multiworld with saving disabled, and the
+pack itself is never modified (only a user override is added).
+
+Inputs (all outside this repo, never committed):
+
+| What | Where |
+|---|---|
+| Archipelago server | `~/Applications/Archipelago_0.6.8_linux-x86_64.AppImage` |
+| PopTracker | `~/Applications/PopTracker-0.35.4-x86_64.AppImage` |
+| Emerald pack | `~/PopTracker/packs/Archipelago-Emerald-AP-Tracker-v.2.1.1.zip` (uid `ap_emerald`) |
+| Multiworld | `~/Games/AP_<seed>/AP_<seed>.archipelago` (read once, copied) |
+| Scratch dir | `~/.cache/amethyst-m0/` |
+
+Output: one line per dump in the PopTracker log,
+
+```
+AMETHYST_DUMP {"_VERSION":"Lua 5.4","PlayerNumber":4,"sections":{"@Cities/...":{"level":6,"available":1},...}}
+```
+
+`sections` has one entry per unique `@` code in the pack's `LOCATION_MAPPING`
+(909 for pack 2.1.1). `level` is the section's `AccessibilityLevel`
+(None 0, Partial 1, Inspect 3, SequenceBreak 5, Normal 6, Cleared 7),
+`available` its `AvailableChestCount`. `null` means PopTracker found no object
+for that code.
+
+## 1. Scratch copy of the multiworld (once)
+
+```sh
+mkdir -p ~/.cache/amethyst-m0
+cp ~/Games/AP_*/AP_*.archipelago ~/.cache/amethyst-m0/
+```
+
+Never point the server at `~/Games` directly.
+
+## 2. Start the server (terminal 1)
+
+The AppImage's `AppRun` accepts `--executable=<name>` to start a component other
+than the launcher. Run it in the foreground so its console takes commands:
+
+```sh
+cd ~/.cache/amethyst-m0
+~/Applications/Archipelago_0.6.8_linux-x86_64.AppImage --executable=ArchipelagoServer \
+  --host localhost --port 38281 --disable_save \
+  ~/.cache/amethyst-m0/AP_*.archipelago
+```
+
+Loading takes ~15 s (it also loads your installed apworlds; the "Did not load …"
+lines are harmless). Ready when it prints `server listening on 127.0.0.1:38281`.
+Then type in the same terminal:
+
+```
+/players
+```
+
+Expected: `0 players of 9 connected :: Team #1: … (Gravi_Emerald) …`.
+`--disable_save` means no `.apsave` is written, so every server start begins at
+the untouched "start" state. Stop the server with `/exit` (or Ctrl+C).
+
+## 3. Install the dump override (once)
+
+PopTracker reads pack files from `<dir>/user-override/<pack uid>/` before the
+pack itself, where `<dir>` is (first existing wins) `./user-override` in the
+current directory, `~/PopTracker`, `~/Documents/PopTracker`, or the app folder.
+
+```sh
+mkdir -p ~/PopTracker/user-override/ap_emerald/scripts
+cp tools/poptracker-dump/autotracking.lua ~/PopTracker/user-override/ap_emerald/scripts/autotracking.lua
+```
+
+(Run the `cp` from the repo root.) The file is the pack's own
+`scripts/autotracking.lua` plus the dump block, so the pack behaves as before.
+To uninstall: `rm -r ~/PopTracker/user-override/ap_emerald`.
+
+## 4. Run PopTracker and connect (terminal 2)
+
+Launch from a directory that has no `user-override/` folder (the scratch dir is
+fine), with output teed to a log:
+
+```sh
+cd ~/.cache/amethyst-m0
+~/Applications/PopTracker-0.35.4-x86_64.AppImage \
+  --load-pack ap_emerald --pack-variant standard \
+  --ap-host localhost:38281 --ap-slot Gravi_Emerald \
+  2>&1 | tee ~/.cache/amethyst-m0/poptracker-start.log
+```
+
+Check, in the terminal:
+
+- `overriding from …/PopTracker/user-override/ap_emerald` appears while the pack
+  loads. If not, the override is not active; check the path in step 3.
+- If PopTracker prints `Logging to …/log.txt`, its "log" setting is on and stdout
+  goes to that file instead of the terminal; read `AMETHYST_DUMP` from there.
+
+If the `--ap-*` flags do not connect by themselves, use the **AP** menu in
+PopTracker: server `localhost:38281`, slot `Gravi_Emerald`, no password. Make
+sure the loaded variant is "Map Tracker (Horizontal)" (`standard`).
+
+About 3 s after the last AP message the tracker prints one `AMETHYST_DUMP` line.
+Any later AP activity (items, checks, data-storage updates) prints a fresh line
+3 s after it settles; the last line in the log is the current state.
+
+## 5. Validate the dump
+
+```sh
+grep AMETHYST_DUMP ~/.cache/amethyst-m0/poptracker-start.log | tail -1 | cut -d' ' -f2- | python3 -m json.tool > /dev/null && echo valid
+grep AMETHYST_DUMP ~/.cache/amethyst-m0/poptracker-start.log | tail -1 | cut -d' ' -f2- | python3 -c '
+import json, sys
+d = json.load(sys.stdin); s = d["sections"]
+print(d["_VERSION"], "player", d["PlayerNumber"], "sections", len(s), "null", sum(v is None for v in s.values()))'
+```
+
+Expected: `valid`, then `Lua 5.4 player 4 sections 909 null 0`.
+
+## 6. Further points
+
+For each later point (mid, near goal), bring the scratch server to that state,
+then either reload the pack in PopTracker or disconnect and reconnect on the AP
+menu. Each reconnect fires the Clear handler, so a fresh final `AMETHYST_DUMP`
+line follows. Tee each run to its own log (`poptracker-<point>.log`).
+Because of `--disable_save`, restarting the server returns it to "start".
+
+## Sources
+
+- User overrides and command line: PopTracker v0.35.4 `README.md` ("User Overrides"),
+  `doc/commandline.txt`; search order in `src/poptracker.cpp`, `src/core/pack.cpp`.
+- `ScriptHost:AddOnFrameHandler` (since 0.25.9), `LocationSection`, `AccessibilityLevel`:
+  `doc/PACKS.md`; enum values from `api/lua/definition/poptracker.lua`.
+- Archipelago handlers and `Archipelago.PlayerNumber`: `doc/AUTOTRACKING.md`.
+- `print` flushes stdout per line: Lua 5.4 `lauxlib.h` (`lua_writeline`).
