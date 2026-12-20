@@ -8,6 +8,7 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use super::protocol::GameData;
 
@@ -59,8 +60,9 @@ impl DataPackageCache {
         }
     }
 
-    /// Uses `data` for `game` and writes it to the cache. A write failure is logged: the cache only
-    /// saves a download next time.
+    /// Uses `data` for `game` and writes it to the cache through a temp file and a rename, so a
+    /// concurrent reader never sees half a file. A write failure is logged: the cache only saves a
+    /// download next time.
     pub fn store(&mut self, game: &str, data: &GameData) {
         self.insert(game, data);
         let Some(path) = cache_path(&self.dir, game, &data.checksum) else {
@@ -68,7 +70,15 @@ impl DataPackageCache {
             return;
         };
         let text = serde_json::to_string(data).expect("GameData always serialises");
-        if let Err(e) = fs::create_dir_all(&self.dir).and_then(|_| fs::write(&path, text)) {
+        // Unique per writer, so two sessions storing the same game never share a temp file.
+        static WRITES: AtomicU64 = AtomicU64::new(0);
+        let n = WRITES.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("{}.{n}.tmp", std::process::id()));
+        let written = fs::create_dir_all(&self.dir)
+            .and_then(|_| fs::write(&tmp, text))
+            .and_then(|_| fs::rename(&tmp, &path));
+        if let Err(e) = written {
+            let _ = fs::remove_file(&tmp);
             eprintln!("could not cache data package {}: {e}", path.display());
         }
     }
@@ -165,6 +175,25 @@ mod tests {
             cache.location_name("Pokemon Emerald", 3860000),
             "Route 101 - Item"
         );
+    }
+
+    #[test]
+    fn store_overwrites_and_leaves_no_temp_file() {
+        let dir = temp_dir("atomic");
+        let mut cache = DataPackageCache::new(&dir);
+        cache.store("G", &game("abc123"));
+        let mut newer = game("abc123");
+        newer.item_name_to_id.insert("Badge".into(), 20);
+        cache.store("G", &newer);
+
+        let files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(files, vec!["G-abc123.json"]);
+        let mut fresh = DataPackageCache::new(&dir);
+        assert!(fresh.load("G", "abc123"));
+        assert_eq!(fresh.item_name("G", 20), "Badge");
     }
 
     #[test]

@@ -13,14 +13,19 @@
 //! - Retrieved: one event per key, ordered by key (apclientpp hands over a `std::map`).
 //! - SetReply: original_value is null when absent. Bounced: the whole packet.
 //! - Names come from the own slot's game, then "Archipelago", else "Unknown".
+//!
+//! A status-only session (overview-only slots) answers RoomInfo with [`Connect::status`] at once,
+//! never asks for or caches a data package, and sends nothing after that.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde_json::Value;
 
 use super::datapackage::DataPackageCache;
-use super::protocol::{ClientMessage, Connect, GameData, GetDataPackage, ServerMessage};
+use super::protocol::{
+    ClientMessage, Connect, GameData, GetDataPackage, NetworkPlayer, NetworkSlot, ServerMessage,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HandlerEvent {
@@ -56,6 +61,9 @@ pub struct SlotState {
     pub slot_data: Value,
     pub checked: BTreeSet<i64>,
     pub missing: BTreeSet<i64>,
+    /// The room roster as of `Connected`, keyed by slot number (groups and spectators included).
+    pub slot_info: BTreeMap<i64, NetworkSlot>,
+    pub players: Vec<NetworkPlayer>,
 }
 
 #[derive(Debug)]
@@ -64,6 +72,7 @@ pub struct Session {
     password: String,
     uuid: String,
     names: DataPackageCache,
+    status_only: bool,
     awaiting_datapackage: bool,
     slot: Option<SlotState>,
     next_item: i64,
@@ -76,9 +85,18 @@ impl Session {
             password: password.to_owned(),
             uuid: uuid.to_owned(),
             names: DataPackageCache::new(cache_dir),
+            status_only: false,
             awaiting_datapackage: false,
             slot: None,
             next_item: 0,
+        }
+    }
+
+    /// A status-only session: no data package, so no cache directory.
+    pub fn status_only(name: &str, password: &str, uuid: &str) -> Self {
+        Session {
+            status_only: true,
+            ..Self::new(name, password, uuid, PathBuf::new())
         }
     }
 
@@ -124,6 +142,8 @@ impl Session {
         let mut out = Vec::new();
         let mut ev = Vec::new();
         match msg {
+            ServerMessage::RoomInfo(_) if self.status_only => out.push(self.connect()),
+            ServerMessage::DataPackage(_) if self.status_only => {}
             ServerMessage::RoomInfo(r) => {
                 let mut games: BTreeSet<&str> = r.games.iter().map(String::as_str).collect();
                 games.insert("Archipelago");
@@ -184,6 +204,8 @@ impl Session {
                     slot_data,
                     checked: c.checked_locations.iter().copied().collect(),
                     missing: c.missing_locations.iter().copied().collect(),
+                    slot_info: c.slot_info.clone(),
+                    players: c.players.clone(),
                 });
             }
             ServerMessage::ReceivedItems(r) => {
@@ -243,7 +265,12 @@ impl Session {
     }
 
     fn connect(&self) -> ClientMessage {
-        ClientMessage::Connect(Connect::tracker(&self.name, &self.password, &self.uuid))
+        let connect = if self.status_only {
+            Connect::status
+        } else {
+            Connect::tracker
+        };
+        ClientMessage::Connect(connect(&self.name, &self.password, &self.uuid))
     }
 
     fn game(&self) -> String {
@@ -258,7 +285,6 @@ impl Session {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::collections::BTreeMap;
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("amethyst-sess-{}-{name}", std::process::id()));
@@ -540,6 +566,51 @@ mod tests {
         c.as_object_mut().unwrap().remove("slot_data");
         let ev = s.handle(&packet(c)).1;
         assert_eq!(ev[0], HandlerEvent::Clear(Value::Null));
+    }
+
+    #[test]
+    fn status_only_connects_at_once_then_stays_silent() {
+        let mut s = Session::status_only("G", "pw", "u1");
+        assert_eq!(
+            s.handle(&room_info()).0,
+            vec![ClientMessage::Connect(Connect::status("G", "pw", "u1"))]
+        );
+        let after = [
+            connected(),
+            data_package(),
+            packet(json!({"cmd": "ReceivedItems", "index": 0, "items": [
+                {"item": 13, "location": 1, "player": 1}
+            ]})),
+            packet(json!({"cmd": "RoomUpdate", "checked_locations": [101]})),
+            packet(json!({"cmd": "Retrieved", "keys": {"a": 1}})),
+            packet(json!({"cmd": "SetReply", "key": "k", "value": 2})),
+            packet(json!({"cmd": "Bounced", "tags": ["DeathLink"], "data": {}})),
+            packet(json!({"cmd": "PrintJSON", "data": []})),
+        ];
+        for msg in &after {
+            assert!(s.handle(msg).0.is_empty(), "{msg:?}");
+        }
+        let slot = s.slot().unwrap();
+        assert_eq!(slot.checked, BTreeSet::from([101, 102, 103]));
+        assert!(slot.missing.is_empty());
+    }
+
+    #[test]
+    fn connected_keeps_room_roster() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("roster"));
+        s.handle(&connected());
+        let slot = s.slot().unwrap();
+        assert_eq!(slot.team, 0);
+        let roster: Vec<_> = slot
+            .slot_info
+            .iter()
+            .map(|(&n, i)| (n, i.name.as_str(), i.game.as_str(), i.slot_type))
+            .collect();
+        assert_eq!(
+            roster,
+            vec![(1, "C", "Clique", 1), (4, "G", "Pokemon Emerald", 1)]
+        );
+        assert_eq!(slot.players[0].alias, "G");
     }
 
     #[test]

@@ -2,12 +2,12 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 use amethyst::ap::protocol::{ClientMessage, DataStorageOperation, Set};
+use amethyst::ap::run_uuid;
 use amethyst::ap::session::{HandlerEvent, Session};
 use amethyst::ap::ws::Client;
 use amethyst::dump;
@@ -166,18 +166,6 @@ fn default_cache_dir() -> Result<PathBuf, String> {
         }
     };
     Ok(base.join("amethyst").join("datapackage"))
-}
-
-/// 16 hex chars, different per run. `RandomState` is randomly keyed per process.
-fn run_uuid() -> String {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!(
-        "{:016x}",
-        std::hash::RandomState::new().hash_one((now, std::process::id()))
-    )
 }
 
 fn cache_dir(given: &Option<PathBuf>) -> Result<PathBuf, String> {
@@ -474,13 +462,5 @@ mod tests {
             parse_args(&args("expected a.log"), None),
             Ok(Cmd::Expected("a.log".into()))
         );
-    }
-
-    #[test]
-    fn uuid_is_16_hex() {
-        let u = run_uuid();
-        assert_eq!(u.len(), 16);
-        assert!(u.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(u, run_uuid());
     }
 }

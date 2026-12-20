@@ -245,6 +245,15 @@ impl Connect {
             slot_data: true,
         }
     }
+
+    /// The lean Tracker connection for slots only shown in the overview: no items, no slot_data.
+    pub fn status(name: &str, password: &str, uuid: &str) -> Self {
+        Connect {
+            items_handling: 0,
+            slot_data: false,
+            ..Self::tracker(name, password, uuid)
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -531,6 +540,25 @@ mod tests {
                 "tags": ["Tracker", "NoText"],
                 "slot_data": true
             }])
+        );
+    }
+
+    #[test]
+    fn status_connect_asks_for_no_items_and_no_slot_data() {
+        let v = json!(ClientMessage::Connect(Connect::status("Bob", "pw", "u1")));
+        assert_eq!(
+            v,
+            json!({
+                "cmd": "Connect",
+                "password": "pw",
+                "game": "",
+                "name": "Bob",
+                "uuid": "u1",
+                "version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+                "items_handling": 0,
+                "tags": ["Tracker", "NoText"],
+                "slot_data": false
+            })
         );
     }
 
