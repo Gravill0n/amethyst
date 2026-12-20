@@ -63,9 +63,7 @@ fn fixture(name: &str) -> String {
 }
 
 fn parity(point: &str) {
-    let Some(dir) = common::emerald_pack() else {
-        return;
-    };
+    let dir = common::emerald_pack();
     let t = Instant::now();
     let engine = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
     // A fresh cache dir: the user's real data package cache is never read or written.
@@ -94,16 +92,19 @@ fn parity(point: &str) {
 }
 
 #[test]
+#[ignore = "needs AMETHYST_EMERALD_PACK"]
 fn parity_start() {
     parity("start");
 }
 
 #[test]
+#[ignore = "needs AMETHYST_EMERALD_PACK"]
 fn parity_mid() {
     parity("mid");
 }
 
 #[test]
+#[ignore = "needs AMETHYST_EMERALD_PACK"]
 fn parity_near_goal() {
     parity("near_goal");
 }

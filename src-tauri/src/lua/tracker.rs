@@ -675,6 +675,36 @@ mod items {
     }
 
     #[test]
+    fn failing_watch_is_reported_once_and_stops_the_rest_of_that_change() {
+        let lua = minipack_state();
+        let log: String = lua
+            .load(
+                r#"
+                local log = {}
+                ScriptHost:AddWatchForCode("bad", "sword", function() error("boom") end)
+                ScriptHost:AddWatchForCode("after", "sword", function(c) table.insert(log, c) end)
+                ScriptHost:AddWatchForCode("g", "glove1", function(c) table.insert(log, c) end)
+                Tracker:FindObjectForCode("sword").Active = true
+                table.insert(log, "|")
+                Tracker:FindObjectForCode("glove1").CurrentStage = 1
+                return table.concat(log, ",")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        // Like PopTracker: the error ends that change's watch round (no "sword" from
+        // "after"), the setter itself does not raise, and the next change fires normally.
+        assert_eq!(log, "|,glove1");
+        let errors = crate::lua::script_errors(&lua);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("watch callback for code sword failed:")
+                && errors[0].contains("boom"),
+            "{errors:?}"
+        );
+    }
+
+    #[test]
     fn bulk_update_defers_watches_and_replays_them_deduplicated_by_last_change() {
         let lua = minipack_state();
         let log: (String, String) = lua

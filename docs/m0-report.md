@@ -24,7 +24,7 @@ of the roadmap compat table (`^$func`, `require`, `CreateLuaItem`,
 
 ```sh
 cd src-tauri
-AMETHYST_EMERALD_PACK=<extracted Emerald 2.1.1 dir> cargo test --test parity_emerald
+AMETHYST_EMERALD_PACK=<extracted Emerald 2.1.1 dir> cargo test --test parity_emerald -- --include-ignored
 ```
 
 | Test | None | Normal | SequenceBreak | Cleared | Sections matching |
