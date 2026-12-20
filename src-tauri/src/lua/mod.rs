@@ -1,17 +1,115 @@
 //! Sandboxed Lua 5.3 states for PopTracker packs.
 
+pub mod scripthost;
 pub mod tracker;
 
 use std::collections::BTreeSet;
+use std::fmt;
 
 use mlua::{Function, Lua, LuaOptions, MultiValue, Result, StdLib, Table, Value};
 
 /// PopTracker API usage recorded per Lua state (stored as app data).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ApiUsage {
+    /// Implemented APIs the pack used, e.g. `Tracker:AddItems`, `JsonItem.Active`.
+    pub used: BTreeSet<String>,
     /// Unimplemented API names that were called, e.g. `Tracker:Foo`.
     pub unimplemented: BTreeSet<String>,
 }
+
+/// The ROADMAP "PopTracker compat surface" M0 (Emerald) column, Lua API rows,
+/// spelled the way [`ApiUsage`] records names.
+pub const M0_MUST_HAVE: [&str; 21] = [
+    "Tracker:AddItems",
+    "Tracker:AddLocations",
+    "Tracker:AddMaps",
+    "Tracker:AddLayouts",
+    "Tracker:FindObjectForCode",
+    "Tracker:ProviderCountForCode",
+    "Tracker.BulkUpdate",
+    "Tracker.AllowDeferredLogicUpdate",
+    "Tracker:UiHint",
+    "ScriptHost:LoadScript",
+    "ScriptHost:AddWatchForCode",
+    "Archipelago:AddClearHandler",
+    "Archipelago:AddItemHandler",
+    "Archipelago:AddLocationHandler",
+    "Archipelago:AddBouncedHandler",
+    "Archipelago:AddRetrievedHandler",
+    "Archipelago:AddSetReplyHandler",
+    "Archipelago.PlayerNumber",
+    "Archipelago.TeamNumber",
+    "Archipelago:Get",
+    "Archipelago:SetNotify",
+];
+
+/// How an API the pack touched relates to the M0 plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApiClass {
+    /// Implemented and on [`M0_MUST_HAVE`].
+    MustHave,
+    /// Implemented but not on [`M0_MUST_HAVE`].
+    OffList,
+    /// Called but not implemented (logged as `UNIMPLEMENTED`).
+    Unimplemented,
+}
+
+impl ApiClass {
+    pub fn label(self) -> &'static str {
+        match self {
+            ApiClass::MustHave => "must-have",
+            ApiClass::OffList => "off-list",
+            ApiClass::Unimplemented => "unimplemented",
+        }
+    }
+}
+
+impl ApiUsage {
+    /// Every touched API with its class, sorted by name.
+    pub fn classified(&self) -> Vec<(&str, ApiClass)> {
+        let mut rows: Vec<_> = self
+            .used
+            .iter()
+            .map(|n| {
+                let class = if M0_MUST_HAVE.contains(&n.as_str()) {
+                    ApiClass::MustHave
+                } else {
+                    ApiClass::OffList
+                };
+                (n.as_str(), class)
+            })
+            .chain(
+                self.unimplemented
+                    .iter()
+                    .map(|n| (n.as_str(), ApiClass::Unimplemented)),
+            )
+            .collect();
+        rows.sort_by_key(|(n, _)| *n);
+        rows
+    }
+}
+
+/// One `<class>  <api>` row per touched API, then the count per class.
+impl fmt::Display for ApiUsage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let rows = self.classified();
+        for (name, class) in &rows {
+            writeln!(f, "{:<14} {name}", class.label())?;
+        }
+        let n = |c| rows.iter().filter(|(_, k)| *k == c).count();
+        write!(
+            f,
+            "{} must-have, {} off-list, {} unimplemented",
+            n(ApiClass::MustHave),
+            n(ApiClass::OffList),
+            n(ApiClass::Unimplemented)
+        )
+    }
+}
+
+/// Pack script errors of one Lua state (stored as app data).
+#[derive(Default)]
+struct ScriptErrors(Vec<String>);
 
 /// Globals that get an unimplemented-stub guard.
 const GUARDED: [&str; 3] = ["Tracker", "ScriptHost", "Archipelago"];
@@ -23,6 +121,7 @@ pub fn new_state() -> Result<Lua> {
         StdLib::STRING | StdLib::TABLE | StdLib::MATH,
         LuaOptions::default(),
     )?;
+    lua.set_app_data(ScriptErrors::default());
     let g = lua.globals();
     for name in ["dofile", "loadfile", "load"] {
         g.raw_set(name, Value::Nil)?;
@@ -81,6 +180,40 @@ pub fn record_unimplemented(lua: &Lua, full: &str) {
     if first {
         eprintln!("UNIMPLEMENTED {full}");
     }
+}
+
+/// Sets `table[key]` to `f`, recording `<api_name>:<key>` as used on every call.
+pub fn bind(lua: &Lua, table: &Table, api_name: &str, key: &str, f: Function) -> Result<()> {
+    let full = format!("{api_name}:{key}");
+    let wrapped = lua.create_function(move |lua, args: MultiValue| {
+        record_used(lua, &full);
+        f.call::<MultiValue>(args)
+    })?;
+    table.raw_set(key, wrapped)
+}
+
+/// Records `full` as an implemented API the pack used.
+pub fn record_used(lua: &Lua, full: &str) {
+    if let Some(mut u) = lua.app_data_mut::<ApiUsage>()
+        && !u.used.contains(full)
+    {
+        u.used.insert(full.to_owned());
+    }
+}
+
+/// Logs a pack script error and keeps it for [`script_errors`].
+pub fn report_error(lua: &Lua, msg: String) {
+    eprintln!("{msg}");
+    if let Some(mut e) = lua.app_data_mut::<ScriptErrors>() {
+        e.0.push(msg);
+    }
+}
+
+/// Pack script errors reported in `lua` so far, oldest first.
+pub fn script_errors(lua: &Lua) -> Vec<String> {
+    lua.app_data_ref::<ScriptErrors>()
+        .map(|e| e.0.clone())
+        .unwrap_or_default()
 }
 
 /// Snapshot of the API usage recorded in `lua`.
@@ -155,6 +288,43 @@ mod tests {
             .unwrap();
         let names: Vec<_> = api_usage(&lua).unimplemented.into_iter().collect();
         assert_eq!(names, ["Archipelago:Bar", "ScriptHost:Foo"]);
+    }
+
+    #[test]
+    fn bound_functions_record_usage_and_classify() {
+        let lua = new_state().unwrap();
+        let t: Table = lua.globals().get("Tracker").unwrap();
+        let f = lua.create_function(|_, n: i64| Ok(n + 1)).unwrap();
+        bind(&lua, &t, "Tracker", "AddItems", f.clone()).unwrap();
+        bind(&lua, &t, "Tracker", "Extra", f).unwrap();
+        let v: i64 = lua
+            .load("Tracker.Missing(); Tracker.Extra(1); return Tracker.AddItems(1)")
+            .eval()
+            .unwrap();
+        assert_eq!(v, 2);
+        let usage = api_usage(&lua);
+        assert_eq!(
+            usage.classified(),
+            [
+                ("Tracker:AddItems", ApiClass::MustHave),
+                ("Tracker:Extra", ApiClass::OffList),
+                ("Tracker:Missing", ApiClass::Unimplemented),
+            ]
+        );
+        assert!(
+            usage
+                .to_string()
+                .ends_with("1 must-have, 1 off-list, 1 unimplemented")
+        );
+    }
+
+    #[test]
+    fn reported_errors_are_kept_per_state() {
+        let a = new_state().unwrap();
+        let b = new_state().unwrap();
+        report_error(&a, "boom".into());
+        assert_eq!(script_errors(&a), ["boom"]);
+        assert!(script_errors(&b).is_empty());
     }
 
     #[test]

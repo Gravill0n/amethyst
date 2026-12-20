@@ -1,5 +1,8 @@
 mod common;
 
+use std::collections::BTreeMap;
+
+use amethyst::engine::PackEngine;
 use amethyst::pack::Pack;
 
 #[test]
@@ -15,125 +18,65 @@ fn emerald_opens_with_three_ap_variants() {
     assert!(pack.matches_game("Pokemon Emerald"));
 }
 
+/// The pack's own `scripts/init.lua` loads everything and registers its watches, and
+/// its logic evaluates. `--nocapture` shows the API usage table (ROADMAP M0 "Also
+/// measure") of init plus one evaluation of every access rule, with no AP connection.
 #[test]
-fn emerald_items_load_with_no_unsupported_types() {
+fn emerald_init_runs_without_errors() {
     let Some(dir) = common::emerald_pack() else {
         return;
     };
-    let lua = amethyst::lua::new_state().unwrap();
-    amethyst::lua::tracker::install(&lua, Pack::open(&dir).unwrap()).unwrap();
-    let (loaded, goal): (bool, i64) = lua
-        .load(
-            r#"
-            local ok = true
-            for _, f in ipairs({"events", "events_hosted", "hints", "items", "items_hosted", "pokemon", "settings"}) do
-                ok = Tracker:AddItems("items/" .. f .. ".json") and ok
-            end
-            return ok, Tracker:ProviderCountForCode("goal_champion")
-            "#,
-        )
+    let engine = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
+    let snap = engine.snapshot();
+    println!("API usage (Emerald init + logic):\n{}", engine.api_usage());
+    assert_eq!(engine.errors(), Vec::<String>::new());
+    assert!(
+        snap.sections.len() >= 909,
+        "{} sections",
+        snap.sections.len()
+    );
+    let (watches, goal): (usize, i64) = engine
+        .lua()
+        .load(r#"return #HOSTED_ITEMS * 2 + 1, Tracker:ProviderCountForCode("goal_champion")"#)
         .eval()
         .unwrap();
-    assert!(loaded);
+    assert_eq!(engine.watch_count(), watches, "initialize_watch_items()");
     assert_eq!(goal, 1, "Goal starts at stage 0 (Defeat Champion)");
-    assert!(amethyst::lua::api_usage(&lua).unimplemented.is_empty());
 }
 
-/// Loads every locations file through the pack's own `scripts/locations.lua`, then
-/// runs only `location_mapping.lua` (data, no API calls) to read `LOCATION_MAPPING`
-/// without the full pack init (T7).
+/// Every `@` code of `LOCATION_MAPPING` (what the PopTracker dump reads) finds a
+/// section, and that section is in the snapshot with the same state.
 #[test]
-fn emerald_locations_load_and_every_mapped_code_resolves() {
+fn emerald_every_mapped_code_is_in_the_snapshot() {
     let Some(dir) = common::emerald_pack() else {
         return;
     };
-    let pack = Pack::open(&dir).unwrap();
-    let lua = amethyst::lua::new_state().unwrap();
-    amethyst::lua::tracker::install(&lua, pack.clone()).unwrap();
-    // Wraps AddLocations to collect its results.
-    let wrap = |src: String| {
-        format!(
-            "local add, ok = Tracker.AddLocations, true\n\
-             Tracker.AddLocations = function(t, f) ok = add(t, f) and ok end\n\
-             {src}\nreturn ok"
-        )
-    };
-    let loaded: bool = lua
-        .load(wrap(pack.read_text("scripts/locations.lua").unwrap()))
-        .eval()
-        .unwrap();
-    assert!(loaded);
-    lua.load(
-        pack.read_text("scripts/autotracking/location_mapping.lua")
-            .unwrap(),
-    )
-    .exec()
-    .unwrap();
-    let (total, missing): (i64, Vec<String>) = lua
+    let engine = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
+    // code -> FullID of what FindObjectForCode finds
+    let codes: BTreeMap<String, String> = engine
+        .lua()
         .load(
             r#"
-            local seen, total, missing = {}, 0, {}
+            local out = {}
             for _, codes in pairs(LOCATION_MAPPING) do
                 for _, code in ipairs(codes) do
-                    if code:sub(1, 1) == "@" and not seen[code] then
-                        seen[code] = true
-                        total = total + 1
+                    if code:sub(1, 1) == "@" then
                         local s = Tracker:FindObjectForCode(code)
-                        if not (s and s.FullID and s.ChestCount >= 1) then
-                            table.insert(missing, code)
-                        end
+                        out[code] = s and s.FullID or ""
                     end
                 end
             end
-            return total, missing
+            return out
             "#,
         )
         .eval()
         .unwrap();
-    assert_eq!(total, 909);
-    assert!(missing.is_empty(), "unresolved: {missing:?}");
-    assert!(amethyst::lua::api_usage(&lua).unimplemented.is_empty());
-}
-
-/// Loads items, locations and the logic scripts (definitions only, no full init),
-/// then reads `.AccessibilityLevel` of every mapped section. Levels are not checked
-/// here (parity fixtures do that); only that evaluation runs without errors.
-#[test]
-fn emerald_mapped_sections_evaluate() {
-    let Some(dir) = common::emerald_pack() else {
-        return;
-    };
-    let pack = Pack::open(&dir).unwrap();
-    let lua = amethyst::lua::new_state().unwrap();
-    amethyst::lua::tracker::install(&lua, pack.clone()).unwrap();
-    for script in [
-        "scripts/items.lua",
-        "scripts/locations.lua",
-        "scripts/utils.lua",
-        "scripts/logic.lua",
-        "scripts/autotracking/location_mapping.lua",
-    ] {
-        lua.load(pack.read_text(script).unwrap()).exec().unwrap();
+    assert_eq!(codes.len(), 909);
+    let snap = engine.snapshot();
+    for (code, full_id) in &codes {
+        let state = engine.section_for_code(code);
+        assert!(state.is_some(), "{code} finds no section");
+        assert_eq!(snap.sections.get(full_id).copied(), state, "{code}");
     }
-    let (total, levels): (i64, Vec<i64>) = lua
-        .load(
-            r#"
-            local seen, total, levels = {}, 0, {}
-            for _, codes in pairs(LOCATION_MAPPING) do
-                for _, code in ipairs(codes) do
-                    if code:sub(1, 1) == "@" and not seen[code] then
-                        seen[code] = true
-                        total = total + 1
-                        table.insert(levels, Tracker:FindObjectForCode(code).AccessibilityLevel)
-                    end
-                end
-            end
-            return total, levels
-            "#,
-        )
-        .eval()
-        .unwrap();
-    assert_eq!(total, 909);
-    assert!(levels.iter().all(|l| [0, 1, 3, 5, 6, 7].contains(l)));
-    assert!(amethyst::lua::api_usage(&lua).unimplemented.is_empty());
+    assert_eq!(engine.errors(), Vec::<String>::new());
 }

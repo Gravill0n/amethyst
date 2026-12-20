@@ -223,10 +223,9 @@ mod tests {
     #[test]
     fn variant_dir_shadows_root_and_bom_is_stripped() {
         let pack = Pack::open(&minipack()).unwrap();
-        assert_eq!(
-            pack.read_text("scripts/init.lua").unwrap(),
-            "return \"variant\"\n"
-        );
+        let init = pack.read_text("scripts/init.lua").unwrap();
+        assert!(init.starts_with("-- Minipack init"), "BOM stripped");
+        assert!(init.ends_with("return \"variant\"\n"));
         assert!(
             pack.read_text("scripts/logic.lua")
                 .unwrap()

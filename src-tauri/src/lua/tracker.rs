@@ -17,7 +17,8 @@ use mlua::{
     Value, Variadic,
 };
 
-use super::{record_unimplemented, stub};
+use super::{bind, record_unimplemented, record_used, report_error, stub};
+use crate::engine::{SectionState, Snapshot};
 use crate::pack::Pack;
 use crate::pack::items::{Item, parse_items};
 use crate::pack::locations::Locations;
@@ -34,6 +35,10 @@ struct TrackerState {
     stale: bool,
     /// `levels` are being computed (reads meanwhile see `None`).
     updating: bool,
+    /// `Tracker.BulkUpdate`; stored only, since evaluation is lazy anyway.
+    bulk_update: bool,
+    /// `Tracker.AllowDeferredLogicUpdate`; stored only, like `bulk_update`.
+    allow_deferred_logic_update: bool,
 }
 
 struct Watch {
@@ -45,6 +50,13 @@ struct Watch {
 /// Binds the item API onto the (guarded) `Tracker` and `ScriptHost` globals.
 /// Files passed to `Tracker:AddItems` are read from `pack`.
 pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
+    // PopTracker: on for `ap` variants of packs targeting the latest version.
+    // ponytail: ignores settings.json `allow_deferred_logic_update` and `target_poptracker_version`; the value changes nothing here.
+    let allow_deferred_logic_update = pack
+        .manifest
+        .variants
+        .iter()
+        .any(|v| v.uid == pack.variant && v.is_ap());
     lua.set_app_data(TrackerState {
         pack,
         items: Vec::new(),
@@ -53,6 +65,8 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         levels: Levels::default(),
         stale: true,
         updating: false,
+        bulk_update: false,
+        allow_deferred_logic_update,
     });
     let g = lua.globals();
     let levels = lua.create_table()?;
@@ -61,15 +75,30 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     }
     g.raw_set("AccessibilityLevel", levels)?;
     let tracker: Table = g.get("Tracker")?;
-    tracker.raw_set("AddItems", lua.create_function(add_items)?)?;
-    tracker.raw_set("AddLocations", lua.create_function(add_locations)?)?;
-    tracker.raw_set(
+    bind_props(lua, &tracker)?;
+    let api = |key, f| bind(lua, &tracker, "Tracker", key, f);
+    api("AddItems", lua.create_function(add_items)?)?;
+    api("AddLocations", lua.create_function(add_locations)?)?;
+    // UI only: nothing to evaluate in M0.
+    api(
+        "AddMaps",
+        lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
+    )?;
+    api(
+        "AddLayouts",
+        lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
+    )?;
+    api(
+        "UiHint",
+        lua.create_function(|_, _: Variadic<Value>| Ok(()))?,
+    )?;
+    api(
         "ProviderCountForCode",
         lua.create_function(|lua, (_, code): (Value, String)| {
             Ok(provider_count(&state(lua).items, &code))
         })?,
     )?;
-    tracker.raw_set(
+    api(
         "FindObjectForCode",
         lua.create_function(|lua, (_, code): (Value, String)| {
             // ponytail: linear scans per lookup; cache by code if it shows up in profiles.
@@ -90,8 +119,58 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
-    script_host.raw_set("AddWatchForCode", lua.create_function(add_watch)?)?;
-    Ok(())
+    bind(
+        lua,
+        &script_host,
+        "ScriptHost",
+        "AddWatchForCode",
+        lua.create_function(add_watch)?,
+    )
+}
+
+/// Serves `Tracker.BulkUpdate` and `Tracker.AllowDeferredLogicUpdate` from the state,
+/// ahead of the unimplemented guard. Other new keys are stored on the table as usual.
+fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
+    let meta = tracker
+        .metatable()
+        .ok_or_else(|| mlua::Error::runtime("Tracker must be guarded"))?;
+    let guard: Function = meta.raw_get("__index")?;
+    let index = lua.create_function(move |lua, (t, key): (Table, Value)| {
+        let name = prop_name(&key);
+        let value = match name.as_str() {
+            "BulkUpdate" => state(lua).bulk_update,
+            "AllowDeferredLogicUpdate" => state(lua).allow_deferred_logic_update,
+            _ => return guard.call::<Value>((t, key)),
+        };
+        record_used(lua, &format!("Tracker.{name}"));
+        Ok(Value::Boolean(value))
+    })?;
+    let new_index = lua.create_function(|lua, (t, key, value): (Table, Value, Value)| {
+        let name = prop_name(&key);
+        if !matches!(name.as_str(), "BulkUpdate" | "AllowDeferredLogicUpdate") {
+            return t.raw_set(key, value);
+        }
+        // PopTracker: numbers (and numeric strings) count as `!= 0`, anything else by truthiness.
+        let truthy = !matches!(value, Value::Nil | Value::Boolean(false));
+        let on = lua.coerce_number(value)?.map_or(truthy, |n| n != 0.0);
+        record_used(lua, &format!("Tracker.{name}"));
+        let mut st = state(lua);
+        if name == "BulkUpdate" {
+            st.bulk_update = on;
+        } else {
+            st.allow_deferred_logic_update = on;
+        }
+        Ok(())
+    })?;
+    meta.raw_set("__index", index)?;
+    meta.raw_set("__newindex", new_index)
+}
+
+fn prop_name(key: &Value) -> String {
+    match key {
+        Value::String(s) => s.to_string_lossy(),
+        _ => String::new(),
+    }
 }
 
 fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
@@ -172,7 +251,7 @@ fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
         Ok(Value::Boolean(b)) => i64::from(b),
         Ok(v) => lua.coerce_number(v).ok().flatten().map_or(0, |n| n as i64),
         Err(e) => {
-            eprintln!("Error running ${name}: {e}");
+            report_error(lua, format!("Error running ${name}: {e}"));
             0
         }
     }
@@ -251,7 +330,7 @@ fn fire_watches(lua: &Lua, idx: usize) {
             (w.code.clone(), w.callback.clone())
         };
         if let Err(e) = callback.call::<()>(code.as_str()) {
-            eprintln!("watch callback for code {code} failed: {e}");
+            report_error(lua, format!("watch callback for code {code} failed: {e}"));
             return;
         }
     }
@@ -269,8 +348,14 @@ impl UserData for ItemRef {
                 (item.active(), item.current_stage())
             };
             Ok(match key.as_str() {
-                "Active" => Value::Boolean(active),
-                "CurrentStage" => Value::Integer(stage),
+                "Active" => {
+                    record_used(lua, "JsonItem.Active");
+                    Value::Boolean(active)
+                }
+                "CurrentStage" => {
+                    record_used(lua, "JsonItem.CurrentStage");
+                    Value::Integer(stage)
+                }
                 _ => {
                     let full = format!("JsonItem.{key}");
                     record_unimplemented(lua, &full);
@@ -281,6 +366,9 @@ impl UserData for ItemRef {
         methods.add_meta_method(
             MetaMethod::NewIndex,
             |lua, this, (key, value): (String, Value)| {
+                if matches!(key.as_str(), "Active" | "CurrentStage") {
+                    record_used(lua, &format!("JsonItem.{key}"));
+                }
                 let changed = match key.as_str() {
                     // PopTracker: integers count as `> 0`, anything else by Lua truthiness.
                     "Active" => {
@@ -318,13 +406,14 @@ struct SectionRef(usize);
 impl UserData for SectionRef {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
+            if matches!(
+                key.as_str(),
+                "AccessibilityLevel" | "ChestCount" | "AvailableChestCount" | "FullID"
+            ) {
+                record_used(lua, &format!("LocationSection.{key}"));
+            }
             if key == "AccessibilityLevel" {
-                fresh_levels(lua);
-                let st = state(lua);
-                let level = rules::section_level(&st.locations, &st.levels, this.0, |c| {
-                    provider_count(&st.items, c)
-                });
-                return Ok(Value::Integer(level as i64));
+                return Ok(Value::Integer(section_state(lua, this.0).level as i64));
             }
             let st = state(lua);
             let sec = &st.locations.sections[this.0];
@@ -345,6 +434,7 @@ impl UserData for SectionRef {
                     record_unimplemented(lua, &format!("LocationSection.{key}"));
                     return Ok(());
                 }
+                record_used(lua, "LocationSection.AvailableChestCount");
                 let n = lua
                     .coerce_number(value)?
                     .ok_or_else(|| mlua::Error::runtime("AvailableChestCount: number expected"))?;
@@ -367,12 +457,57 @@ impl UserData for LocationRef {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
             if key == "AccessibilityLevel" {
+                record_used(lua, "Location.AccessibilityLevel");
                 fresh_levels(lua);
                 return Ok(Value::Integer(state(lua).levels.location(this.0) as i64));
             }
             unknown_prop(lua, &format!("Location.{key}"))
         });
     }
+}
+
+/// Section `idx` as its Lua `.AccessibilityLevel` / `.AvailableChestCount` read it.
+fn section_state(lua: &Lua, idx: usize) -> SectionState {
+    fresh_levels(lua);
+    let st = state(lua);
+    SectionState {
+        level: rules::section_level(&st.locations, &st.levels, idx, |c| {
+            provider_count(&st.items, c)
+        }),
+        available: st.locations.sections[idx].available_chest_count(),
+    }
+}
+
+/// The section a `@` code finds (as `Tracker:FindObjectForCode`), with its state.
+pub fn section_for_code(lua: &Lua, code: &str) -> Option<SectionState> {
+    let idx = state(lua).locations.find_section(code.strip_prefix('@')?)?;
+    Some(section_state(lua, idx))
+}
+
+/// Every section and location by full ID, as the Lua reads see them. A duplicate ID
+/// keeps the first in load order, which is the one a lookup by that ID finds.
+pub fn snapshot(lua: &Lua) -> Snapshot {
+    fresh_levels(lua);
+    let mut snap = Snapshot::default();
+    let n = state(lua).locations.sections.len();
+    for i in 0..n {
+        let id = state(lua).locations.sections[i].full_id.clone();
+        snap.sections
+            .entry(id)
+            .or_insert_with(|| section_state(lua, i));
+    }
+    let st = state(lua);
+    for (i, loc) in st.locations.locations.iter().enumerate() {
+        snap.locations
+            .entry(loc.id.clone())
+            .or_insert(st.levels.location(i));
+    }
+    snap
+}
+
+/// Number of `ScriptHost:AddWatchForCode` watches.
+pub fn watch_count(lua: &Lua) -> usize {
+    state(lua).watches.len()
 }
 
 /// Records `full` and returns a no-op stub for it.
@@ -507,8 +642,8 @@ mod items {
     #[test]
     fn tracker_guard_still_catches_unknown_methods() {
         let lua = minipack_state();
-        lua.load("Tracker:AddMaps('x')").exec().unwrap();
-        assert!(api_usage(&lua).unimplemented.contains("Tracker:AddMaps"));
+        lua.load("Tracker:AddClasses('x')").exec().unwrap();
+        assert!(api_usage(&lua).unimplemented.contains("Tracker:AddClasses"));
     }
 
     #[test]
