@@ -69,3 +69,58 @@ are still unmeasured; the 4-handshake cap keeps start-up to roughly
 - Rooms with 50+ slots: not measured on archipelago.gg.
 - In-game check → row update within 2 s against a local server: not timed
   separately; the live session showed in-session progress arriving in the table.
+
+## Phase 7: chat, web tracker rows, room editing
+
+2026-12-21, same live archipelago.gg room (9 slots, 8 of them yours), edited in the
+real app (debug build) to follow its room page.
+
+### Live check
+
+| Time | Event | App | Web tracker |
+|---|---|---|---|
+| 12:16 | Room edited: room page URL pasted, port filled, saved | 8 TCP connections (one per ticked slot), the other player's row marked "Web tracker" | 3,824/10,748, every row equal |
+| 12:16 | Chat panel | lines arrive live; "Last item sent" updates | — |
+| 17:02 | ~4 h 45 min later, no restart | still 8 connections; one slot 291 → 331 | 3,864/10,748, every row equal |
+
+- **Connections:** a hosted room opens connections for your slots only. The other
+  players' checks come from `/api/tracker/<id>` every 30 s (60 s after an error); totals
+  from `/api/static_tracker/<id>` once per start.
+- **Goal status** still comes from data storage through your connections; the API's
+  `player_status` is not used.
+- **No network drop** was forced this time; M1 already covers reconnection.
+
+### Chat send, against a local server
+
+Run on a local archipelago 0.6.8 server (a scratch copy of the same multiworld,
+`--disable_save`, 127.0.0.1), never on the live room. The opt-in test
+`room::tests::local_say_and_hint_round_trip` does it by hand:
+
+- the chat slot connects with `["Tracker"]`; every other connection keeps
+  `["Tracker","NoText"]`, so each broadcast arrives once;
+- a sent message comes back as a `Chat` line, and `!hint` gets a `CommandResult` reply;
+- a self-hosted room still opens one connection per slot.
+
+### Behaviour worth knowing
+
+- **The chat starts empty.** The server keeps no text backlog, so lines (and "Last item
+  sent") only cover the time since the app connected.
+- **Web tracker rows lag** by about a minute (the WebHost refresh plus the 30 s poll).
+  After 3 failed polls a banner says so and rows keep their last values.
+- **Port refresh:** a room page URL lets the app re-read the room's port. It does so on
+  activation and when every connection has failed 3 reconnects in a row, at most once
+  per 60 s, then saves the new port, reconnects and shows "Port changed" until dismissed.
+  The edit screen also has a manual "Refresh port" button.
+- **Editing a room:** the saved password is never shown. Leaving the field empty keeps
+  it, typing replaces it (keyring first, then `rooms.json`, old secret restored if the
+  write fails), and "Remove saved password" deletes it. A new server or password needs
+  a re-check, and a server running a different seed is refused.
+- **Websocket compression:** MultiServer 0.6.8 warns that clients without
+  permessage-deflate "may stop working in the future". Amethyst does not negotiate it
+  yet; noted as a follow-up in the roadmap.
+
+### Not covered
+
+- A real port change on archipelago.gg (the room did not restart during the session):
+  the automatic refresh is covered by tests with mock HTTP and AP servers only.
+- Keyring with a real password: the live room has none.
