@@ -77,5 +77,11 @@
 	"chat_item_progression": "progression",
 	"chat_item_useful": "utile",
 	"chat_item_trap": "piège",
-	"chat_item_filler": "remplissage"
+	"chat_item_filler": "remplissage",
+	"chat_input_label": "Message en tant que {slot}",
+	"chat_input_placeholder": "Message ou !commande",
+	"chat_send": "Envoyer",
+	"chat_disabled": "Envoi impossible tant que {slot} n'est pas connecté.",
+	"chat_error_not_connected": "Non envoyé : {slot} n'est pas connecté à la salle.",
+	"chat_error_invalid": "Non envoyé : un message fait de 1 à 2000 caractères, sans caractères de contrôle."
 }

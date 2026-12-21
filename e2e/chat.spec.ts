@@ -138,7 +138,7 @@ test("chat unavailable without a chat slot", async ({ page }) => {
 
 /** Panel strings that must not leak into French. */
 const ENGLISH =
-	/\b(Room chat|No messages yet|Chat unavailable|Connected|useful|trap|filler)\b/;
+	/\b(Room chat|No messages yet|Chat unavailable|Connected|useful|trap|filler|Message as|Send)\b/;
 
 test("French chat panel", async ({ page }) => {
 	const errors = trackErrors(page);
@@ -147,6 +147,9 @@ test("French chat panel", async ({ page }) => {
 	const panel = page.getByRole("region", { name: "Discussion de la salle" });
 	await expect(panel).toContainText("Gravi_Emerald · Connecté");
 	await expect(log(page)).toHaveAccessibleName("Discussion de la salle");
+	await expect(
+		page.getByRole("textbox", { name: "Message en tant que Gravi_Emerald" }),
+	).toBeVisible();
 	await expect(log(page).getByText("Bow", { exact: false })).toHaveAttribute(
 		"title",
 		"utile",
@@ -171,5 +174,89 @@ test("French chat panel", async ({ page }) => {
 	await expect(
 		page.getByRole("region", { name: "Discussion de la salle" }),
 	).toContainText("Discussion indisponible");
+	expect(errors).toEqual([]);
+});
+
+type Call = { cmd: string; args: { text?: string } };
+const sends = (page: Page) =>
+	page.evaluate(() =>
+		(window as unknown as { __mockIpcCalls: Call[] }).__mockIpcCalls
+			.filter((c) => c.cmd === "send_chat")
+			.map((c) => c.args.text),
+	);
+
+test("sends messages and commands as the chat slot", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	const input = page.getByRole("textbox", { name: "Message as Gravi_Emerald" });
+	await expect(input).toHaveAttribute("placeholder", "Message or !command");
+	await expect(input).toHaveAttribute("maxlength", "2000");
+
+	// Reachable by keyboard: Tab from the log lands on the input.
+	await log(page).focus();
+	await page.keyboard.press("Tab");
+	await expect(input).toBeFocused();
+
+	await page.keyboard.type("hello");
+	await page.keyboard.press("Enter");
+	await expect(input).toHaveValue("");
+	await expect(lines(page).last()).toContainText("Gravi_Emerald: hello");
+	expect(await sends(page)).toEqual(["hello"]);
+
+	await input.fill("!hint Surf");
+	await page.getByRole("button", { name: "Send" }).click();
+	await expect(input).toHaveValue("");
+	await expect(
+		log(page).locator('li[data-kind="CommandResult"]').last(),
+	).toContainText("!hint Surf");
+	await expect(log(page).locator('li[data-kind="Chat"]').last()).toContainText(
+		"Gravi_Emerald: !hint Surf",
+	);
+	expect(await fromBottom(page)).toBeLessThanOrEqual(1);
+
+	// Empty or blank input sends nothing.
+	await input.fill("   ");
+	await input.press("Enter");
+	await input.fill("");
+	await input.press("Enter");
+	// Control characters are refused before any call, and the text is kept.
+	await input.fill("a\u0007b");
+	await input.press("Enter");
+	await expect(page.locator("#chat-note")).toHaveText(
+		/^Not sent: a message is 1 to 2000 characters/,
+	);
+	await expect(input).toHaveValue("a\u0007b");
+	expect(await sends(page)).toEqual(["hello", "!hint Surf"]);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("chat slot down: input disabled with its reason, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1&mockChatDown=1");
+	const input = page.getByRole("textbox", { name: "Message as Gravi_Emerald" });
+	await expect(input).toBeDisabled();
+	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(input).toHaveAccessibleDescription(
+		"Sending is unavailable until Gravi_Emerald is connected.",
+	);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	const fr = page.getByRole("textbox", {
+		name: "Message en tant que Gravi_Emerald",
+	});
+	await expect(fr).toBeDisabled();
+	await expect(fr).toHaveAttribute("placeholder", "Message ou !commande");
+	await expect(fr).toHaveAccessibleDescription(
+		"Envoi impossible tant que Gravi_Emerald n'est pas connecté.",
+	);
+	await expect(page.getByRole("button", { name: "Envoyer" })).toBeVisible();
 	expect(errors).toEqual([]);
 });

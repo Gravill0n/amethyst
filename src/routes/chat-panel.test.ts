@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import type { ChatEntry } from "../ipc.ts";
-import { itemKind, mergeChat, partClass } from "./chat-panel.tsx";
+import { checkSay, itemKind, mergeChat, partClass } from "./chat-panel.tsx";
 
 const entry = (id: number, text = `line ${id}`): ChatEntry => ({
 	id,
@@ -46,4 +46,16 @@ test("part colours", () => {
 	expect(c({ kind: "location", text: "a" })).toContain("text-emerald-700");
 	expect(c({ kind: "entrance", text: "a" })).toContain("text-sky-700");
 	expect(c({ kind: "text", text: "a" })).toBe("");
+});
+
+test("say check mirrors Rust: trimmed, non-empty, no control chars, ≤ 2000 chars", () => {
+	expect(checkSay("   ")).toBeNull();
+	expect(checkSay("  !hint Surf ")).toEqual({ ok: true, text: "!hint Surf" });
+	const invalid = { ok: false, error: "Invalid" };
+	expect(checkSay("a\u0007b")).toEqual(invalid);
+	expect(checkSay("a\tb")).toEqual(invalid);
+	expect(checkSay("é".repeat(2000))).toMatchObject({ ok: true });
+	expect(checkSay("é".repeat(2001))).toEqual(invalid);
+	// Counted in chars, not UTF-16 units.
+	expect(checkSay("😀".repeat(2000))).toMatchObject({ ok: true });
 });

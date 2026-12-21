@@ -1,3 +1,4 @@
+import { SendHorizontal } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	type ChatEntry,
@@ -5,12 +6,27 @@ import {
 	getChat,
 	type Overview,
 	onChat,
+	type SayError,
+	sendChat,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
 import { stateText } from "./room.tsx";
 
 const MAX_LINES = 500;
+const MAX_SAY = 2000;
+
+/** Like Rust's `say` check: null to skip an empty message, else the trimmed text or Invalid. */
+export function checkSay(
+	text: string,
+): { ok: true; text: string } | { ok: false; error: SayError } | null {
+	const t = text.trim();
+	if (!t) return null;
+	// `\p{Cc}` is what Rust `char::is_control` tests.
+	if (/\p{Cc}/u.test(t) || [...t].length > MAX_SAY)
+		return { ok: false, error: "Invalid" };
+	return { ok: true, text: t };
+}
 
 /** `prev` plus `add`, one entry per id, oldest first, the newest 500. */
 export function mergeChat(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
@@ -70,6 +86,91 @@ function Part({ p }: { p: ChatPart }) {
 			{p.text}
 			<span className="sr-only"> ({label})</span>
 		</span>
+	);
+}
+
+const SAY_ERROR: Record<SayError, (p: { slot: string }) => string> = {
+	NotConnected: m.chat_error_not_connected,
+	Invalid: () => m.chat_error_invalid(),
+};
+
+function ChatInput(props: {
+	slot: string;
+	connected: boolean;
+	onSent: () => void;
+}) {
+	const [text, setText] = useState("");
+	const [error, setError] = useState<SayError | null>(null);
+	const busy = useRef(false);
+	const [sending, setSending] = useState(false);
+
+	async function submit(e: React.FormEvent) {
+		e.preventDefault();
+		if (busy.current) return;
+		const check = checkSay(text);
+		if (!check) return;
+		if (!check.ok) return setError(check.error);
+		busy.current = true;
+		setSending(true);
+		try {
+			const res = await sendChat(check.text);
+			if (res.ok) {
+				setText("");
+				setError(null);
+				props.onSent();
+			} else setError(res.error);
+		} catch {
+			setError("NotConnected");
+		} finally {
+			busy.current = false;
+			setSending(false);
+		}
+	}
+
+	const note = !props.connected
+		? m.chat_disabled({ slot: props.slot })
+		: error && SAY_ERROR[error]({ slot: props.slot });
+
+	return (
+		<form onSubmit={submit} className="border-t border-neutral-300 p-2">
+			<label htmlFor="chat-input" className="sr-only">
+				{m.chat_input_label({ slot: props.slot })}
+			</label>
+			<div className="flex gap-2">
+				<input
+					id="chat-input"
+					type="text"
+					autoComplete="off"
+					maxLength={MAX_SAY}
+					value={text}
+					disabled={!props.connected}
+					aria-describedby="chat-note"
+					aria-invalid={error !== null}
+					placeholder={m.chat_input_placeholder()}
+					onChange={(e) => {
+						setText(e.target.value);
+						setError(null);
+					}}
+					className="min-w-0 flex-1 rounded border border-neutral-300 px-2 py-1 text-sm placeholder:text-neutral-500 disabled:bg-neutral-100"
+				/>
+				<button
+					type="submit"
+					disabled={!props.connected || sending}
+					aria-label={m.chat_send()}
+					title={m.chat_send()}
+					className="rounded border border-neutral-300 px-2 hover:bg-neutral-100 disabled:opacity-50"
+				>
+					<SendHorizontal aria-hidden size={16} />
+				</button>
+			</div>
+			<p
+				id="chat-note"
+				aria-live="polite"
+				className={`text-xs ${props.connected ? "text-red-700" : "text-neutral-600"} empty:hidden mt-1`}
+			>
+				{note}
+			</p>
+		</form>
 	);
 }
 
@@ -136,47 +237,58 @@ export function ChatPanel({
 			{o.chat_slot === null ? (
 				<p className="p-3 text-sm text-neutral-600">{m.chat_unavailable()}</p>
 			) : (
-				<div
-					ref={logRef}
-					role="log"
-					aria-live="polite"
-					aria-labelledby="chat-heading"
-					// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable log must be keyboard-scrollable.
-					tabIndex={0}
-					onScroll={(e) => {
-						const el = e.currentTarget;
-						atBottom.current =
-							el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX;
-					}}
-					className="min-h-0 flex-1 overflow-y-auto px-3 py-2 text-sm"
-				>
-					{lines.length === 0 ? (
-						<p className="text-neutral-600">{m.chat_empty()}</p>
-					) : (
-						<ul>
-							{lines.map((e) => (
-								<li
-									key={e.id}
-									data-kind={e.line.kind}
-									className="break-words py-0.5"
-								>
-									<time
-										dateTime={new Date(e.time).toISOString()}
-										title={full.format(e.time)}
-										className="mr-1.5 text-xs tabular-nums text-neutral-500"
+				<>
+					<div
+						ref={logRef}
+						role="log"
+						aria-live="polite"
+						aria-labelledby="chat-heading"
+						// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable log must be keyboard-scrollable.
+						tabIndex={0}
+						onScroll={(e) => {
+							const el = e.currentTarget;
+							atBottom.current =
+								el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX;
+						}}
+						className="min-h-0 flex-1 overflow-y-auto px-3 py-2 text-sm"
+					>
+						{lines.length === 0 ? (
+							<p className="text-neutral-600">{m.chat_empty()}</p>
+						) : (
+							<ul>
+								{lines.map((e) => (
+									<li
+										key={e.id}
+										data-kind={e.line.kind}
+										className="break-words py-0.5"
 									>
-										{time.format(e.time)}
-									</time>
-									{e.line.parts.map((p, i) => (
-										// Parts never reorder within a line.
-										// biome-ignore lint/suspicious/noArrayIndexKey: see above.
-										<Part key={i} p={p} />
-									))}
-								</li>
-							))}
-						</ul>
-					)}
-				</div>
+										<time
+											dateTime={new Date(e.time).toISOString()}
+											title={full.format(e.time)}
+											className="mr-1.5 text-xs tabular-nums text-neutral-500"
+										>
+											{time.format(e.time)}
+										</time>
+										{e.line.parts.map((p, i) => (
+											// Parts never reorder within a line.
+											// biome-ignore lint/suspicious/noArrayIndexKey: see above.
+											<Part key={i} p={p} />
+										))}
+									</li>
+								))}
+							</ul>
+						)}
+					</div>
+					<ChatInput
+						slot={o.chat_slot}
+						connected={slot?.state.kind === "Connected"}
+						onSent={() => {
+							atBottom.current = true;
+							const el = logRef.current;
+							if (el) el.scrollTop = el.scrollHeight;
+						}}
+					/>
+				</>
 			)}
 		</section>
 	);
