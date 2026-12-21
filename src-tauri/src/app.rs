@@ -1,0 +1,1975 @@
+//! Tauri glue: builds the app, holds its state and exposes the IPC commands (see `src/ipc.ts`).
+//! Command logic lives in plain functions so it is testable without Tauri.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager};
+use tokio::sync::watch;
+
+use crate::ap::slot::{ChatBuffer, ChatEntry};
+use crate::room::{
+    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError,
+};
+use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
+use crate::secrets::{KeyringStore, SecretStore};
+use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
+
+/// Shared app state. `secrets` must only be used on tokio's blocking pool (`blocking` or
+/// `spawn_blocking`): never on the main thread nor inside an async task, see `KeyringStore`.
+pub struct AppState {
+    /// Holds `rooms.json`.
+    pub config_dir: PathBuf,
+    /// Holds the data package cache.
+    pub cache_dir: PathBuf,
+    pub secrets: KeyringStore,
+    /// `rooms.json` as last loaded or saved.
+    pub rooms: Mutex<RoomsFile>,
+    /// The active room's connections, if any.
+    pub runner: Mutex<Option<RoomRunner>>,
+    /// When each hosted room's port was last looked up (see `refresh_port`).
+    pub port_checked: Mutex<HashMap<RoomId, Instant>>,
+}
+
+/// Least time between two port lookups of one room.
+const PORT_CHECK_EVERY: Duration = Duration::from_secs(60);
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct RoomsState {
+    pub rooms: Vec<RoomSummary>,
+    pub active: Option<RoomId>,
+}
+
+#[derive(Debug, PartialEq, Serialize)]
+pub struct DeleteResult {
+    /// `delete_room` / `update_room` with `Clear`: saved, but the keyring entry couldn't be removed.
+    pub keyring_unavailable: bool,
+}
+
+pub fn rooms_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("rooms.json")
+}
+
+pub fn rooms_state(file: &RoomsFile) -> RoomsState {
+    RoomsState {
+        rooms: file.rooms.iter().map(RoomSummary::from).collect(),
+        active: file.active.clone(),
+    }
+}
+
+/// Removes room `id`'s keyring entry, then the room itself (clearing `active` if it was).
+/// An unavailable keyring still removes the room and reports it. An unknown id is a no-op.
+/// `file` only changes once `rooms.json` is written.
+pub fn remove_room(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+) -> io::Result<DeleteResult> {
+    let Some(room) = file.rooms.iter().find(|r| r.id == id) else {
+        return Ok(DeleteResult {
+            keyring_unavailable: false,
+        });
+    };
+    // Passwordless rooms never had an entry, so an unavailable keyring doesn't matter to them.
+    let keyring_unavailable = room.has_password && secrets.delete(id).is_err();
+    let mut next = file.clone();
+    next.rooms.retain(|r| r.id != id);
+    if next.active.as_deref() == Some(id) {
+        next.active = None;
+    }
+    rooms::save(&rooms_path(config_dir), &next)?;
+    *file = next;
+    Ok(DeleteResult {
+        keyring_unavailable,
+    })
+}
+
+/// `save_room` input. No `Debug`: it holds the password.
+#[derive(Deserialize)]
+pub struct SaveRoomInput {
+    pub name: String,
+    pub server: String,
+    /// `None` or empty: no password.
+    pub password: Option<String>,
+    pub known_slot: String,
+    pub seed_name: String,
+    pub my_slots: Vec<String>,
+    pub slots: Vec<ProbeSlot>,
+    /// Hosted rooms: the tracker resolved from the room page. Absent: none.
+    #[serde(default)]
+    pub web_tracker: Option<WebTracker>,
+    /// The team of `slots`. Absent: 0.
+    #[serde(default)]
+    pub team: i64,
+}
+
+/// Serialised as `{"kind": "SecretStoreUnavailable"}` or `{"kind": "Other", "detail": "…"}`.
+#[derive(Debug, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum SaveError {
+    SecretStoreUnavailable,
+    /// `update_room`: the edit's seed differs from the saved one (the server now hosts another game).
+    SeedChanged,
+    Other(String),
+}
+
+/// Adds room `id` and makes it active. The password goes to the keyring before `rooms.json` is
+/// written; if the keyring fails nothing is saved. `file` only changes once `rooms.json` is written.
+pub fn add_room(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    input: SaveRoomInput,
+    id: RoomId,
+) -> Result<RoomId, SaveError> {
+    if input.my_slots.is_empty() {
+        return Err(SaveError::Other("no slot ticked".into()));
+    }
+    let web_tracker = checked_tracker(input.web_tracker)?;
+    let password = input.password.filter(|p| !p.is_empty());
+    if let Some(pw) = &password {
+        secrets
+            .set(&id, pw)
+            .map_err(|_| SaveError::SecretStoreUnavailable)?;
+    }
+    let mut next = file.clone();
+    next.rooms.push(Room {
+        id: id.clone(),
+        name: input.name,
+        server: input.server,
+        has_password: password.is_some(),
+        known_slot: input.known_slot,
+        seed_name: input.seed_name,
+        my_slots: input.my_slots,
+        slots: input.slots,
+        web_tracker,
+        team: input.team,
+    });
+    next.active = Some(id.clone());
+    if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
+        eprintln!("could not save room {id}: {e}");
+        if password.is_some() {
+            // Don't leave an orphan secret behind.
+            let _ = secrets.delete(&id);
+        }
+        return Err(SaveError::Other("could not save rooms.json".into()));
+    }
+    *file = next;
+    Ok(id)
+}
+
+/// How `update_room` changes the password. No `Debug`: `Set` holds it.
+/// Serialised as `{"kind": "Keep"}`, `{"kind": "Set", "detail": "…"}` or `{"kind": "Clear"}`.
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum PasswordChange {
+    Keep,
+    Set(String),
+    Clear,
+}
+
+/// `update_room` input: `SaveRoomInput` with a `PasswordChange`. No `Debug`: it may hold the password.
+#[derive(Deserialize)]
+pub struct UpdateRoomInput {
+    pub name: String,
+    pub server: String,
+    pub password: PasswordChange,
+    pub known_slot: String,
+    pub seed_name: String,
+    pub my_slots: Vec<String>,
+    pub slots: Vec<ProbeSlot>,
+    #[serde(default)]
+    pub web_tracker: Option<WebTracker>,
+    #[serde(default)]
+    pub team: i64,
+}
+
+/// Room `id` for the edit screen, without its password.
+pub fn room_edit(file: &RoomsFile, id: &str) -> Result<RoomEdit, String> {
+    file.rooms
+        .iter()
+        .find(|r| r.id == id)
+        .map(RoomEdit::from)
+        .ok_or_else(|| format!("unknown room {id}"))
+}
+
+/// Saves an edit of room `id`; `active` is left as it is. Rejections (unknown room, no ticked
+/// slot, a ticked slot not in `slots`, `SeedChanged`, an empty `Set`) change nothing.
+/// - `Keep`: the keyring is not touched.
+/// - `Set`: the old secret is read first (unreadable: `SecretStoreUnavailable`, nothing changes),
+///   the new one is written, then `rooms.json`. If `rooms.json` fails the old secret is put back,
+///   or the entry deleted if there was none; if that fails too, the error says the keyring may
+///   hold the new password.
+/// - `Clear`: `rooms.json` is written with `has_password: false`, then the entry deleted. A failed
+///   delete still saves and reports `keyring_unavailable`; the stale entry is never read again.
+///
+/// `file` only changes once `rooms.json` is written.
+pub fn edit_room(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+    input: UpdateRoomInput,
+) -> Result<DeleteResult, SaveError> {
+    let i = file
+        .rooms
+        .iter()
+        .position(|r| r.id == id)
+        .ok_or_else(|| SaveError::Other(format!("unknown room {id}")))?;
+    let old = &file.rooms[i];
+    if input.my_slots.is_empty() {
+        return Err(SaveError::Other("no slot ticked".into()));
+    }
+    if !input
+        .my_slots
+        .iter()
+        .all(|m| input.slots.iter().any(|s| &s.name == m))
+    {
+        return Err(SaveError::Other("ticked slot is not in the room".into()));
+    }
+    if input.seed_name != old.seed_name {
+        return Err(SaveError::SeedChanged);
+    }
+    let web_tracker = checked_tracker(input.web_tracker)?;
+    let has_password = match &input.password {
+        PasswordChange::Keep => old.has_password,
+        PasswordChange::Set(pw) if pw.is_empty() => {
+            return Err(SaveError::Other("empty password".into()));
+        }
+        PasswordChange::Set(_) => true,
+        PasswordChange::Clear => false,
+    };
+    let had_password = old.has_password;
+    let mut next = file.clone();
+    next.rooms[i] = Room {
+        id: id.to_owned(),
+        name: input.name,
+        server: input.server,
+        has_password,
+        known_slot: input.known_slot,
+        seed_name: input.seed_name,
+        my_slots: input.my_slots,
+        slots: input.slots,
+        web_tracker,
+        team: input.team,
+    };
+    let save = || {
+        rooms::save(&rooms_path(config_dir), &next).map_err(|e| {
+            eprintln!("could not save room {id}: {e}");
+            SaveError::Other("could not save rooms.json".into())
+        })
+    };
+    let mut keyring_unavailable = false;
+    match input.password {
+        PasswordChange::Keep => save()?,
+        PasswordChange::Set(pw) => {
+            let unavailable = |_| SaveError::SecretStoreUnavailable;
+            let previous = secrets.get(id).map_err(unavailable)?;
+            secrets.set(id, &pw).map_err(unavailable)?;
+            if let Err(e) = save() {
+                // Leave the keyring as rooms.json still describes it.
+                let restored = match previous {
+                    Some(old) => secrets.set(id, &old),
+                    None => secrets.delete(id),
+                };
+                if restored.is_err() {
+                    eprintln!("could not restore room {id}'s keyring entry");
+                    return Err(SaveError::Other(
+                        "could not save rooms.json, and the keyring may now hold the new password"
+                            .into(),
+                    ));
+                }
+                return Err(e);
+            }
+        }
+        PasswordChange::Clear => {
+            save()?;
+            // Passwordless rooms never had an entry.
+            keyring_unavailable = had_password && secrets.delete(id).is_err();
+        }
+    }
+    *file = next;
+    Ok(DeleteResult {
+        keyring_unavailable,
+    })
+}
+
+/// `wt` with its base normalised to an origin; a base that is not one is refused.
+fn checked_tracker(wt: Option<WebTracker>) -> Result<Option<WebTracker>, SaveError> {
+    wt.map(|mut t| {
+        t.base = webtracker::normalize_base(&t.base)
+            .ok_or_else(|| SaveError::Other("invalid web tracker address".into()))?;
+        Ok(t)
+    })
+    .transpose()
+}
+
+/// The host of a server address (`[ws[s]://]host[:port]`), lowercased.
+fn server_host(server: &str) -> String {
+    let rest = server
+        .strip_prefix("wss://")
+        .or_else(|| server.strip_prefix("ws://"))
+        .unwrap_or(server);
+    let host = match rest.find(']') {
+        Some(end) if rest.starts_with('[') => &rest[..=end],
+        _ => rest.split(':').next().unwrap_or(rest),
+    };
+    host.to_ascii_lowercase()
+}
+
+/// The password to probe `server` for room `room_id` with when none was typed: its saved one, if
+/// it has one, `server` is on the room's saved host (any port or scheme) and the keyring can read
+/// it (else empty, which the server refuses as a wrong password).
+pub fn saved_password(
+    file: &RoomsFile,
+    secrets: &dyn SecretStore,
+    room_id: &str,
+    server: &str,
+) -> String {
+    let has_password = file.rooms.iter().any(|r| {
+        r.id == room_id && r.has_password && server_host(&r.server) == server_host(server)
+    });
+    if !has_password {
+        return String::new();
+    }
+    secrets.get(room_id).ok().flatten().unwrap_or_default()
+}
+
+/// Makes room `id` active (persisted), then [`connect`]s it. An unknown room or a failed write
+/// changes nothing and starts nothing, so the caller keeps its current runner until this is `Ok`.
+pub fn activate(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+    start: impl FnOnce(&Room, &str) -> RoomRunner,
+) -> Result<Option<RoomRunner>, String> {
+    if !file.rooms.iter().any(|r| r.id == id) {
+        return Err(format!("unknown room {id}"));
+    }
+    set_active(config_dir, file, Some(id.to_owned()))?;
+    connect(file, secrets, id, start)
+}
+
+/// Starts room `id` with `start(room, password)`; writes nothing. Returns `None` without calling
+/// `start` when the room has a password that can't be read: nothing connects and
+/// `current_overview` reports `PasswordUnavailable`.
+pub fn connect(
+    file: &RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+    start: impl FnOnce(&Room, &str) -> RoomRunner,
+) -> Result<Option<RoomRunner>, String> {
+    let room = file
+        .rooms
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| format!("unknown room {id}"))?;
+    let password = if room.has_password {
+        // `NoEntry` and `Unavailable` both mean we can't connect.
+        match secrets.get(id) {
+            Ok(Some(pw)) => pw,
+            _ => return Ok(None),
+        }
+    } else {
+        String::new()
+    };
+    Ok(Some(start(room, &password)))
+}
+
+/// Persists `active`. `file` only changes once `rooms.json` is written.
+pub fn set_active(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    active: Option<RoomId>,
+) -> Result<(), String> {
+    let mut next = file.clone();
+    next.active = active;
+    rooms::save(&rooms_path(config_dir), &next).map_err(|e| {
+        eprintln!("could not save rooms.json: {e}");
+        "could not save rooms.json".to_owned()
+    })?;
+    *file = next;
+    Ok(())
+}
+
+/// The active room's overview: live from its runner, or (an active room with no runner) the
+/// password-unavailable state, with no rows since nothing is connected. `None` when no room is
+/// active. Holds because every path that sets `active` also activates (`activate`).
+pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option<Overview> {
+    let id = file.active.as_deref()?;
+    if let Some(r) = runner {
+        return Some(r.snapshot());
+    }
+    let room = file.rooms.iter().find(|r| r.id == id)?;
+    Some(Overview {
+        room_id: room.id.clone(),
+        runner: 0,
+        seed_name: room.seed_name.clone(),
+        banner: Some(RoomBanner::PasswordUnavailable),
+        notice: None,
+        chat_slot: None,
+        slots: vec![],
+    })
+}
+
+/// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
+#[derive(Debug, PartialEq)]
+pub enum PortAction {
+    /// The runner is already there.
+    Keep,
+    /// `rooms.json` already has it (an earlier refresh): restart only.
+    Restart,
+    SaveAndRestart,
+}
+
+pub fn port_action(page: &str, running: &str, saved: &str) -> PortAction {
+    if page == running {
+        PortAction::Keep
+    } else if page == saved {
+        PortAction::Restart
+    } else {
+        PortAction::SaveAndRestart
+    }
+}
+
+/// Reads room `id`'s port from its room page (`<base>/room/<room_id>`), at most once per `gap`
+/// (`checked` holds each room's last lookup), for a runner on `running`. A server different from
+/// `running` is returned (to restart there), after writing it to `rooms.json` unless it is already
+/// saved. Everything else returns `None` and changes nothing: no `room_id`, too soon, a failed
+/// lookup, the runner's server, the room edited meanwhile, or a failed write. `rooms` is never
+/// locked across the lookup.
+pub async fn refresh_port(
+    config_dir: &Path,
+    rooms: &Mutex<RoomsFile>,
+    checked: &Mutex<HashMap<RoomId, Instant>>,
+    id: &str,
+    gap: Duration,
+    running: &str,
+) -> Option<String> {
+    let (old, url) = {
+        let file = rooms.lock().unwrap();
+        let room = file.rooms.iter().find(|r| r.id == id)?;
+        let t = room.web_tracker.as_ref()?;
+        let room_id = t.room_id.as_ref()?;
+        let base = t.base.trim_end_matches('/');
+        (room.server.clone(), format!("{base}/room/{room_id}"))
+    };
+    {
+        let mut checked = checked.lock().unwrap();
+        if checked.get(id).is_some_and(|t| t.elapsed() < gap) {
+            return None;
+        }
+        checked.insert(id.to_owned(), Instant::now());
+    }
+    let server = webtracker::resolve_room_page(&url).await.ok()?.server?;
+    let mut file = rooms.lock().unwrap();
+    let mut next = file.clone();
+    // Edited meanwhile (or deleted): the edit's restart wins.
+    let room = next
+        .rooms
+        .iter_mut()
+        .find(|r| r.id == id && r.server == old)?;
+    match port_action(&server, running, &old) {
+        PortAction::Keep => return None,
+        PortAction::Restart => return Some(server),
+        PortAction::SaveAndRestart => room.server = server.clone(),
+    }
+    if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
+        eprintln!("could not save room {id}'s new port: {e}");
+        return None;
+    }
+    *file = next;
+    Some(server)
+}
+
+/// Calls `refresh` now (activation), then on every `changed` ping while `stuck()`, until it gives a
+/// server (returned) or `changed` closes with its runner (`None`). Rate limiting is `refresh`'s.
+pub async fn watch_port<F: Future<Output = Option<String>>>(
+    mut changed: watch::Receiver<()>,
+    stuck: impl Fn() -> bool,
+    mut refresh: impl FnMut() -> F,
+) -> Option<String> {
+    let mut check = true;
+    loop {
+        if check && let Some(server) = refresh().await {
+            return Some(server);
+        }
+        changed.changed().await.ok()?;
+        check = stuck();
+    }
+}
+
+/// Sends `text` on the active room's chat slot. No active room (or no runner): `NotConnected`.
+pub fn say(runner: Option<&RoomRunner>, text: &str) -> Result<(), SayError> {
+    runner.map_or(Err(SayError::NotConnected), |r| r.say(text))
+}
+
+/// Runs `f` on tokio's blocking pool and awaits it. Every command touching `rooms`, `runner` or
+/// the keyring goes through here: a plain sync `#[tauri::command]` runs on the main (UI) thread,
+/// and `#[tauri::command(async)]` runs its sync body on an async worker, where the blocking
+/// keyring must not run either (see `KeyringStore`). The `rooms`/`runner` locks are taken here too,
+/// since a blocking-pool thread may hold them across keyring calls.
+async fn blocking<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&AppHandle, &AppState) -> T + Send + 'static,
+) -> T {
+    tauri::async_runtime::spawn_blocking(move || f(&app, &app.state::<AppState>()))
+        .await
+        .expect("blocking command panicked")
+}
+
+#[tauri::command]
+async fn list_rooms(app: AppHandle) -> RoomsState {
+    blocking(app, |_, state| rooms_state(&state.rooms.lock().unwrap())).await
+}
+
+/// The runner is only dropped once the room is gone from `rooms.json`.
+#[tauri::command]
+async fn delete_room(app: AppHandle, id: String) -> Result<DeleteResult, String> {
+    blocking(app, move |_, state| {
+        let mut file = state.rooms.lock().unwrap();
+        let was_active = file.active.as_deref() == Some(id.as_str());
+        let res = remove_room(&state.config_dir, &mut file, &state.secrets, &id).map_err(|e| {
+            eprintln!("could not delete room {id}: {e}");
+            "could not save rooms.json".to_owned()
+        })?;
+        if was_active {
+            // Dropping the runner closes its connections.
+            state.runner.lock().unwrap().take();
+        }
+        Ok(res)
+    })
+    .await
+}
+
+/// Async: the probe is network I/O. With no typed password and a `room_id`, that room's saved
+/// password is read on a blocking thread (the keyring can't run inside an async task) and only
+/// used for the probe. Args are snake_case (`room_id`), like the rest of the IPC contract.
+#[tauri::command(rename_all = "snake_case")]
+async fn probe_room(
+    app: AppHandle,
+    server: String,
+    password: String,
+    slot: String,
+    room_id: Option<String>,
+) -> Result<RoomProbe, ProbeError> {
+    let password = match room_id {
+        Some(id) if password.is_empty() => {
+            let server = server.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.state::<AppState>();
+                let file = state.rooms.lock().unwrap();
+                saved_password(&file, &state.secrets, &id, &server)
+            })
+            .await
+            .unwrap_or_default()
+        }
+        _ => password,
+    };
+    room::probe(&server, &password, &slot).await
+}
+
+#[tauri::command]
+async fn get_room(app: AppHandle, id: String) -> Result<RoomEdit, String> {
+    blocking(app, move |_, state| {
+        room_edit(&state.rooms.lock().unwrap(), &id)
+    })
+    .await
+}
+
+/// The active room is restarted with the edit (new server, slots or password); an inactive room
+/// stays inactive. The edit is saved even if the restart fails (the overview shows it).
+#[tauri::command]
+async fn update_room(
+    app: AppHandle,
+    id: String,
+    input: UpdateRoomInput,
+) -> Result<DeleteResult, SaveError> {
+    blocking(app, move |app, state| {
+        let mut file = state.rooms.lock().unwrap();
+        let res = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
+        if file.active.as_deref() == Some(id.as_str()) {
+            run_room(app, state, &file, &id);
+        }
+        Ok(res)
+    })
+    .await
+}
+
+/// `add_room` already made the new room active, so it is only started. A failed start still
+/// returns the saved room's id (the overview shows the connection state).
+#[tauri::command]
+async fn save_room(app: AppHandle, input: SaveRoomInput) -> Result<RoomId, SaveError> {
+    blocking(app, move |app, state| {
+        let mut file = state.rooms.lock().unwrap();
+        let id = add_room(
+            &state.config_dir,
+            &mut file,
+            &state.secrets,
+            input,
+            crate::ap::run_uuid(),
+        )?;
+        run_room(app, state, &file, &id);
+        Ok(id)
+    })
+    .await
+}
+
+/// `RoomRunner::start` spawns tokio tasks, so it needs the runtime's context.
+fn spawn_runner(cache_dir: &Path, room: &Room, password: &str) -> RoomRunner {
+    tauri::async_runtime::block_on(async { RoomRunner::start(room, password, cache_dir) })
+}
+
+/// Activates room `id` and streams its overview, replacing the current runner only once
+/// `rooms.json` is written (a failed write keeps the old runner, matching the unchanged `active`).
+/// Called with `state.rooms` locked (lock order: rooms, then runner), on a blocking-pool thread: it
+/// reads the keyring.
+fn start_room(
+    app: &AppHandle,
+    state: &AppState,
+    file: &mut RoomsFile,
+    id: &str,
+) -> Result<(), String> {
+    let next = activate(&state.config_dir, file, &state.secrets, id, |room, pw| {
+        spawn_runner(&state.cache_dir, room, pw)
+    })?;
+    install_runner(app, state, file, id, next);
+    Ok(())
+}
+
+/// [`start_room`] for a room that is already active in `rooms.json`: nothing is written. Errors
+/// (an unknown room) are only logged.
+fn run_room(app: &AppHandle, state: &AppState, file: &RoomsFile, id: &str) {
+    match connect(file, &state.secrets, id, |room, pw| {
+        spawn_runner(&state.cache_dir, room, pw)
+    }) {
+        Ok(next) => install_runner(app, state, file, id, next),
+        Err(e) => eprintln!("could not start room {id}: {e}"),
+    }
+}
+
+/// Makes `next` the current runner (dropping the old one closes its connections), then streams it.
+fn install_runner(
+    app: &AppHandle,
+    state: &AppState,
+    file: &RoomsFile,
+    id: &str,
+    next: Option<RoomRunner>,
+) {
+    let mut runner = state.runner.lock().unwrap();
+    *runner = next;
+    let Some(r) = runner.as_ref() else { return };
+    emit_overviews(app.clone(), r.subscribe());
+    emit_chat(app.clone(), r.id(), r.subscribe_chat());
+    let refreshable = file.rooms.iter().any(|room| {
+        room.id == id
+            && room
+                .web_tracker
+                .as_ref()
+                .is_some_and(|t| t.room_id.is_some())
+    });
+    if refreshable {
+        spawn_port_watch(
+            app.clone(),
+            id.to_owned(),
+            r.server().to_owned(),
+            r.subscribe(),
+        );
+    }
+}
+
+/// `test` of the current runner, if it is the one behind `changed`.
+fn current_runner(
+    state: &AppState,
+    changed: &watch::Receiver<()>,
+    test: impl Fn(&RoomRunner) -> bool,
+) -> bool {
+    let runner = state.runner.lock().unwrap();
+    runner
+        .as_ref()
+        .is_some_and(|r| r.subscribe().same_channel(changed) && test(r))
+}
+
+/// Tauri glue (untested; its parts are `watch_port`, `refresh_port` and `start_room`): while the
+/// runner behind `changed` (connected to `running`) is current, refreshes room `id`'s port on
+/// activation and when it is stuck. A new port restarts the room through `start_room` on a
+/// blocking thread (it reads the keyring) and sets the `PortChanged` notice on the new runner,
+/// whose own watch then starts rate-limited.
+fn spawn_port_watch(app: AppHandle, id: RoomId, running: String, changed: watch::Receiver<()>) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let stuck = || current_runner(&state, &changed, RoomRunner::stuck);
+        let refresh = || {
+            refresh_port(
+                &state.config_dir,
+                &state.rooms,
+                &state.port_checked,
+                &id,
+                PORT_CHECK_EVERY,
+                &running,
+            )
+        };
+        let Some(server) = watch_port(changed.clone(), stuck, refresh).await else {
+            return;
+        };
+        let app = app.clone();
+        let restart = tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            let mut file = state.rooms.lock().unwrap();
+            if file.active.as_deref() != Some(id.as_str())
+                || !current_runner(&state, &changed, |_| true)
+            {
+                return; // replaced or disconnected meanwhile: the saved port applies next time
+            }
+            if let Err(e) = start_room(&app, &state, &mut file, &id) {
+                eprintln!("could not restart room {id} on its new port: {e}");
+            } else if let Some(r) = state.runner.lock().unwrap().as_ref() {
+                r.set_notice(RoomNotice::PortChanged { server });
+            }
+        });
+        let _ = restart.await;
+    });
+}
+
+/// Emits the full overview on every change, at most 4 times a second. Ends once the runner and
+/// its slot tasks are gone (the watch channel closes).
+fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
+    tauri::async_runtime::spawn(async move {
+        while changed.changed().await.is_ok() {
+            let state = app.state::<AppState>();
+            let snapshot = state
+                .runner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .map(RoomRunner::snapshot);
+            if let Some(o) = snapshot
+                && let Err(e) = app.emit("overview", o)
+            {
+                eprintln!("could not emit overview: {e}");
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
+/// The `chat` event's payload: `runner` is [`Overview::runner`], whose ids `lines` follow.
+#[derive(Clone, Serialize)]
+pub struct ChatEvent<'a> {
+    pub runner: u64,
+    pub lines: &'a [ChatEntry],
+}
+
+/// Emits the chat lines added since the last emit (ids above the last one sent), at most 4
+/// times a second. Ids restart at 0 per runner: the frontend reloads with `get_chat` when
+/// `Overview::runner` changes and ignores events of another runner. Ends once the runner's slot
+/// tasks are gone (the watch channel closes).
+fn emit_chat(app: AppHandle, runner: u64, mut chat: watch::Receiver<ChatBuffer>) {
+    tauri::async_runtime::spawn(async move {
+        let mut next_id = 0;
+        while chat.changed().await.is_ok() {
+            let new: Vec<ChatEntry> = chat
+                .borrow_and_update()
+                .lines
+                .iter()
+                .filter(|e| e.id >= next_id)
+                .cloned()
+                .collect();
+            // A replaced runner may still wake once: only emit for the current one.
+            let current = app
+                .state::<AppState>()
+                .runner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| r.subscribe_chat().same_channel(&chat));
+            if let Some(last) = new.last() {
+                next_id = last.id + 1;
+                let event = ChatEvent {
+                    runner,
+                    lines: &new,
+                };
+                if current && let Err(e) = app.emit("chat", event) {
+                    eprintln!("could not emit chat: {e}");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
+#[tauri::command]
+async fn activate_room(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |app, state| {
+        let mut file = state.rooms.lock().unwrap();
+        start_room(app, state, &mut file, &id)
+    })
+    .await
+}
+
+/// Closes every connection and clears the active room, so the next launch doesn't reconnect.
+/// The runner is only dropped once `rooms.json` is written.
+#[tauri::command]
+async fn disconnect_room(app: AppHandle) -> Result<(), String> {
+    blocking(app, |_, state| {
+        let mut file = state.rooms.lock().unwrap();
+        set_active(&state.config_dir, &mut file, None)?;
+        state.runner.lock().unwrap().take();
+        Ok(())
+    })
+    .await
+}
+
+#[tauri::command]
+async fn get_overview(app: AppHandle) -> Option<Overview> {
+    blocking(app, |_, state| {
+        let file = state.rooms.lock().unwrap();
+        current_overview(&file, state.runner.lock().unwrap().as_ref())
+    })
+    .await
+}
+
+/// The active room's chat buffer, oldest first; empty with no active room.
+#[tauri::command]
+async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
+    blocking(app, |_, state| {
+        state
+            .runner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(RoomRunner::chat)
+            .unwrap_or_default()
+    })
+    .await
+}
+
+#[tauri::command]
+async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
+    blocking(app, move |_, state| {
+        say(state.runner.lock().unwrap().as_ref(), &text)
+    })
+    .await
+}
+
+/// Async: network I/O only, never the keyring.
+#[tauri::command]
+async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
+    webtracker::resolve_room_page(&url).await
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let path = app.path();
+            let config_dir = path.app_config_dir()?;
+            let rooms = Mutex::new(rooms::load(&rooms_path(&config_dir)));
+            app.manage(AppState {
+                config_dir,
+                cache_dir: path.app_cache_dir()?,
+                secrets: KeyringStore,
+                rooms,
+                runner: Mutex::new(None),
+                port_checked: Mutex::default(),
+            });
+            // Auto-connect the persisted active room, off the main thread (keyring, fsync).
+            tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
+                let mut file = state.rooms.lock().unwrap();
+                if let Some(id) = file.active.clone()
+                    && let Err(e) = start_room(app, state, &mut file, &id)
+                {
+                    eprintln!("could not reconnect room {id}: {e}");
+                }
+            }));
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            list_rooms,
+            delete_room,
+            probe_room,
+            save_room,
+            get_room,
+            update_room,
+            activate_room,
+            disconnect_room,
+            get_overview,
+            get_chat,
+            send_chat,
+            resolve_room_page
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running the Tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rooms::{ProbeSlot, Room};
+    use crate::secrets::MemoryStore;
+
+    fn temp_dir(name: &str) -> PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("amethyst-app-{}-{n}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn room(id: &str, has_password: bool) -> Room {
+        Room {
+            id: id.into(),
+            name: format!("Room {id}"),
+            server: "localhost:38281".into(),
+            has_password,
+            known_slot: "Alice".into(),
+            seed_name: "SEED".into(),
+            my_slots: vec!["Alice".into()],
+            slots: vec![],
+            web_tracker: None,
+            team: 0,
+        }
+    }
+
+    fn two_rooms() -> RoomsFile {
+        RoomsFile {
+            active: Some("a".into()),
+            rooms: vec![room("a", true), room("b", false)],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn list_has_summaries_and_active_without_password() {
+        let state = rooms_state(&two_rooms());
+        assert_eq!(state.active.as_deref(), Some("a"));
+        assert_eq!(state.rooms.len(), 2);
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(!json.contains("\"password\""), "{json}");
+        assert!(json.contains("\"has_password\":true"), "{json}");
+    }
+
+    #[test]
+    fn delete_removes_room_file_entry_and_keyring_entry() {
+        let dir = temp_dir("delete");
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        secrets.set("b", "pw-b").unwrap();
+        let mut file = two_rooms();
+        rooms::save(&rooms_path(&dir), &file).unwrap();
+
+        let res = remove_room(&dir, &mut file, &secrets, "a").unwrap();
+
+        assert_eq!(
+            res,
+            DeleteResult {
+                keyring_unavailable: false
+            }
+        );
+        assert_eq!(secrets.get("a").unwrap(), None);
+        assert_eq!(secrets.get("b").unwrap().as_deref(), Some("pw-b"));
+        let on_disk = rooms::load(&rooms_path(&dir));
+        assert_eq!(on_disk, file);
+        assert_eq!(on_disk.active, None);
+        assert_eq!(on_disk.rooms, vec![room("b", false)]);
+    }
+
+    #[test]
+    fn delete_with_unavailable_keyring_still_removes_room_and_warns() {
+        let dir = temp_dir("nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+
+        let res = remove_room(&dir, &mut file, &secrets, "a").unwrap();
+        assert!(res.keyring_unavailable);
+        assert_eq!(rooms::load(&rooms_path(&dir)).rooms, vec![room("b", false)]);
+
+        // A passwordless room has no entry to lose: no warning.
+        let res = remove_room(&dir, &mut file, &secrets, "b").unwrap();
+        assert!(!res.keyring_unavailable);
+        assert!(file.rooms.is_empty());
+    }
+
+    #[test]
+    fn delete_of_unknown_id_changes_nothing() {
+        let dir = temp_dir("unknown");
+        let secrets = MemoryStore::default();
+        secrets.set("zzz", "other").unwrap();
+        let mut file = two_rooms();
+        let res = remove_room(&dir, &mut file, &secrets, "zzz").unwrap();
+        assert!(!res.keyring_unavailable);
+        assert_eq!(file, two_rooms());
+        assert_eq!(secrets.get("zzz").unwrap().as_deref(), Some("other"));
+        assert!(!rooms_path(&dir).exists());
+    }
+
+    fn input(password: Option<&str>) -> SaveRoomInput {
+        SaveRoomInput {
+            name: "My room".into(),
+            server: "localhost:38281".into(),
+            password: password.map(Into::into),
+            known_slot: "Alice".into(),
+            seed_name: "SEED".into(),
+            my_slots: vec!["Alice".into(), "Bob".into()],
+            slots: vec![ProbeSlot {
+                slot: 1,
+                name: "Alice".into(),
+                game: "G".into(),
+            }],
+            web_tracker: None,
+            team: 0,
+        }
+    }
+
+    #[test]
+    fn save_puts_password_in_keyring_not_rooms_json_and_activates() {
+        let dir = temp_dir("save");
+        let secrets = MemoryStore::default();
+        let mut file = two_rooms();
+        let pw = "s3ntinel-hunter2-pw";
+
+        let id = add_room(&dir, &mut file, &secrets, input(Some(pw)), "new".into()).unwrap();
+
+        assert_eq!(id, "new");
+        assert_eq!(secrets.get("new").unwrap().as_deref(), Some(pw));
+        let text = std::fs::read_to_string(rooms_path(&dir)).unwrap();
+        assert!(!text.contains(pw), "{text}");
+        let on_disk = rooms::load(&rooms_path(&dir));
+        assert_eq!(on_disk, file);
+        assert_eq!(on_disk.active.as_deref(), Some("new"));
+        let saved = on_disk.rooms.last().unwrap();
+        assert!(saved.has_password);
+        assert_eq!(saved.my_slots, vec!["Alice", "Bob"]);
+        assert_eq!(saved.slots.len(), 1);
+        assert_eq!(saved.known_slot, "Alice");
+    }
+
+    #[test]
+    fn save_without_password_writes_no_secret() {
+        let dir = temp_dir("save-nopw");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true; // must not matter without a password
+        let mut file = RoomsFile::default();
+        for pw in [None, Some("")] {
+            add_room(&dir, &mut file, &secrets, input(pw), "x".into()).unwrap();
+            assert!(!file.rooms.last().unwrap().has_password);
+        }
+        secrets.unavailable = false;
+        assert_eq!(secrets.get("x").unwrap(), None);
+    }
+
+    #[test]
+    fn save_persists_web_tracker_and_team() {
+        let dir = temp_dir("save-webtracker");
+        let secrets = MemoryStore::default();
+        let mut file = RoomsFile::default();
+        let wt = WebTracker {
+            base: "https://tracker.example".into(),
+            room_id: Some("ROOM".into()),
+            tracker_id: "TRACKER".into(),
+        };
+        let mut i = input(None);
+        i.web_tracker = Some(wt.clone());
+        i.team = 1;
+        add_room(&dir, &mut file, &secrets, i, "new".into()).unwrap();
+        let saved = rooms::load(&rooms_path(&dir)).rooms.pop().unwrap();
+        assert_eq!((saved.web_tracker, saved.team), (Some(wt), 1));
+
+        // Absent from the JSON input: none and team 0.
+        let old: SaveRoomInput = serde_json::from_value(serde_json::json!({
+            "name": "n", "server": "h:1", "known_slot": "A", "seed_name": "s",
+            "my_slots": ["A"], "slots": []
+        }))
+        .unwrap();
+        assert_eq!((old.web_tracker, old.team), (None, 0));
+    }
+
+    #[test]
+    fn send_chat_without_an_active_room_is_not_connected() {
+        assert_eq!(say(None, "hello"), Err(SayError::NotConnected));
+    }
+
+    #[test]
+    fn save_with_unavailable_keyring_saves_nothing() {
+        let dir = temp_dir("save-nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+        let err = add_room(&dir, &mut file, &secrets, input(Some("pw")), "new".into());
+        assert_eq!(err, Err(SaveError::SecretStoreUnavailable));
+        assert_eq!(file, two_rooms());
+        assert!(!rooms_path(&dir).exists());
+    }
+
+    #[test]
+    fn save_with_no_ticked_slot_is_refused() {
+        let dir = temp_dir("save-noslot");
+        let secrets = MemoryStore::default();
+        let mut file = RoomsFile::default();
+        let mut bad = input(Some("pw"));
+        bad.my_slots.clear();
+        assert!(matches!(
+            add_room(&dir, &mut file, &secrets, bad, "new".into()),
+            Err(SaveError::Other(_))
+        ));
+        assert_eq!(secrets.get("new").unwrap(), None);
+    }
+
+    #[test]
+    fn failed_rooms_json_write_removes_the_new_secret() {
+        let dir = temp_dir("save-blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let secrets = MemoryStore::default();
+        let mut file = two_rooms();
+        let res = add_room(&dir, &mut file, &secrets, input(Some("pw")), "new".into());
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(file, two_rooms());
+        assert_eq!(secrets.get("new").unwrap(), None);
+    }
+
+    #[test]
+    fn save_errors_serialise_as_tagged_kinds() {
+        assert_eq!(
+            serde_json::to_string(&SaveError::SecretStoreUnavailable).unwrap(),
+            r#"{"kind":"SecretStoreUnavailable"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveError::Other("x".into())).unwrap(),
+            r#"{"kind":"Other","detail":"x"}"#
+        );
+    }
+
+    fn no_runner(_: &Room, _: &str) -> RoomRunner {
+        panic!("must not connect")
+    }
+
+    #[test]
+    fn activate_with_missing_or_unreadable_secret_connects_nothing() {
+        let dir = temp_dir("activate-nopw");
+        let mut secrets = MemoryStore::default();
+        for unavailable in [false, true] {
+            secrets.unavailable = unavailable;
+            let mut file = two_rooms();
+            file.active = None;
+            let runner = activate(&dir, &mut file, &secrets, "a", no_runner).unwrap();
+            assert!(runner.is_none());
+            assert_eq!(rooms::load(&rooms_path(&dir)).active.as_deref(), Some("a"));
+            let o = current_overview(&file, None).unwrap();
+            assert_eq!(o.room_id, "a");
+            assert_eq!(o.banner, Some(RoomBanner::PasswordUnavailable));
+            assert!(o.slots.is_empty());
+        }
+    }
+
+    #[test]
+    fn activate_starts_the_room_with_its_password() {
+        let dir = temp_dir("activate");
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        let cache = temp_dir("activate-cache");
+        let mut file = two_rooms();
+        let mut runners = vec![];
+        for (id, want) in [("a", "pw-a"), ("b", "")] {
+            let mut got = None;
+            let runner = activate(&dir, &mut file, &secrets, id, |room, pw| {
+                got = Some((room.id.clone(), pw.to_owned()));
+                // No slots: nothing is spawned, so no runtime is needed.
+                RoomRunner::start(room, pw, &cache)
+            })
+            .unwrap()
+            .unwrap();
+            assert_eq!(got, Some((id.to_owned(), want.to_owned())));
+            assert_eq!(file.active.as_deref(), Some(id));
+            let o = current_overview(&file, Some(&runner)).unwrap();
+            assert_eq!((o.room_id.as_str(), o.banner), (id, None));
+            runners.push(o.runner);
+        }
+        // Each (re)start gets a new id, so the chat panel knows the ids restarted.
+        assert!(runners[0] != 0 && runners[0] != runners[1], "{runners:?}");
+        assert_eq!(current_overview(&file, None).unwrap().runner, 0);
+    }
+
+    #[test]
+    fn chat_event_carries_its_runner() {
+        let lines = [ChatEntry {
+            id: 4,
+            time: 9,
+            line: crate::ap::print::ChatLine {
+                kind: "Chat".into(),
+                parts: vec![],
+                item_send: None,
+            },
+        }];
+        let v = serde_json::to_value(ChatEvent {
+            runner: 2,
+            lines: &lines,
+        })
+        .unwrap();
+        assert_eq!(v["runner"], 2);
+        assert_eq!(v["lines"][0]["id"], 4);
+    }
+
+    #[test]
+    fn activate_of_unknown_room_fails_and_keeps_active() {
+        let dir = temp_dir("activate-unknown");
+        let mut file = two_rooms();
+        assert!(activate(&dir, &mut file, &MemoryStore::default(), "zzz", no_runner).is_err());
+        assert_eq!(file, two_rooms());
+    }
+
+    #[test]
+    fn disconnect_clears_active_and_overview() {
+        let dir = temp_dir("disconnect");
+        let mut file = two_rooms();
+        set_active(&dir, &mut file, None).unwrap();
+        assert_eq!(rooms::load(&rooms_path(&dir)).active, None);
+        assert_eq!(current_overview(&file, None), None);
+    }
+
+    #[test]
+    fn failed_save_keeps_the_room_in_memory() {
+        let dir = temp_dir("blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let mut file = two_rooms();
+        assert!(remove_room(&dir, &mut file, &MemoryStore::default(), "b").is_err());
+        assert_eq!(file, two_rooms());
+    }
+
+    fn edit(password: PasswordChange) -> UpdateRoomInput {
+        UpdateRoomInput {
+            name: "Edited".into(),
+            server: "otherhost:1".into(),
+            password,
+            known_slot: "Alice".into(),
+            seed_name: "SEED".into(),
+            my_slots: vec!["Alice".into()],
+            slots: vec![ProbeSlot {
+                slot: 1,
+                name: "Alice".into(),
+                game: "G".into(),
+            }],
+            web_tracker: None,
+            team: 2,
+        }
+    }
+
+    /// Records each keyring call with the room's name in `rooms.json` at that moment.
+    struct Spy {
+        inner: MemoryStore,
+        path: PathBuf,
+        log: Mutex<Vec<String>>,
+    }
+
+    impl Spy {
+        fn record(&self, op: &str) {
+            let on_disk = rooms::load(&self.path);
+            let name = on_disk
+                .rooms
+                .first()
+                .map_or("-", |r| r.name.as_str())
+                .to_owned();
+            self.log.lock().unwrap().push(format!("{op}:{name}"));
+        }
+    }
+
+    impl SecretStore for Spy {
+        fn set(&self, room: &str, pw: &str) -> Result<(), crate::secrets::SecretError> {
+            self.record("set");
+            self.inner.set(room, pw)
+        }
+        fn get(&self, room: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            self.record("get");
+            self.inner.get(room)
+        }
+        fn delete(&self, room: &str) -> Result<(), crate::secrets::SecretError> {
+            self.record("delete");
+            self.inner.delete(room)
+        }
+    }
+
+    /// `Keep` must never reach the keyring.
+    struct Untouchable;
+
+    impl SecretStore for Untouchable {
+        fn set(&self, _: &str, _: &str) -> Result<(), crate::secrets::SecretError> {
+            panic!("keyring touched")
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            panic!("keyring touched")
+        }
+        fn delete(&self, _: &str) -> Result<(), crate::secrets::SecretError> {
+            panic!("keyring touched")
+        }
+    }
+
+    #[test]
+    fn get_room_has_everything_but_the_password() {
+        let mut file = two_rooms();
+        file.rooms[0].team = 3;
+        let json = serde_json::to_value(room_edit(&file, "a").unwrap()).unwrap();
+        assert!(json.get("password").is_none(), "{json}");
+        assert_eq!(json["has_password"], true);
+        assert_eq!(json["known_slot"], "Alice");
+        assert_eq!(json["team"], 3);
+        assert!(room_edit(&file, "zzz").is_err());
+    }
+
+    #[test]
+    fn update_set_writes_the_keyring_before_rooms_json() {
+        let dir = temp_dir("edit-set");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let spy = Spy {
+            inner: MemoryStore::default(),
+            path: path.clone(),
+            log: Mutex::default(),
+        };
+        spy.inner.set("a", "old-pw").unwrap();
+        let pw = "s3ntinel-hunter2-pw";
+
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &spy,
+            "a",
+            edit(PasswordChange::Set(pw.into())),
+        );
+
+        assert_eq!(
+            res,
+            Ok(DeleteResult {
+                keyring_unavailable: false
+            })
+        );
+        // Both keyring calls happen while rooms.json still holds the old room.
+        assert_eq!(*spy.log.lock().unwrap(), ["get:Room a", "set:Room a"]);
+        assert_eq!(spy.inner.get("a").unwrap().as_deref(), Some(pw));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(pw), "{text}");
+        let on_disk = rooms::load(&path);
+        assert_eq!(on_disk, file);
+        let saved = &on_disk.rooms[0];
+        assert_eq!(
+            (saved.name.as_str(), saved.server.as_str()),
+            ("Edited", "otherhost:1")
+        );
+        assert_eq!((saved.has_password, saved.team), (true, 2));
+        assert_eq!(on_disk.active.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn update_set_with_failed_rooms_json_restores_the_old_secret() {
+        let dir = temp_dir("edit-set-blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let secrets = MemoryStore::default();
+        secrets.set("a", "old-pw").unwrap();
+        let mut file = two_rooms();
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set("new".into())),
+        );
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(file, two_rooms());
+        assert_eq!(secrets.get("a").unwrap().as_deref(), Some("old-pw"));
+
+        // No old secret (room b had no password): the new entry is deleted again.
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "b",
+            edit(PasswordChange::Set("new".into())),
+        );
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(secrets.get("b").unwrap(), None);
+        assert_eq!(file, two_rooms());
+    }
+
+    #[test]
+    fn update_set_with_unavailable_keyring_changes_nothing() {
+        let dir = temp_dir("edit-set-nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set("new".into())),
+        );
+        assert_eq!(res, Err(SaveError::SecretStoreUnavailable));
+        assert_eq!(file, two_rooms());
+        assert!(!rooms_path(&dir).exists());
+    }
+
+    #[test]
+    fn update_clear_removes_the_entry_after_rooms_json() {
+        let dir = temp_dir("edit-clear");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let spy = Spy {
+            inner: MemoryStore::default(),
+            path: path.clone(),
+            log: Mutex::default(),
+        };
+        spy.inner.set("a", "old-pw").unwrap();
+
+        let res = edit_room(&dir, &mut file, &spy, "a", edit(PasswordChange::Clear)).unwrap();
+
+        assert!(!res.keyring_unavailable);
+        assert_eq!(*spy.log.lock().unwrap(), ["delete:Edited"]);
+        assert_eq!(spy.inner.get("a").unwrap(), None);
+        assert!(!rooms::load(&path).rooms[0].has_password);
+    }
+
+    #[test]
+    fn update_clear_with_unavailable_keyring_still_saves_and_warns() {
+        let dir = temp_dir("edit-clear-nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+        let res = edit_room(&dir, &mut file, &secrets, "a", edit(PasswordChange::Clear)).unwrap();
+        assert!(res.keyring_unavailable);
+        assert!(!rooms::load(&rooms_path(&dir)).rooms[0].has_password);
+        assert!(!file.rooms[0].has_password);
+
+        // A passwordless room has no entry to lose: no warning.
+        let res = edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Clear)).unwrap();
+        assert!(!res.keyring_unavailable);
+    }
+
+    #[test]
+    fn update_keep_never_touches_the_keyring() {
+        let dir = temp_dir("edit-keep");
+        let mut file = two_rooms();
+        for id in ["a", "b"] {
+            edit_room(
+                &dir,
+                &mut file,
+                &Untouchable,
+                id,
+                edit(PasswordChange::Keep),
+            )
+            .unwrap();
+        }
+        let on_disk = rooms::load(&rooms_path(&dir));
+        assert_eq!(on_disk, file);
+        assert_eq!(
+            on_disk
+                .rooms
+                .iter()
+                .map(|r| r.has_password)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(on_disk.rooms.iter().all(|r| r.name == "Edited"));
+    }
+
+    #[test]
+    fn update_rejections_leave_the_file_unchanged() {
+        let dir = temp_dir("edit-reject");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let mut seed = edit(PasswordChange::Keep);
+        seed.seed_name = "OTHER".into();
+        let mut empty = edit(PasswordChange::Keep);
+        empty.my_slots.clear();
+        let mut stranger = edit(PasswordChange::Keep);
+        stranger.my_slots = vec!["Mallory".into()];
+        let cases = [
+            ("a", seed, Some(SaveError::SeedChanged)),
+            ("a", empty, None),
+            ("a", stranger, None),
+            ("a", edit(PasswordChange::Set(String::new())), None),
+            ("zzz", edit(PasswordChange::Keep), None),
+        ];
+        for (id, input, want) in cases {
+            let err = edit_room(&dir, &mut file, &Untouchable, id, input).unwrap_err();
+            match want {
+                Some(want) => assert_eq!(err, want),
+                None => assert!(matches!(err, SaveError::Other(_)), "{err:?}"),
+            }
+            assert_eq!(file, two_rooms());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn update_keeps_active_and_the_active_room_restarts_with_the_edit() {
+        let dir = temp_dir("edit-active");
+        let secrets = MemoryStore::default();
+        let cache = temp_dir("edit-active-cache");
+        // Inactive room b: editing it leaves a active (update_room only restarts the active room).
+        let mut file = two_rooms();
+        edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Keep)).unwrap();
+        assert_eq!(file.active.as_deref(), Some("a"));
+        file.active = None;
+        edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Keep)).unwrap();
+        assert_eq!(rooms::load(&rooms_path(&dir)).active, None);
+
+        // Active room a: the restart (`start_room` → `activate`) sees the new server and password.
+        let mut file = two_rooms();
+        edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set("new".into())),
+        )
+        .unwrap();
+        let mut got = None;
+        activate(&dir, &mut file, &secrets, "a", |room, pw| {
+            got = Some((room.server.clone(), pw.to_owned()));
+            // Without slots nothing is spawned or dialled.
+            let idle = Room {
+                my_slots: vec![],
+                slots: vec![],
+                ..room.clone()
+            };
+            RoomRunner::start(&idle, pw, &cache)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
+    }
+
+    const ROOM_STATUS: &str = "/api/room_status/FakeRoom";
+
+    fn room_status(port: u16) -> String {
+        format!(r#"{{"tracker": "FakeTracker", "last_port": {port}}}"#)
+    }
+
+    /// Hosted room "a" on `server` whose room page is `base`/room/FakeRoom, saved and active.
+    fn hosted_file(dir: &Path, server: &str, base: &str) -> RoomsFile {
+        let mut room = crate::room::tests::hosted(server, base, &["P1", "P3"]);
+        room.id = "a".into();
+        room.web_tracker.as_mut().unwrap().room_id = Some("FakeRoom".into());
+        let file = RoomsFile {
+            active: Some("a".into()),
+            rooms: vec![room],
+            ..Default::default()
+        };
+        rooms::save(&rooms_path(dir), &file).unwrap();
+        file
+    }
+
+    #[tokio::test]
+    async fn stuck_slots_refresh_the_port_once_and_reconnect_there() {
+        use crate::ap::slot::ConnState;
+        use crate::room::PollEvery;
+        use crate::room::tests::{cache_dir, mock, wait_until};
+        let dir = temp_dir("port-refresh");
+        let dead = crate::webtracker::tests::closed_port().await.port();
+        let (live, stats) = mock(Duration::ZERO, |_| None).await;
+        let live = live.trim_start_matches("ws://").to_owned();
+        let live_port = live.rsplit(':').next().unwrap().parse().unwrap();
+        let http =
+            crate::webtracker::tests::mock(&[(ROOM_STATUS, &room_status(live_port))], false).await;
+        let file = hosted_file(&dir, &format!("127.0.0.1:{dead}"), &http.base);
+        let start = |room: &Room, pw: &str| {
+            let every = PollEvery {
+                ok: Duration::from_secs(60),
+                err: Duration::from_secs(60),
+            };
+            RoomRunner::start_with(room, pw, &cache_dir("port"), every, |_| {
+                Duration::from_millis(40)
+            })
+        };
+        let runner = start(&file.rooms[0], "");
+        assert!(!runner.stuck(), "connecting is not stuck");
+        let rooms = Mutex::new(file);
+        // Activation was just checked: the next lookup waits for the gap, then for stuck slots.
+        let checked = Mutex::new(HashMap::from([("a".to_owned(), Instant::now())]));
+        let gap = Duration::from_millis(300);
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        let watch = watch_port(
+            runner.subscribe(),
+            || runner.stuck(),
+            || {
+                lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                refresh_port(&dir, &rooms, &checked, "a", gap, runner.server())
+            },
+        );
+        let server = tokio::time::timeout(Duration::from_secs(10), watch)
+            .await
+            .expect("the watch gives a server");
+        assert!(runner.stuck(), "every slot failed 3 times");
+        let o = runner.snapshot();
+        for r in o.slots.iter().filter(|r| r.mine) {
+            assert!(
+                matches!(
+                    r.state,
+                    ConnState::Reconnecting { .. } | ConnState::Connecting
+                ),
+                "{r:?}"
+            );
+        }
+        assert!(lookups.into_inner() > 1, "activation, then stuck pings");
+        assert_eq!(server.as_deref(), Some(live.as_str()));
+        assert_eq!(
+            http.seen().iter().filter(|p| *p == ROOM_STATUS).count(),
+            1,
+            "one room_status read"
+        );
+        let mut file = rooms.into_inner().unwrap();
+        assert_eq!(file.rooms[0].server, live);
+        assert_eq!(rooms::load(&rooms_path(&dir)), file);
+
+        // The glue's restart: `start_room` → `activate`, then the notice.
+        drop(runner);
+        let runner = activate(&dir, &mut file, &MemoryStore::default(), "a", start)
+            .unwrap()
+            .unwrap();
+        runner.set_notice(RoomNotice::PortChanged {
+            server: live.clone(),
+        });
+        wait_until("yours reconnect on the new port", || {
+            runner
+                .snapshot()
+                .slots
+                .iter()
+                .filter(|r| r.mine)
+                .all(|r| r.state == ConnState::Connected)
+        })
+        .await;
+        let mut connects = stats.lock().unwrap().connects.clone();
+        connects.sort();
+        assert_eq!(connects, [("P1".to_owned(), 7), ("P3".to_owned(), 7)]);
+        assert_eq!(
+            runner.snapshot().notice,
+            Some(RoomNotice::PortChanged { server: live })
+        );
+    }
+
+    #[tokio::test]
+    async fn port_refresh_needs_a_room_id_waits_its_gap_and_keeps_failures_out() {
+        let dir = temp_dir("port-rules");
+        let http = crate::webtracker::tests::mock(&[], false).await;
+        let checked = Mutex::default();
+        let gap = Duration::from_secs(60);
+
+        // A /tracker/ link (no room_id), or no tracker at all: never looked up.
+        let mut file = hosted_file(&dir, "127.0.0.1:1", &http.base);
+        file.rooms[0].web_tracker.as_mut().unwrap().room_id = None;
+        let rooms = Mutex::new(file);
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
+        rooms.lock().unwrap().rooms[0].web_tracker = None;
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
+        assert!(http.seen().is_empty());
+
+        // A failed lookup (404) changes nothing, on disk or in memory.
+        let file = hosted_file(&dir, "127.0.0.1:1", &http.base);
+        let before = std::fs::read_to_string(rooms_path(&dir)).unwrap();
+        let rooms = Mutex::new(file.clone());
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
+        assert_eq!(http.seen(), [ROOM_STATUS]);
+        assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+        assert_eq!(*rooms.lock().unwrap(), file);
+
+        // Within the gap: no lookup, even with a new port on the page.
+        http.route(ROOM_STATUS, Some(&room_status(2)));
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
+        assert_eq!(http.seen().len(), 1);
+
+        // After it: saved.
+        checked.lock().unwrap().clear();
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await;
+        assert_eq!(got.as_deref(), Some("127.0.0.1:2"));
+        assert_eq!(rooms.lock().unwrap().rooms[0].server, "127.0.0.1:2");
+        assert_eq!(rooms::load(&rooms_path(&dir)), *rooms.lock().unwrap());
+
+        // Saved already, but the runner is still on the old port: restart without a write.
+        checked.lock().unwrap().clear();
+        let before = std::fs::read_to_string(rooms_path(&dir)).unwrap();
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await;
+        assert_eq!(got.as_deref(), Some("127.0.0.1:2"));
+        assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+
+        // The runner's own port: nothing to do.
+        checked.lock().unwrap().clear();
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:2").await;
+        assert_eq!(got, None);
+        assert_eq!(http.seen().len(), 4);
+        assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+    }
+
+    #[test]
+    fn port_action_compares_the_page_with_the_running_server() {
+        assert_eq!(port_action("h:2", "h:2", "h:1"), PortAction::Keep);
+        assert_eq!(port_action("h:2", "h:1", "h:2"), PortAction::Restart);
+        assert_eq!(port_action("h:2", "h:1", "h:1"), PortAction::SaveAndRestart);
+    }
+
+    #[tokio::test]
+    async fn watch_port_checks_on_start_then_only_when_stuck() {
+        let (tx, rx) = watch::channel(());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let stuck = std::sync::atomic::AtomicBool::new(false);
+        // `stuck()` runs once per ping the watch takes: the driver waits for it before the next.
+        let (ack, mut acked) = tokio::sync::mpsc::unbounded_channel();
+        let watch = watch_port(
+            rx,
+            || {
+                ack.send(()).unwrap();
+                stuck.load(std::sync::atomic::Ordering::Relaxed)
+            },
+            || {
+                let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async move { (n == 2).then(|| "h:2".to_owned()) }
+            },
+        );
+        let driver = async {
+            for s in [false, false, true, false, true] {
+                stuck.store(s, std::sync::atomic::Ordering::Relaxed);
+                tx.send_replace(());
+                acked.recv().await.unwrap();
+            }
+        };
+        let (server, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(watch, driver)
+        })
+        .await
+        .expect("every ping is taken");
+        // Start, then the two stuck pings; the second gives a server.
+        assert_eq!(server.as_deref(), Some("h:2"));
+        assert_eq!(calls.into_inner(), 3);
+        // A closed channel (runner gone) ends the watch.
+        let (tx, rx) = watch::channel(());
+        drop(tx);
+        let gone = tokio::time::timeout(
+            Duration::from_secs(10),
+            watch_port(rx, || true, || async { None }),
+        );
+        assert_eq!(gone.await.unwrap(), None);
+    }
+
+    #[test]
+    fn probe_uses_the_saved_password_only_for_password_rooms() {
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        secrets.set("b", "stale").unwrap(); // b has no password: a stale entry is ignored
+        let file = two_rooms();
+        let host = "localhost:38281";
+        assert_eq!(saved_password(&file, &secrets, "a", host), "pw-a");
+        assert_eq!(saved_password(&file, &secrets, "b", host), "");
+        assert_eq!(saved_password(&file, &secrets, "zzz", host), "");
+        let mut secrets = secrets;
+        secrets.unavailable = true;
+        assert_eq!(saved_password(&file, &secrets, "a", host), "");
+    }
+
+    #[test]
+    fn probe_uses_the_saved_password_only_on_the_saved_host() {
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        let file = two_rooms(); // "a" is on localhost:38281
+        for same in ["localhost:1", "wss://LocalHost:38281", "ws://localhost"] {
+            assert_eq!(saved_password(&file, &secrets, "a", same), "pw-a", "{same}");
+        }
+        for other in [
+            "evil.test:38281",
+            "wss://evil.test",
+            "localhost.evil.test:38281",
+            "",
+        ] {
+            assert_eq!(saved_password(&file, &secrets, "a", other), "", "{other}");
+        }
+        assert_eq!(server_host("[::1]:38281"), server_host("ws://[::1]"));
+    }
+
+    #[test]
+    fn save_and_update_refuse_a_web_tracker_base_that_is_not_an_origin() {
+        let dir = temp_dir("save-badbase");
+        let secrets = MemoryStore::default();
+        let mut file = two_rooms();
+        let wt = |base: &str| WebTracker {
+            base: base.into(),
+            room_id: None,
+            tracker_id: "T".into(),
+        };
+        let mut i = input(Some("pw"));
+        i.web_tracker = Some(wt("https://h.test/evil"));
+        let res = add_room(&dir, &mut file, &secrets, i, "new".into());
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(secrets.get("new").unwrap(), None);
+
+        let mut i = input(None);
+        i.web_tracker = Some(wt("https://H.test/"));
+        add_room(&dir, &mut file, &secrets, i, "new".into()).unwrap();
+        let saved = file.rooms.last().unwrap();
+        assert_eq!(saved.web_tracker.as_ref().unwrap().base, "https://h.test");
+
+        let mut e = edit(PasswordChange::Keep);
+        e.web_tracker = Some(wt("http://h.test"));
+        let before = file.clone();
+        let res = edit_room(&dir, &mut file, &secrets, "a", e);
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(file, before);
+    }
+
+    #[test]
+    fn update_input_parses_password_changes() {
+        let parse = |pw: serde_json::Value| {
+            serde_json::from_value::<UpdateRoomInput>(serde_json::json!({
+                "name": "n", "server": "h:1", "password": pw, "known_slot": "A",
+                "seed_name": "s", "my_slots": ["A"], "slots": []
+            }))
+            .unwrap()
+            .password
+        };
+        assert!(matches!(
+            parse(serde_json::json!({"kind": "Keep"})),
+            PasswordChange::Keep
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({"kind": "Clear"})),
+            PasswordChange::Clear
+        ));
+        assert!(
+            matches!(parse(serde_json::json!({"kind": "Set", "detail": "x"})), PasswordChange::Set(p) if p == "x")
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveError::SeedChanged).unwrap(),
+            r#"{"kind":"SeedChanged"}"#
+        );
+    }
+
+    #[test]
+    fn activate_with_a_failed_write_starts_nothing() {
+        let dir = temp_dir("activate-blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let mut file = two_rooms();
+        let res = activate(&dir, &mut file, &MemoryStore::default(), "b", no_runner);
+        assert!(res.is_err());
+        assert_eq!(file, two_rooms());
+    }
+
+    #[test]
+    fn connect_starts_a_saved_room_without_writing() {
+        let dir = temp_dir("connect-nowrite");
+        let cache = temp_dir("connect-nowrite-cache");
+        let secrets = MemoryStore::default();
+        let mut file = RoomsFile::default();
+        let mut i = input(None);
+        i.slots.clear(); // nothing to dial
+        add_room(&dir, &mut file, &secrets, i, "new".into()).unwrap();
+        std::fs::remove_file(rooms_path(&dir)).unwrap();
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // any write would now fail
+        let runner = connect(&file, &secrets, "new", |room, pw| {
+            RoomRunner::start(room, pw, &cache)
+        })
+        .unwrap();
+        assert!(runner.is_some());
+        assert!(connect(&file, &secrets, "zzz", no_runner).is_err());
+    }
+
+    /// `MemoryStore` whose `fail_on`-th `set` (1-based) fails.
+    struct FailOn {
+        inner: MemoryStore,
+        fail_on: usize,
+        sets: Mutex<usize>,
+    }
+
+    impl FailOn {
+        fn new(fail_on: usize) -> Self {
+            let inner = MemoryStore::default();
+            inner.set("a", "old-pw").unwrap();
+            FailOn {
+                inner,
+                fail_on,
+                sets: Mutex::default(),
+            }
+        }
+    }
+
+    impl SecretStore for FailOn {
+        fn set(&self, room: &str, pw: &str) -> Result<(), crate::secrets::SecretError> {
+            let mut n = self.sets.lock().unwrap();
+            *n += 1;
+            if *n == self.fail_on {
+                return Err(crate::secrets::SecretError::Unavailable("simulated".into()));
+            }
+            self.inner.set(room, pw)
+        }
+        fn get(&self, room: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            self.inner.get(room)
+        }
+        fn delete(&self, room: &str) -> Result<(), crate::secrets::SecretError> {
+            self.inner.delete(room)
+        }
+    }
+
+    #[test]
+    fn update_set_with_a_failed_keyring_write_changes_nothing() {
+        let dir = temp_dir("edit-set-failon");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let secrets = FailOn::new(1);
+        let pw = "s3ntinel-hunter2-pw";
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set(pw.into())),
+        );
+        assert_eq!(res, Err(SaveError::SecretStoreUnavailable));
+        assert_eq!(file, two_rooms());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(secrets.inner.get("a").unwrap().as_deref(), Some("old-pw"));
+    }
+
+    #[test]
+    fn update_set_reports_a_failed_restore() {
+        let dir = temp_dir("edit-set-norestore");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let secrets = FailOn::new(2); // the new password is set, putting the old one back fails
+        let mut file = two_rooms();
+        let pw = "s3ntinel-hunter2-pw";
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set(pw.into())),
+        );
+        let Err(SaveError::Other(msg)) = res else {
+            panic!("{res:?}")
+        };
+        assert!(
+            msg.contains("keyring may now hold the new password"),
+            "{msg}"
+        );
+        assert!(!msg.contains(pw));
+        assert_eq!(file, two_rooms());
+    }
+}

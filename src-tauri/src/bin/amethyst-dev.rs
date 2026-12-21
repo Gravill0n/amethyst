@@ -2,31 +2,39 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::hash::BuildHasher;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime};
 
 use amethyst::ap::protocol::{ClientMessage, DataStorageOperation, Set};
+use amethyst::ap::run_uuid;
 use amethyst::ap::session::{HandlerEvent, Session};
+use amethyst::ap::slot::ConnState;
 use amethyst::ap::ws::Client;
 use amethyst::dump;
 use amethyst::engine::PackEngine;
 use amethyst::pack::Pack;
+use amethyst::room::{self, Overview, RoomRunner, SlotRow};
+use amethyst::rooms::Room;
 use serde_json::json;
 
 const USAGE: &str = "amethyst-dev — M0 PopTracker compat spike
 
 USAGE:
-    amethyst-dev connect --server HOST:PORT --slot NAME [--password P] [--cache-dir DIR]
-    amethyst-dev ds-set  --server HOST:PORT --slot NAME [--password P] [--cache-dir DIR] KEY=INT...
-    amethyst-dev dump    --pack DIR [--variant UID] --server HOST:PORT --slot NAME [--password P]
+    amethyst-dev connect --server HOST:PORT --slot NAME [--cache-dir DIR]
+    amethyst-dev ds-set  --server HOST:PORT --slot NAME [--cache-dir DIR] KEY=INT...
+    amethyst-dev dump    --pack DIR [--variant UID] --server HOST:PORT --slot NAME
                          [--cache-dir DIR] [--record OUT.jsonl] [--record-datapackage OUT.json]
     amethyst-dev dump    --pack DIR [--variant UID] --replay IN.jsonl --datapackage IN.json
                          [--cache-dir DIR]
     amethyst-dev expected POPTRACKER.LOG
+    amethyst-dev overview --server HOST:PORT --slot NAME [--cache-dir DIR]
+                          [--mine A,B] [--for SECS]
 
-The password may also come from AMETHYST_AP_PASSWORD. ws:// only.
+The password comes from AMETHYST_AP_PASSWORD (never a flag: it would show in process lists).
+ws:// only, except overview (wss, then ws; wss only with a password).
+overview probes the room, connects every slot (--mine ones full, the others status-only), prints
+a table every 10 s and, after --for SECS (default: until killed), a connection summary.
 The data package cache defaults to $XDG_CACHE_HOME/amethyst/datapackage.
 dump/expected print {\"sections\": {\"@code\": {\"level\", \"available\"} | null}} on stdout;
 dump prints the pack's API usage on stderr. --record writes inbound frames only.";
@@ -70,13 +78,15 @@ enum Cmd {
     DsSet(Conn, Vec<(String, i64)>),
     Dump(Dump),
     Expected(PathBuf),
+    /// Connection, your slots, run time in seconds.
+    Overview(Conn, Vec<String>, Option<u64>),
 }
 
-const CONN_FLAGS: [&str; 4] = ["--server", "--slot", "--password", "--cache-dir"];
+const CONN_FLAGS: [&str; 3] = ["--server", "--slot", "--cache-dir"];
 const LIVE_FLAGS: [&str; 2] = ["--record", "--record-datapackage"];
 const REPLAY_FLAGS: [&str; 2] = ["--replay", "--datapackage"];
 
-/// `env_password` is `AMETHYST_AP_PASSWORD`; `--password` wins over it.
+/// `env_password` is `AMETHYST_AP_PASSWORD`.
 fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, String> {
     let (cmd, rest) = args.split_first().ok_or("missing command")?;
     let mut flags: BTreeMap<&str, String> = BTreeMap::new();
@@ -95,6 +105,7 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
     let replay = flags.contains_key("--replay");
     let allowed: Vec<&str> = match cmd.as_str() {
         "connect" | "ds-set" => CONN_FLAGS.to_vec(),
+        "overview" => [&CONN_FLAGS[..], &["--mine", "--for"]].concat(),
         "dump" if replay => [&REPLAY_FLAGS[..], &["--pack", "--variant", "--cache-dir"]].concat(),
         "dump" => [&CONN_FLAGS[..], &LIVE_FLAGS, &["--pack", "--variant"]].concat(),
         "expected" => vec![],
@@ -138,11 +149,23 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
     let conn = Conn {
         server: take("--server").ok_or("--server is required")?,
         slot: take("--slot").ok_or("--slot is required")?,
-        password: take("--password").or(env_password).unwrap_or_default(),
+        password: env_password.unwrap_or_default(),
         cache_dir: path(take("--cache-dir")),
     };
     match cmd.as_str() {
         "connect" => Ok(Cmd::Connect(conn)),
+        "overview" => {
+            let mine: Vec<String> = take("--mine")
+                .map(|m| m.split(',').map(String::from).collect())
+                .unwrap_or_default();
+            if mine.iter().any(String::is_empty) {
+                return Err("--mine: empty slot name".into());
+            }
+            let secs = take("--for")
+                .map(|v| v.parse().map_err(|_| format!("--for: not a number: {v:?}")))
+                .transpose()?;
+            Ok(Cmd::Overview(conn, mine, secs))
+        }
         "ds-set" if sets.is_empty() => Err("ds-set needs at least one KEY=INT".into()),
         "ds-set" => Ok(Cmd::DsSet(conn, sets)),
         _ => Ok(Cmd::Dump(Dump {
@@ -166,18 +189,6 @@ fn default_cache_dir() -> Result<PathBuf, String> {
         }
     };
     Ok(base.join("amethyst").join("datapackage"))
-}
-
-/// 16 hex chars, different per run. `RandomState` is randomly keyed per process.
-fn run_uuid() -> String {
-    let now = SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    format!(
-        "{:016x}",
-        std::hash::RandomState::new().hash_one((now, std::process::id()))
-    )
 }
 
 fn cache_dir(given: &Option<PathBuf>) -> Result<PathBuf, String> {
@@ -335,6 +346,184 @@ fn expected(log: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn table(ov: &Overview, now: u64) -> String {
+    let w = ov
+        .slots
+        .iter()
+        .map(|r| r.name.len())
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let g = ov
+        .slots
+        .iter()
+        .map(|r| r.game.len())
+        .max()
+        .unwrap_or(4)
+        .max(4);
+    let mut out = format!(
+        "{:<w$}  {:<g$}  {:<16}  {:>9}  {:<9}  last sent\n",
+        "slot", "game", "state", "done", "goal"
+    );
+    for r in &ov.slots {
+        let state = match &r.state {
+            ConnState::Connecting => "connecting".to_owned(),
+            ConnState::Connected => "connected".to_owned(),
+            ConnState::Reconnecting { attempt, .. } => format!("reconnecting #{attempt}"),
+            ConnState::Refused(why) => format!("refused: {}", why.join(",")),
+            ConnState::WebTracker { .. } => "web tracker".to_owned(),
+        };
+        // ClientStatus values.
+        let goal = match r.goal_status {
+            None => "—",
+            Some(5) => "connected",
+            Some(10) => "ready",
+            Some(20) => "playing",
+            Some(30) => "goal",
+            Some(_) => "unknown",
+        };
+        let sent = r.last_sent.map_or("—".into(), |t| {
+            format!("{}s ago", now.saturating_sub(t) / 1000)
+        });
+        let done = format!("{}/{}", r.checked, r.total);
+        out += &format!(
+            "{:<w$}  {:<g$}  {state:<16}  {done:>9}  {goal:<9}  {sent}\n",
+            r.name, r.game
+        );
+    }
+    out
+}
+
+/// Handshake timings and reconnects, derived from successive snapshots: a handshake runs from the
+/// runner start (first one, so it includes waiting for the 4-handshake gate) or the retry time
+/// (later ones) until the slot shows `Connected`.
+struct Stats {
+    /// Per slot: state last seen and when its current attempt started (unix ms).
+    slots: BTreeMap<String, (ConnState, u64)>,
+    start: u64,
+    handshakes: Vec<u64>,
+    reconnects: usize,
+}
+
+impl Stats {
+    fn new(start: u64) -> Self {
+        Stats {
+            slots: BTreeMap::new(),
+            start,
+            handshakes: Vec::new(),
+            reconnects: 0,
+        }
+    }
+
+    fn observe(&mut self, ov: &Overview, now: u64) {
+        for r in &ov.slots {
+            let (prev, since) = self
+                .slots
+                .entry(r.name.clone())
+                .or_insert((ConnState::Connecting, self.start));
+            if *prev == r.state {
+                continue;
+            }
+            match r.state {
+                ConnState::Connected => self.handshakes.push(now.saturating_sub(*since)),
+                ConnState::Reconnecting { retry_at, .. } => {
+                    self.reconnects += 1;
+                    *since = retry_at;
+                }
+                _ => {}
+            }
+            *prev = r.state.clone();
+        }
+    }
+
+    fn summary(&self, ov: &Overview) -> String {
+        let count = |f: fn(&SlotRow) -> bool| ov.slots.iter().filter(|r| f(r)).count();
+        let mut h = self.handshakes.clone();
+        h.sort_unstable();
+        let timing = match (h.get(h.len() / 2), h.last()) {
+            (Some(p50), Some(max)) => format!("p50 {p50} ms, max {max} ms"),
+            _ => "none".into(),
+        };
+        format!(
+            "connections {} (mine {}, connected {}, refused {})\nhandshakes {}: {timing}\nreconnects {}",
+            ov.slots.len(),
+            count(|r| r.mine),
+            count(|r| r.state == ConnState::Connected),
+            count(|r| matches!(r.state, ConnState::Refused(_))),
+            h.len(),
+            self.reconnects,
+        )
+    }
+}
+
+fn overview(conn: &Conn, mine: &[String], secs: Option<u64>) -> Result<(), String> {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("tokio: {e}"))?;
+    rt.block_on(async {
+        let p = room::probe(&conn.server, &conn.password, &conn.slot)
+            .await
+            .map_err(|e| format!("probe: {e:?}"))?;
+        if let Some(m) = mine.iter().find(|m| !p.slots.iter().any(|s| &s.name == *m)) {
+            return Err(format!("--mine: no player slot {m:?} in the room"));
+        }
+        println!(
+            "seed {} team {}: {} player slots",
+            p.seed_name,
+            p.team,
+            p.slots.len()
+        );
+        let room = Room {
+            id: "dev".into(),
+            name: "dev".into(),
+            server: conn.server.clone(),
+            has_password: !conn.password.is_empty(),
+            known_slot: conn.slot.clone(),
+            seed_name: p.seed_name,
+            my_slots: mine.to_vec(),
+            slots: p.slots,
+            web_tracker: None,
+            team: p.team,
+        };
+        let mut stats = Stats::new(now_ms());
+        let runner = RoomRunner::start(&room, &conn.password, &cache_dir(&conn.cache_dir)?);
+        let mut changed = runner.subscribe();
+        let mut alive = true;
+        let mut tick = tokio::time::interval(Duration::from_secs(10));
+        let end = async {
+            match secs {
+                Some(s) => tokio::time::sleep(Duration::from_secs(s)).await,
+                None => std::future::pending().await,
+            }
+        };
+        let mut end = std::pin::pin!(end);
+        loop {
+            tokio::select! {
+                () = end.as_mut() => break,
+                _ = tick.tick() => println!("{}", table(&runner.snapshot(), now_ms())),
+                r = changed.changed(), if alive => match r {
+                    Ok(()) => stats.observe(&runner.snapshot(), now_ms()),
+                    // Every slot task ended (all refused).
+                    Err(_) => alive = false,
+                },
+            }
+        }
+        let last = runner.snapshot();
+        runner.stop();
+        stats.observe(&last, now_ms());
+        println!("{}\n{}", table(&last, now_ms()), stats.summary(&last));
+        Ok(())
+    })
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cmd = match parse_args(&args, std::env::var("AMETHYST_AP_PASSWORD").ok()) {
@@ -349,6 +538,7 @@ fn main() -> ExitCode {
         Cmd::DsSet(c, sets) => ds_set(c, sets),
         Cmd::Dump(d) => dump(d),
         Cmd::Expected(log) => expected(log),
+        Cmd::Overview(c, mine, secs) => overview(c, mine, *secs),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -385,10 +575,7 @@ mod tests {
             Ok(Cmd::Connect(conn("env")))
         );
         let a = args("connect --password flag --server localhost:38281 --slot Gravi_Emerald");
-        assert_eq!(
-            parse_args(&a, Some("env".into())),
-            Ok(Cmd::Connect(conn("flag")))
-        );
+        assert!(parse_args(&a, Some("env".into())).is_err());
         let a = args("connect --server localhost:38281 --slot Gravi_Emerald --cache-dir /x");
         let Ok(Cmd::Connect(c)) = parse_args(&a, None) else {
             panic!()
@@ -440,6 +627,157 @@ mod tests {
     }
 
     #[test]
+    fn parses_overview() {
+        let a = args("overview --server localhost:38281 --slot Gravi_Emerald");
+        assert_eq!(
+            parse_args(&a, Some("env".into())),
+            Ok(Cmd::Overview(conn("env"), vec![], None))
+        );
+        let a = args("overview --server localhost:38281 --slot Gravi_Emerald --mine A,B --for 120");
+        assert_eq!(
+            parse_args(&a, Some("env".into())),
+            Ok(Cmd::Overview(
+                conn("env"),
+                vec!["A".into(), "B".into()],
+                Some(120)
+            ))
+        );
+        for bad in [
+            "overview --server h:1",
+            "overview --server h:1 --slot X --for soon",
+            "overview --server h:1 --slot X --mine A,,B",
+            "overview --server h:1 --slot X extra",
+            "connect --server h:1 --slot X --mine A",
+            "connect --server h:1 --slot X --for 5",
+        ] {
+            assert!(parse_args(&args(bad), None).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn errors_never_echo_the_password() {
+        for bad in [
+            "overview --password s3cr3t --server h:1",
+            "overview --password s3cr3t --slot X",
+            "overview --password s3cr3t --password s3cr3t --server h:1 --slot X",
+            "connect --password s3cr3t --server h:1 --slot X --bogus",
+        ] {
+            let e = parse_args(&args(bad), None).unwrap_err();
+            assert!(!e.contains("s3cr3t"), "{bad:?}: {e}");
+        }
+    }
+
+    fn row(name: &str, state: ConnState) -> SlotRow {
+        SlotRow {
+            name: name.into(),
+            game: "Pokemon Emerald".into(),
+            mine: false,
+            state,
+            checked: 3,
+            total: 10,
+            goal_status: None,
+            last_sent: None,
+        }
+    }
+
+    fn ov(slots: Vec<SlotRow>) -> Overview {
+        Overview {
+            room_id: "dev".into(),
+            runner: 1,
+            seed_name: "S".into(),
+            banner: None,
+            notice: None,
+            chat_slot: None,
+            slots,
+        }
+    }
+
+    #[test]
+    fn table_shows_counts_goal_and_last_sent() {
+        let mut mine = row("Ann", ConnState::Connected);
+        mine.mine = true;
+        mine.goal_status = Some(30);
+        mine.last_sent = Some(1_000);
+        let t = table(
+            &ov(vec![
+                mine,
+                row(
+                    "Bob",
+                    ConnState::Reconnecting {
+                        attempt: 2,
+                        retry_at: 0,
+                    },
+                ),
+            ]),
+            43_000,
+        );
+        let lines: Vec<&str> = t.lines().collect();
+        assert_eq!(lines.len(), 3, "{t}");
+        for want in ["Ann", "connected", "3/10", "goal", "42s ago"] {
+            assert!(lines[1].contains(want), "{want:?} in {t}");
+        }
+        for want in ["Bob", "reconnecting #2", "3/10"] {
+            assert!(lines[2].contains(want), "{want:?} in {t}");
+        }
+    }
+
+    #[test]
+    fn stats_time_handshakes_and_count_reconnects() {
+        let mut s = Stats::new(1_000);
+        s.observe(
+            &ov(vec![
+                row("A", ConnState::Connecting),
+                row("B", ConnState::Connecting),
+            ]),
+            1_100,
+        );
+        s.observe(
+            &ov(vec![
+                row("A", ConnState::Connected),
+                row("B", ConnState::Connecting),
+            ]),
+            1_200,
+        );
+        s.observe(
+            &ov(vec![
+                row("A", ConnState::Connected),
+                row("B", ConnState::Connected),
+            ]),
+            1_500,
+        );
+        // A drops, retries at 3_000 and is back at 3_050; the same Reconnecting seen twice counts once.
+        let down = ConnState::Reconnecting {
+            attempt: 0,
+            retry_at: 3_000,
+        };
+        s.observe(
+            &ov(vec![row("A", down.clone()), row("B", ConnState::Connected)]),
+            2_000,
+        );
+        s.observe(
+            &ov(vec![row("A", down), row("B", ConnState::Connected)]),
+            2_500,
+        );
+        s.observe(
+            &ov(vec![
+                row("A", ConnState::Connected),
+                row("B", ConnState::Connected),
+            ]),
+            3_050,
+        );
+        assert_eq!(s.reconnects, 1);
+        let sum = s.summary(&ov(vec![
+            row("A", ConnState::Connected),
+            row("B", ConnState::Connected),
+        ]));
+        assert!(sum.contains("connections 2"), "{sum}");
+        assert!(sum.contains("handshakes 3"), "{sum}");
+        assert!(sum.contains("p50 200 ms"), "{sum}");
+        assert!(sum.contains("max 500 ms"), "{sum}");
+        assert!(sum.contains("reconnects 1"), "{sum}");
+    }
+
+    #[test]
     fn parses_dump_live_and_replay_and_expected() {
         let a = args(
             "dump --pack /p --server localhost:38281 --slot Gravi_Emerald --record x.jsonl \
@@ -474,13 +812,5 @@ mod tests {
             parse_args(&args("expected a.log"), None),
             Ok(Cmd::Expected("a.log".into()))
         );
-    }
-
-    #[test]
-    fn uuid_is_16_hex() {
-        let u = run_uuid();
-        assert_eq!(u.len(), 16);
-        assert!(u.chars().all(|c| c.is_ascii_hexdigit()));
-        assert_ne!(u, run_uuid());
     }
 }

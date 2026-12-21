@@ -7,7 +7,7 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 
 | Topic | Decision | Why |
 |---|---|---|
-| Data source | AP websocket protocol, one connection per slot, `tags: ["Tracker"]` | Works for archipelago.gg rooms *and* self-hosted servers; doesn't kick the game client |
+| Data source | AP websocket protocol with `tags: ["Tracker"]`. Self-hosted rooms: one connection per slot. Hosted rooms (a room page URL is saved): connections for your slots only, other players' checks from the WebHost tracker API (`/api/tracker`, polled every 30 s) | Works for archipelago.gg rooms *and* self-hosted servers; doesn't kick the game client; fewer connections on archipelago.gg (decided in M1 Phase 7) |
 | Logic | Run existing PopTracker packs (JSON + Lua) through our own API compat layer | Reuses community logic + maps; no Python/apworld dependency |
 | App | Tauri (Rust backend, web UI), `mlua` with Lua 5.3 (matches PopTracker 0.35.4) | Small binary, native Lua |
 | Frontend | Vite + React + TanStack Router/Store, Tailwind, lucide-react, zod, Paraglide (i18n); Biome, Vitest, Playwright | Same stack as astral-tower / scorepad |
@@ -15,10 +15,13 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Slots shown | **Everyone** in the room from M1: your slots get full tracking, others are status-only | Room-wide picture from day one |
 | Room setup | Paste host:port (+ password) and one known slot name → app lists all room slots → tick yours | AP only reveals the player list after a successful `Connect` |
 | Manual items | Pack items are clickable; clicks are overrides on top of AP data, saved per slot | Some packs need options AP doesn't send |
-| Overview | Sortable table, one row per slot, your slots pinned on top | Scales to 30+ slots |
+| Overview | Sortable table, one row per slot, your slots pinned on top; columns Player, Game, Connection, Checks, Status, Last item sent; room chat beside it (read + send) | Scales to 30+ slots |
 | Rooms | Several rooms saved, one active (connected) at a time | Simple switching, bounded connections |
 | Languages | English + French via Paraglide from M1 | Public release, no retrofit later |
 | Platforms | Linux + Windows (macOS later) | No Apple signing cost for v1 |
+| Room editing | Edit screen for saved rooms; a changed server or password needs a re-check; a different seed is refused (add it as a new room); hosted rooms refresh their port from the room page, by button and automatically after 3 failed reconnects | archipelago.gg rooms change port when they restart |
+| Room passwords | OS keyring (`keyring` crate: Secret Service / Credential Manager); `rooms.json` holds no secrets | Passwords never on disk in plain text (decided in M1) |
+| Transport security | A room with a password and a bare `host:port` connects over `wss` only; plain `ws` needs an explicit `ws://` | The password never falls back to cleartext (decided in the M1 review) |
 | Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
 | Hints | Read **and request** (`!hint <item>` / `!hint_location`) from the app | One place to manage hints |
 | Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
@@ -71,6 +74,12 @@ AP server ◄──┤ ApClient × N slots                                      
   `Clear/Item/Location/Retrieved/SetReply` handlers exactly as PopTracker would.
 - **Two connection kinds:** *your* slots run the full pipeline (items → pack engine); *other* slots are
   status-only Tracker connections (checked/total, goal) with no pack loaded. Cheap enough for a big room.
+  Goal status is read by *your* full connections (`Get` + `SetNotify` on `_read_client_status_{team}_{slot}`
+  for every player), so status-only connections stay silent after `Connect`.
+- **Hosted rooms skip the status-only connections:** with a saved room page, other players' checked/total
+  come from the WebHost tracker API (about a minute behind); goal status still comes from data storage.
+- **Chat:** exactly one of your connections per room drops `NoText` and receives PrintJSON; it also sends
+  `Say` (chat and `!` commands). "Last item sent" comes from the `ItemSend` lines it sees.
 - **One Lua state per slot** — packs use globals; two slots of the same game must not collide.
 - **Slot save file** = manual item overrides + pack id/variant, keyed by room seed + slot. Survives restarts.
 - **Pack auto-selection:** slot `game` (from `Connected.slot_info`) ↔ `manifest.json` `game_name`, variant with the `ap` flag.
@@ -111,11 +120,15 @@ Each milestone ends with something runnable.
 - **Also measure:** how many API calls the pack needed that weren't on the "must have" list → sizes M2.
 
 ### M1 — Multi-slot core + overview window
+**Status:** done (2026-12-20, branch feat/m1-multi-slot-core) — 60 min live session with a forced drop, counts match the web tracker, see docs/m1-report.md. Phase 7 (2026-12-21): room chat, web tracker rows for hosted rooms, edit room, port refresh; ~4 h 45 min live session, counts match at both checks.
+
 - Tauri + Vite/React app shell, EN/FR strings; saved room list, one active room, persisted locally.
 - Room setup flow: host:port + password + one slot name → list all slots → tick yours.
 - Connections for **every** slot (yours = full, others = status-only), auto-reconnect with backoff, per-slot connection state.
-- Overview table: one row per slot — player, game, checks done/total, goal status, last activity; sortable;
-  your slots pinned on top with items received.
+- Overview table: one row per slot — player, game, connection, checks done/total, status, last item sent;
+  sortable; your slots pinned on top. Room chat beside the table (read + send, `!` commands).
+- Edit saved rooms; room page URL fills host:port; hosted rooms read other players from the web tracker
+  and refresh their port when the room restarts.
 - **Done when:** a real multiworld stays connected for a session and every slot's counts match the web tracker.
 
 ### M2 — Pack engine
@@ -135,7 +148,7 @@ Each milestone ends with something runnable.
 - Overview sort/filter by in-logic checks; **stuck detector** (0 in-logic checks, goal not done).
 - Hint panel across all slots: hints *for* you (where your items sit) and *against* you (what others need from your worlds); found/unfound; filter by slot.
 - **Request hints:** pick a slot + item (autocomplete from the data package) → send `!hint`; show hint points / cost
-  before sending. Needs a `Say`-capable connection for your slots (verify what the `Tracker` tag allows).
+  before sending. The room's chat connection (Tracker without `NoText`) already sends `Say` (M1 Phase 7).
 
 ### M5 — Notifications
 - Desktop notifications (Tauri notification plugin), all on by default:
@@ -155,7 +168,7 @@ Each milestone ends with something runnable.
 - Settings screen, CI builds (Linux AppImage/deb, Windows installer), EN/FR user docs, compatibility list of tested packs.
 
 ### Later / maybe
-- archipelago.gg tracker API as an alternative status source for hosted rooms (fewer connections).
+- Websocket compression (permessage-deflate): MultiServer 0.6.8 warns that clients without it "may stop working in the future".
 - Universal Tracker fallback for games with no pack.
 - Compact always-on-top mode.
 - Several rooms connected at once.
@@ -169,12 +182,12 @@ Each milestone ends with something runnable.
 | Packs rely on undocumented PopTracker behaviour | Logic diverges silently | M0 diff-against-PopTracker test; keep a per-pack compat list |
 | Large API surface (`LuaItem`, async scripts, layouts) | M2/M3 balloon | Implement on demand, driven by the packs you actually play |
 | Packs expect manual clicks for things AP doesn't send (settings toggles, options) | Wrong logic | Manual clicks as saved per-slot overrides (M3) |
-| One connection per slot in a 50+ slot room | Server load, rate limits on archipelago.gg | Status-only connections send nothing after `Connect`; measure in M1, fall back to the web tracker API for hosted rooms |
+| One connection per slot in a 50+ slot room | Server load, rate limits on archipelago.gg | Status-only connections send nothing after `Connect`; 4 concurrent handshakes. **M1 measured:** 9 slots on archipelago.gg, p50 ~330 ms / max ~510 ms handshake, no throttling (docs/m1-report.md); 50+ slots still unmeasured. Hosted rooms now connect your slots only (M1 Phase 7) |
 | Packs are arbitrary third-party Lua | Security issue for a public app | Sandboxed state from day one, audited in M6 |
 | PopTracker / pack licences | Can't redistribute | Reimplement the API from docs, never bundle packs; confirm PopTracker licence before M6 |
 
 ## Open questions
 
 - `RunScriptAsync` (Celeste): run on a worker Lua state, or synchronously on load as a first cut?
-- Hint requests: confirm a `Tracker`-tagged connection may send `Say` (`!hint`); else open a `TextOnly` connection for it.
+- ~~Hint requests: confirm a `Tracker`-tagged connection may send `Say` (`!hint`)?~~ → yes: MultiServer only blocks text *to* `NoText` clients; Say and `!hint` round-trip verified on a 0.6.8 server (M1 Phase 7).
 - ~~Which PopTracker version to diff against in M0 (packs target 0.35.4)?~~ → 0.35.4 (runs Lua 5.3); fixtures need an AP server ≥ 0.6.1.

@@ -1,0 +1,1229 @@
+//! A room: probe it once at setup, then run one connection per player slot (yours full, the others
+//! status-only). Hosted rooms connect your slots only and read the others from the WebHost tracker
+//! API. Passwords come in as parameters; this module never touches the keyring.
+
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde::Serialize;
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::ap::net::{self, NetError};
+use crate::ap::protocol::ClientMessage;
+use crate::ap::session::{HandlerEvent, Session};
+use crate::ap::slot::{
+    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, jittered, now_ms,
+    spawn_slot,
+};
+use crate::rooms::{ProbeSlot, Room, RoomId};
+use crate::webtracker::{self, WebTracker};
+
+/// Concurrent handshakes per room.
+const HANDSHAKES: usize = 4;
+
+/// `Say` text limit, as `MultiServer.py` checks it.
+const SAY_MAX_CHARS: usize = 2000;
+
+/// Delay before the next tracker API poll: after a success, after a failure.
+#[derive(Debug, Clone, Copy)]
+pub struct PollEvery {
+    pub ok: Duration,
+    pub err: Duration,
+}
+
+const POLL: PollEvery = PollEvery {
+    ok: Duration::from_secs(30),
+    err: Duration::from_secs(60),
+};
+
+/// Failed polls in a row that raise [`RoomBanner::WebTrackerUnavailable`].
+const POLL_FAILURES: u32 = 3;
+
+/// Failed reconnects in a row, on every connection of the room, that make it [`RoomRunner::stuck`].
+const STUCK_AFTER: u32 = 3;
+
+/// Serialised as a plain string.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum SayError {
+    /// The chat slot is not connected (or there is none). Nothing is queued.
+    NotConnected,
+    /// Empty, not printable, or longer than 2000 characters.
+    Invalid,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct RoomProbe {
+    pub seed_name: String,
+    pub team: i64,
+    /// Player slots of the probed slot's team, by slot number.
+    pub slots: Vec<ProbeSlot>,
+}
+
+/// Serialised as `{"kind": "WrongPassword"}` … `{"kind": "Other", "detail": "…"}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum ProbeError {
+    WrongPassword,
+    UnknownSlot,
+    Unreachable,
+    Other(String),
+}
+
+/// Serialised as a plain string.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum RoomBanner {
+    /// A slot was refused with `InvalidPassword`.
+    PasswordRejected,
+    /// The room has a password that couldn't be read. Set by the caller.
+    PasswordUnavailable,
+    /// The last 3 tracker API polls failed; other players' rows show their last values.
+    WebTrackerUnavailable,
+}
+
+/// Room news shown beside any banner. Serialised as `{"kind": "PortChanged", "detail": {"server"}}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum RoomNotice {
+    /// The room page reported a new port: the room was saved and restarted on `server`.
+    PortChanged { server: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Overview {
+    pub room_id: RoomId,
+    /// The runner's id, new on every (re)start, 0 with none. Chat ids restart per runner.
+    pub runner: u64,
+    pub seed_name: String,
+    pub banner: Option<RoomBanner>,
+    /// Set for the runner's lifetime by [`RoomRunner::set_notice`]; the UI may dismiss it.
+    pub notice: Option<RoomNotice>,
+    /// The slot whose connection carries the room's chat; null with none of yours.
+    pub chat_slot: Option<String>,
+    pub slots: Vec<SlotRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SlotRow {
+    pub name: String,
+    pub game: String,
+    pub mine: bool,
+    pub state: ConnState,
+    pub checked: usize,
+    pub total: usize,
+    /// `ClientStatus` (0/5/10/20/30), null until known.
+    pub goal_status: Option<i64>,
+    /// Unix ms of the slot's last item send (self-finds included), null until seen.
+    pub last_sent: Option<u64>,
+}
+
+/// Connects once as `slot` (status-only), stops at `Connected` and closes.
+pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe, ProbeError> {
+    let mut session = Session::status_only(slot, password, &crate::ap::run_uuid());
+    let connected = Notify::new();
+    let res = net::run(
+        server,
+        &mut session,
+        None,
+        |_, ev| {
+            if matches!(ev, HandlerEvent::Clear(_)) {
+                connected.notify_one();
+            }
+        },
+        connected.notified(),
+    )
+    .await;
+    match res {
+        Ok(()) => {}
+        Err(NetError::Refused(r)) if r.iter().any(|e| e == "InvalidPassword") => {
+            return Err(ProbeError::WrongPassword);
+        }
+        Err(NetError::Refused(r)) if r.iter().any(|e| e == "InvalidSlot") => {
+            return Err(ProbeError::UnknownSlot);
+        }
+        Err(NetError::Refused(r)) => return Err(ProbeError::Other(r.join(", "))),
+        Err(NetError::Address(msg)) => return Err(ProbeError::Other(msg)),
+        Err(_) => return Err(ProbeError::Unreachable),
+    }
+    let s = session.slot().expect("Connected sets the slot");
+    let slots = s
+        .slot_info
+        .iter()
+        .filter(|(n, info)| {
+            info.slot_type & 1 != 0 && s.players.iter().any(|p| p.team == s.team && p.slot == **n)
+        })
+        .map(|(n, info)| ProbeSlot {
+            slot: *n,
+            name: info.name.clone(),
+            game: info.game.clone(),
+        })
+        .collect();
+    Ok(RoomProbe {
+        seed_name: session.seed_name().to_owned(),
+        team: s.team,
+        slots,
+    })
+}
+
+/// Hands out runner ids; 0 is left for "no runner".
+static NEXT_RUNNER: AtomicU64 = AtomicU64::new(1);
+
+/// The connections of one active room.
+pub struct RoomRunner {
+    /// Unique per runner in this process (see [`Overview::runner`]).
+    id: u64,
+    room_id: RoomId,
+    seed_name: String,
+    /// The server this runner connects to (`rooms.json` may hold a newer one).
+    server: String,
+    /// Each slot and whether it is yours, in the room's order.
+    slots: Vec<(ProbeSlot, bool)>,
+    /// Hosted: only your slots connect.
+    hosted: bool,
+    shared: Shared,
+    changed: watch::Receiver<()>,
+    /// Pings `changed` for runner-level changes ([`Self::set_notice`]).
+    ping: watch::Sender<()>,
+    /// Name of the slot with the text connection, and its outbound queue.
+    chat_slot: Option<(String, mpsc::Sender<ClientMessage>)>,
+    chat: watch::Receiver<ChatBuffer>,
+    /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
+    tracker_down: Arc<AtomicBool>,
+    notice: Mutex<Option<RoomNotice>>,
+    tasks: Vec<JoinHandle<()>>,
+}
+
+impl RoomRunner {
+    /// Spawns one connection per slot of `room` (call inside a tokio runtime). Your slots are
+    /// spawned first; the handshake gate is fair, so they connect first. The chat slot (the
+    /// room's `known_slot` if it is yours, else your first slot) is the only text connection.
+    ///
+    /// With `room.web_tracker`, only your slots connect; one task polls the tracker API for the
+    /// others. Their rows stay `Connecting` until the first successful poll.
+    pub fn start(room: &Room, password: &str, cache_dir: &Path) -> Self {
+        Self::start_with(room, password, cache_dir, POLL, jittered)
+    }
+
+    /// [`Self::start`] with the tracker poll intervals and the reconnect delay given.
+    pub(crate) fn start_with(
+        room: &Room,
+        password: &str,
+        cache_dir: &Path,
+        every: PollEvery,
+        delay: fn(u32) -> Duration,
+    ) -> Self {
+        let slots: Vec<(ProbeSlot, bool)> = room
+            .slots
+            .iter()
+            .map(|s| (s.clone(), room.my_slots.contains(&s.name)))
+            .collect();
+        let shared: Shared = Arc::new(Mutex::new(
+            slots
+                .iter()
+                .map(|(s, _)| (s.name.clone(), SlotStatus::default()))
+                .collect(),
+        ));
+        let (tx, changed) = watch::channel(());
+        // Hosted rooms with a room page: their port can be refreshed (see `app::refresh_port`).
+        let refreshable = room
+            .web_tracker
+            .as_ref()
+            .is_some_and(|t| t.room_id.is_some());
+        let gate = Arc::new(Semaphore::new(HANDSHAKES));
+        let chat_name = slots
+            .iter()
+            .find(|(s, mine)| *mine && s.name == room.known_slot)
+            .or_else(|| slots.iter().find(|(_, mine)| *mine))
+            .map(|(s, _)| s.name.clone());
+        let my_numbers: std::collections::BTreeSet<i64> = slots
+            .iter()
+            .filter(|(_, m)| *m)
+            .map(|(s, _)| s.slot)
+            .collect();
+        let (chat_tx, chat) = watch::channel(ChatBuffer::default());
+        let mut chat_slot = None;
+        let mut order: Vec<_> = slots
+            .iter()
+            .filter(|(_, mine)| *mine || room.web_tracker.is_none())
+            .collect();
+        order.sort_by_key(|(_, mine)| !mine);
+        let mut tasks: Vec<_> = order
+            .into_iter()
+            .map(|(s, mine)| {
+                let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
+                    let (say_tx, outbound) = mpsc::channel(8);
+                    chat_slot = Some((s.name.clone(), say_tx));
+                    TextLink {
+                        mine: my_numbers.clone(),
+                        chat: chat_tx.clone(),
+                        outbound,
+                    }
+                });
+                let cfg = SlotConfig {
+                    server: room.server.clone(),
+                    name: s.name.clone(),
+                    password: password.to_owned(),
+                    full: *mine,
+                    cache_dir: cache_dir.to_owned(),
+                    seed_name: room.seed_name.clone(),
+                    retry_invalid_slot: refreshable,
+                    text,
+                };
+                spawn_slot(
+                    cfg,
+                    shared.clone(),
+                    tx.clone(),
+                    gate.clone(),
+                    std::future::pending(),
+                    delay,
+                )
+            })
+            .collect();
+        let tracker_down = Arc::new(AtomicBool::new(false));
+        if let Some(t) = &room.web_tracker {
+            let others = slots
+                .iter()
+                .filter(|(_, mine)| !mine)
+                .map(|(s, _)| (s.slot, s.name.clone()))
+                .collect();
+            tasks.push(tokio::spawn(poll_tracker(
+                t.clone(),
+                room.team,
+                others,
+                shared.clone(),
+                tx.clone(),
+                tracker_down.clone(),
+                every,
+            )));
+        }
+        RoomRunner {
+            id: NEXT_RUNNER.fetch_add(1, Ordering::Relaxed),
+            room_id: room.id.clone(),
+            seed_name: room.seed_name.clone(),
+            server: room.server.clone(),
+            slots,
+            hosted: room.web_tracker.is_some(),
+            shared,
+            changed,
+            ping: tx,
+            chat_slot,
+            chat,
+            tracker_down,
+            notice: Mutex::new(None),
+            tasks,
+        }
+    }
+
+    /// Shown in every later [`Self::snapshot`]; pings [`Self::subscribe`] so it is emitted at once.
+    pub fn set_notice(&self, notice: RoomNotice) {
+        *self.notice.lock().unwrap() = Some(notice);
+        self.ping.send_replace(());
+    }
+
+    /// The server this runner was started with.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// True when every slot this runner connects (yours only, for a hosted room) has failed
+    /// [`STUCK_AFTER`] times in a row and is retrying (reconnecting, or connecting again). False
+    /// with no connection at all.
+    pub fn stuck(&self) -> bool {
+        let map = self.shared.lock().unwrap();
+        let states: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|(_, mine)| *mine || !self.hosted)
+            .map(|(s, _)| map.get(&s.name))
+            .collect();
+        !states.is_empty()
+            && states.iter().all(|st| {
+                st.is_some_and(|st| {
+                    st.failures >= STUCK_AFTER && !matches!(st.state, ConnState::Refused(_))
+                })
+            })
+    }
+
+    /// Closes every connection. Idempotent; dropping the runner does the same.
+    pub fn stop(&self) {
+        for t in &self.tasks {
+            t.abort();
+        }
+    }
+
+    /// Changes whenever any slot's status does.
+    pub fn subscribe(&self) -> watch::Receiver<()> {
+        self.changed.clone()
+    }
+
+    /// Sends `text` as `Say` on the chat slot's connection, which must be `Connected`.
+    pub fn say(&self, text: &str) -> Result<(), SayError> {
+        let text = text.trim();
+        if text.is_empty()
+            || text.chars().any(char::is_control)
+            || text.chars().count() > SAY_MAX_CHARS
+        {
+            return Err(SayError::Invalid);
+        }
+        let Some((name, tx)) = &self.chat_slot else {
+            return Err(SayError::NotConnected);
+        };
+        let connected = self
+            .shared
+            .lock()
+            .unwrap()
+            .get(name)
+            .is_some_and(|s| s.state == ConnState::Connected);
+        if !connected {
+            return Err(SayError::NotConnected);
+        }
+        tx.try_send(ClientMessage::Say { text: text.into() })
+            .map_err(|_| SayError::NotConnected)
+    }
+
+    /// The chat buffer, oldest line first.
+    pub fn chat(&self) -> Vec<ChatEntry> {
+        self.chat.borrow().lines.iter().cloned().collect()
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    /// Changes whenever a chat line arrives.
+    pub fn subscribe_chat(&self) -> watch::Receiver<ChatBuffer> {
+        self.chat.clone()
+    }
+
+    pub fn snapshot(&self) -> Overview {
+        let map = self.shared.lock().unwrap();
+        let slots: Vec<SlotRow> = self
+            .slots
+            .iter()
+            .map(|(s, mine)| {
+                let st = map.get(&s.name).cloned().unwrap_or_default();
+                SlotRow {
+                    name: s.name.clone(),
+                    game: s.game.clone(),
+                    mine: *mine,
+                    state: st.state,
+                    checked: st.checked,
+                    total: st.total,
+                    goal_status: st.goal_status,
+                    last_sent: st.last_sent,
+                }
+            })
+            .collect();
+        let rejected = slots.iter().any(
+            |r| matches!(&r.state, ConnState::Refused(e) if e.iter().any(|e| e == "InvalidPassword")),
+        );
+        let banner = if rejected {
+            Some(RoomBanner::PasswordRejected)
+        } else {
+            self.tracker_down
+                .load(Ordering::Relaxed)
+                .then_some(RoomBanner::WebTrackerUnavailable)
+        };
+        Overview {
+            room_id: self.room_id.clone(),
+            runner: self.id,
+            seed_name: self.seed_name.clone(),
+            banner,
+            notice: self.notice.lock().unwrap().clone(),
+            chat_slot: self.chat_slot.as_ref().map(|(n, _)| n.clone()),
+            slots,
+        }
+    }
+}
+
+/// Reads totals once (retrying until they come), then checked counts every `every.ok` (`every.err`
+/// after a failure), into the rows of `others` (`(slot number, name)`, of `team`). Goal status is
+/// left to the full connections' data storage reads.
+async fn poll_tracker(
+    t: WebTracker,
+    team: i64,
+    others: Vec<(i64, String)>,
+    shared: Shared,
+    changed: watch::Sender<()>,
+    down: Arc<AtomicBool>,
+    every: PollEvery,
+) {
+    let mut totals = None;
+    let mut failures = 0;
+    loop {
+        if totals.is_none() {
+            totals = webtracker::fetch_totals(&t).await.ok();
+        }
+        let checked = match &totals {
+            Some(_) => webtracker::fetch_checked(&t).await.ok(),
+            None => None,
+        };
+        let ok = if let (Some(totals), Some(checked)) = (&totals, checked) {
+            let now = now_ms();
+            let mut map = shared.lock().unwrap();
+            for (n, name) in &others {
+                let Some(row) = map.get_mut(name) else {
+                    continue;
+                };
+                if let Some(&c) = checked.get(&(team, *n)) {
+                    row.checked = c;
+                }
+                if let Some(&total) = totals.get(&(team, *n)) {
+                    row.total = total;
+                }
+                row.state = ConnState::WebTracker { updated_at: now };
+            }
+            drop(map);
+            failures = 0;
+            down.store(false, Ordering::Relaxed);
+            changed.send_replace(());
+            true
+        } else {
+            failures += 1;
+            if failures == POLL_FAILURES {
+                down.store(true, Ordering::Relaxed);
+                changed.send_replace(());
+            }
+            false
+        };
+        tokio::time::sleep(if ok { every.ok } else { every.err }).await;
+    }
+}
+
+impl Drop for RoomRunner {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::ap::slot::tests::{data_package, room_info};
+    use futures_util::{SinkExt, StreamExt};
+    use serde_json::{Value, json};
+    use std::time::{Duration, Instant};
+    use tokio::net::TcpListener;
+    use tokio_tungstenite::tungstenite::Message;
+
+    #[derive(Default, Debug)]
+    pub(crate) struct Stats {
+        /// Accepted connections not yet answered Connected/refused.
+        handshaking: usize,
+        max_handshaking: usize,
+        open: usize,
+        /// `(name, items_handling)` of every Connect.
+        pub(crate) connects: Vec<(String, i64)>,
+        /// `(name, tags)` of every Connect.
+        tags: Vec<(String, Value)>,
+        /// Text of every Say.
+        says: Vec<String>,
+    }
+
+    /// Team 0: P1..P5 play, slot 6 is a group. Team 1 has the same players.
+    fn slot_info() -> Value {
+        let mut m = serde_json::Map::new();
+        for n in 1..=5 {
+            m.insert(
+                n.to_string(),
+                json!({"name": format!("P{n}"), "game": "Pokemon Emerald", "type": 1}),
+            );
+        }
+        m.insert(
+            "6".into(),
+            json!({"name": "Group", "game": "Pokemon Emerald", "type": 2}),
+        );
+        Value::Object(m)
+    }
+
+    fn players() -> Value {
+        let mut v: Vec<Value> = (1..=6)
+            .map(|n| json!({"team": 0, "slot": n, "alias": format!("P{n}"), "name": format!("P{n}")}))
+            .collect();
+        v.push(json!({"team": 1, "slot": 1, "alias": "T1", "name": "P1"}));
+        Value::Array(v)
+    }
+
+    /// Mock AP server: answers GetDataPackage, Get, and Connect (after `delay`, refused with
+    /// `refuse(name)` if some), Connected with one item from P2.
+    pub(crate) async fn mock(
+        delay: Duration,
+        refuse: fn(&str) -> Option<&'static str>,
+    ) -> (String, Arc<Mutex<Stats>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = format!("ws://{}", listener.local_addr().unwrap());
+        let stats = Arc::new(Mutex::new(Stats::default()));
+        let st = stats.clone();
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                {
+                    let mut s = st.lock().unwrap();
+                    s.open += 1;
+                    s.handshaking += 1;
+                    s.max_handshaking = s.max_handshaking.max(s.handshaking);
+                }
+                let st = st.clone();
+                tokio::spawn(async move {
+                    let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    ws.send(Message::text(json!([room_info()]).to_string()))
+                        .await
+                        .unwrap();
+                    while let Some(Ok(Message::Text(t))) = ws.next().await {
+                        let packets: Vec<Value> = serde_json::from_str(t.as_str()).unwrap();
+                        for p in packets {
+                            let reply = match p["cmd"].as_str().unwrap() {
+                                "GetDataPackage" => json!([data_package()]),
+                                "Get" => json!([{"cmd": "Retrieved", "keys": {}}]),
+                                "Say" => {
+                                    let text = p["text"].as_str().unwrap().to_owned();
+                                    st.lock().unwrap().says.push(text);
+                                    continue;
+                                }
+                                "Connect" => {
+                                    let name = p["name"].as_str().unwrap().to_owned();
+                                    let handling = p["items_handling"].as_i64().unwrap();
+                                    {
+                                        let mut s = st.lock().unwrap();
+                                        s.connects.push((name.clone(), handling));
+                                        s.tags.push((name.clone(), p["tags"].clone()));
+                                    }
+                                    tokio::time::sleep(delay).await;
+                                    st.lock().unwrap().handshaking -= 1;
+                                    match refuse(&name) {
+                                        Some(e) => {
+                                            json!([{"cmd": "ConnectionRefused", "errors": [e]}])
+                                        }
+                                        None => connected(&name),
+                                    }
+                                }
+                                _ => continue,
+                            };
+                            let _ = ws.send(Message::text(reply.to_string())).await;
+                        }
+                    }
+                    st.lock().unwrap().open -= 1;
+                });
+            }
+        });
+        (addr, stats)
+    }
+
+    fn connected(name: &str) -> Value {
+        let slot: i64 = name.trim_start_matches('P').parse().unwrap();
+        json!([
+            {"cmd": "Connected", "team": 0, "slot": slot, "players": players(),
+             "checked_locations": [1, 2], "missing_locations": [3, 4], "slot_info": slot_info()},
+            {"cmd": "ReceivedItems", "index": 0,
+             "items": [{"item": 13, "location": 9, "player": 2}]}
+        ])
+    }
+
+    pub(crate) fn room(server: &str, mine: &[&str]) -> Room {
+        Room {
+            id: "r1".into(),
+            name: "Weekly".into(),
+            server: server.into(),
+            has_password: false,
+            known_slot: "P1".into(),
+            seed_name: "1".into(),
+            my_slots: mine.iter().map(|s| s.to_string()).collect(),
+            slots: (1..=5)
+                .map(|n| ProbeSlot {
+                    slot: n,
+                    name: format!("P{n}"),
+                    game: "Pokemon Emerald".into(),
+                })
+                .collect(),
+            web_tracker: None,
+            team: 0,
+        }
+    }
+
+    const STATIC: &str = "/api/static_tracker/FakeTracker";
+    const LIVE: &str = "/api/tracker/FakeTracker";
+
+    /// Hosted variant of [`room`], reading the tracker API at `base`.
+    pub(crate) fn hosted(server: &str, base: &str, mine: &[&str]) -> Room {
+        Room {
+            web_tracker: Some(WebTracker {
+                base: base.into(),
+                room_id: None,
+                tracker_id: "FakeTracker".into(),
+            }),
+            ..room(server, mine)
+        }
+    }
+
+    /// Team 0 slot n has 100·n locations; team 1 is there to be ignored.
+    fn totals_body() -> String {
+        let mut v: Vec<Value> = (1..=5)
+            .map(|n| json!({"team": 0, "player": n, "total_locations": 100 * n}))
+            .collect();
+        v.push(json!({"team": 1, "player": 2, "total_locations": 7}));
+        json!({"player_locations_total": v}).to_string()
+    }
+
+    /// Team 0 slot n has checked k·n locations; every player_status says goal (ignored).
+    fn checked_body(k: usize) -> String {
+        let mut v: Vec<Value> = (1..=5usize)
+            .map(|n| json!({"team": 0, "player": n, "locations": vec![0; k * n]}))
+            .collect();
+        v.push(json!({"team": 1, "player": 2, "locations": [1, 2, 3]}));
+        let status: Vec<Value> = (1..=5)
+            .map(|n| json!({"team": 0, "player": n, "status": 30}))
+            .collect();
+        json!({"player_checks_done": v, "player_status": status}).to_string()
+    }
+
+    fn updated_at(r: &SlotRow) -> Option<u64> {
+        match r.state {
+            ConnState::WebTracker { updated_at } => Some(updated_at),
+            _ => None,
+        }
+    }
+
+    fn requests(http: &crate::webtracker::tests::Mock, path: &str) -> usize {
+        http.seen().iter().filter(|p| *p == path).count()
+    }
+
+    pub(crate) fn cache_dir(name: &str) -> std::path::PathBuf {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let d =
+            std::env::temp_dir().join(format!("amethyst-room-{}-{n}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    pub(crate) async fn wait_until(what: &str, ok: impl Fn() -> bool) {
+        let start = Instant::now();
+        while !ok() {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "timed out: {what}"
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn probe_lists_player_slots_of_the_team() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let p = probe(&addr, "", "P2").await.unwrap();
+        assert_eq!(p.seed_name, "1");
+        assert_eq!(p.team, 0);
+        let names: Vec<_> = p.slots.iter().map(|s| (s.slot, s.name.as_str())).collect();
+        assert_eq!(
+            names,
+            [(1, "P1"), (2, "P2"), (3, "P3"), (4, "P4"), (5, "P5")]
+        );
+        assert_eq!(p.slots[0].game, "Pokemon Emerald");
+        assert_eq!(stats.lock().unwrap().connects, [("P2".to_owned(), 0)]);
+        wait_until("probe closes", || stats.lock().unwrap().open == 0).await;
+    }
+
+    #[tokio::test]
+    async fn probe_maps_refusals() {
+        let (addr, _) = mock(Duration::ZERO, |name| match name {
+            "Nobody" => Some("InvalidSlot"),
+            "Locked" => Some("InvalidPassword"),
+            _ => Some("InvalidGame"),
+        })
+        .await;
+        assert_eq!(
+            probe(&addr, "x", "Nobody").await,
+            Err(ProbeError::UnknownSlot)
+        );
+        assert_eq!(
+            probe(&addr, "x", "Locked").await,
+            Err(ProbeError::WrongPassword)
+        );
+        assert_eq!(
+            probe(&addr, "x", "P1").await,
+            Err(ProbeError::Other("InvalidGame".into()))
+        );
+    }
+
+    #[tokio::test]
+    async fn probe_of_a_closed_port_is_unreachable() {
+        let addr = format!("ws://{}", crate::webtracker::tests::closed_port().await);
+        let got = tokio::time::timeout(Duration::from_secs(10), probe(&addr, "", "P1")).await;
+        assert_eq!(got.expect("probe ends"), Err(ProbeError::Unreachable));
+    }
+
+    #[tokio::test]
+    async fn start_opens_one_connection_per_slot_four_handshakes_at_a_time() {
+        let (addr, stats) = mock(Duration::from_millis(100), |_| None).await;
+        let runner = RoomRunner::start(&room(&addr, &["P1", "P3"]), "", &cache_dir("start"));
+        let mut changed = runner.subscribe();
+        wait_until("all connected", || {
+            runner
+                .snapshot()
+                .slots
+                .iter()
+                .all(|r| r.state == ConnState::Connected)
+        })
+        .await;
+        assert!(changed.has_changed().unwrap());
+        changed.borrow_and_update();
+        {
+            let s = stats.lock().unwrap();
+            assert_eq!(s.max_handshaking, HANDSHAKES, "{s:?}");
+            let mut connects = s.connects.clone();
+            connects.sort();
+            let expected: Vec<(String, i64)> =
+                [("P1", 7), ("P2", 0), ("P3", 7), ("P4", 0), ("P5", 0)]
+                    .iter()
+                    .map(|(n, h)| (n.to_string(), *h))
+                    .collect();
+            assert_eq!(connects, expected);
+            assert_eq!(s.open, 5);
+        }
+        // known_slot P1 is yours: it is the chat slot.
+        assert_eq!(runner.snapshot().chat_slot.as_deref(), Some("P1"));
+        runner.stop();
+        runner.stop(); // idempotent
+        wait_until("all closed", || stats.lock().unwrap().open == 0).await;
+    }
+
+    #[tokio::test]
+    async fn dropping_the_runner_closes_its_connections() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let runner = RoomRunner::start(&room(&addr, &["P1"]), "", &cache_dir("drop"));
+        wait_until("all open", || stats.lock().unwrap().connects.len() == 5).await;
+        drop(runner);
+        wait_until("all closed", || stats.lock().unwrap().open == 0).await;
+    }
+
+    #[tokio::test]
+    async fn snapshot_rows_and_password_banner() {
+        let (addr, _) = mock(Duration::ZERO, |name| {
+            (name == "P5").then_some("InvalidPassword")
+        })
+        .await;
+        let runner = RoomRunner::start(&room(&addr, &["P1"]), "pw", &cache_dir("snapshot"));
+        wait_until("settled", || {
+            let o = runner.snapshot();
+            o.slots[..4].iter().all(|r| r.state == ConnState::Connected)
+                && matches!(o.slots[4].state, ConnState::Refused(_))
+        })
+        .await;
+        let o = runner.snapshot();
+        runner.stop();
+        assert_eq!((o.room_id.as_str(), o.seed_name.as_str()), ("r1", "1"));
+        assert_eq!(o.banner, Some(RoomBanner::PasswordRejected));
+        let p1 = &o.slots[0];
+        assert_eq!(
+            (p1.name.as_str(), p1.game.as_str(), p1.mine),
+            ("P1", "Pokemon Emerald", true)
+        );
+        assert_eq!((p1.checked, p1.total, p1.goal_status), (2, 4, None));
+        let p2 = &o.slots[1];
+        assert!(!p2.mine);
+        assert_eq!((p2.checked, p2.total), (2, 4));
+    }
+
+    #[tokio::test]
+    async fn only_the_chat_slot_drops_notext_and_say_reaches_it() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        // known_slot P1 is not yours: the chat slot is your first slot in room order.
+        let runner = RoomRunner::start(&room(&addr, &["P4", "P2"]), "", &cache_dir("chat"));
+        assert_eq!(runner.snapshot().chat_slot.as_deref(), Some("P2"));
+        wait_until("all connected", || {
+            runner
+                .snapshot()
+                .slots
+                .iter()
+                .all(|r| r.state == ConnState::Connected)
+        })
+        .await;
+        runner.say("  hello ").unwrap();
+        wait_until("say arrives", || !stats.lock().unwrap().says.is_empty()).await;
+        let s = stats.lock().unwrap();
+        assert_eq!(s.says, ["hello"]);
+        let mut tags = s.tags.clone();
+        tags.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(
+            tags,
+            [
+                ("P1".to_owned(), json!(["Tracker", "NoText"])),
+                ("P2".to_owned(), json!(["Tracker"])),
+                ("P3".to_owned(), json!(["Tracker", "NoText"])),
+                ("P4".to_owned(), json!(["Tracker", "NoText"])),
+                ("P5".to_owned(), json!(["Tracker", "NoText"])),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn say_needs_valid_text_and_a_connected_chat_slot() {
+        let (addr, stats) = mock(Duration::from_millis(300), |_| None).await;
+        let runner = RoomRunner::start(&room(&addr, &["P1"]), "", &cache_dir("say"));
+        for bad in [
+            String::new(),
+            "  ".into(),
+            "a\u{7}b".into(),
+            "a\nb".into(),
+            "x".repeat(2001),
+        ] {
+            assert_eq!(runner.say(&bad), Err(SayError::Invalid), "{bad:?}");
+        }
+        // Connecting.
+        assert_eq!(runner.say("early"), Err(SayError::NotConnected));
+        wait_until("P1 connected", || {
+            runner.snapshot().slots[0].state == ConnState::Connected
+        })
+        .await;
+        runner.shared.lock().unwrap().get_mut("P1").unwrap().state = ConnState::Reconnecting {
+            attempt: 0,
+            retry_at: 0,
+        };
+        assert_eq!(runner.say("late"), Err(SayError::NotConnected));
+        runner.shared.lock().unwrap().get_mut("P1").unwrap().state = ConnState::Connected;
+        runner.say(&"é".repeat(2000)).unwrap();
+        wait_until("say arrives", || !stats.lock().unwrap().says.is_empty()).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            stats.lock().unwrap().says,
+            ["é".repeat(2000)],
+            "nothing queued"
+        );
+
+        let none = RoomRunner::start(&room(&addr, &[]), "", &cache_dir("say-none"));
+        assert_eq!(none.snapshot().chat_slot, None);
+        assert_eq!(none.say("hello"), Err(SayError::NotConnected));
+    }
+
+    #[tokio::test]
+    async fn hosted_room_connects_your_slots_and_reads_the_others_from_the_api() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let http = crate::webtracker::tests::mock(
+            &[(STATIC, &totals_body()), (LIVE, &checked_body(1))],
+            false,
+        )
+        .await;
+        let every = PollEvery {
+            ok: Duration::from_millis(100),
+            err: Duration::from_millis(100),
+        };
+        let runner = RoomRunner::start_with(
+            &hosted(&addr, &http.base, &["P1", "P3"]),
+            "",
+            &cache_dir("hosted"),
+            every,
+            jittered,
+        );
+        let changed = runner.subscribe();
+        wait_until("settled", || {
+            runner.snapshot().slots.iter().all(|r| {
+                if r.mine {
+                    r.state == ConnState::Connected && r.checked == 2
+                } else {
+                    updated_at(r).is_some()
+                }
+            })
+        })
+        .await;
+        assert!(changed.has_changed().unwrap());
+        let o = runner.snapshot();
+        let counts: Vec<_> = o
+            .slots
+            .iter()
+            .map(|r| (r.name.as_str(), r.checked, r.total, r.goal_status))
+            .collect();
+        // Yours from the connections, the others from the API (team 0 only, no player_status).
+        assert_eq!(
+            counts,
+            [
+                ("P1", 2, 4, None),
+                ("P2", 2, 200, None),
+                ("P3", 2, 4, None),
+                ("P4", 4, 400, None),
+                ("P5", 5, 500, None),
+            ]
+        );
+        assert_eq!(o.banner, None);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        {
+            let s = stats.lock().unwrap();
+            let mut connects = s.connects.clone();
+            connects.sort();
+            assert_eq!(connects, [("P1".to_owned(), 7), ("P3".to_owned(), 7)]);
+        }
+
+        // The next poll refreshes the other rows; totals are read once per start.
+        let first = updated_at(&o.slots[1]).unwrap();
+        http.route(LIVE, Some(&checked_body(2)));
+        wait_until("refreshed", || runner.snapshot().slots[1].checked == 4).await;
+        let o = runner.snapshot();
+        assert!(updated_at(&o.slots[1]).unwrap() >= first);
+        assert_eq!(
+            (o.slots[0].checked, o.slots[0].state.clone()),
+            (2, ConnState::Connected)
+        );
+        assert_eq!(requests(&http, STATIC), 1);
+
+        drop(runner);
+        wait_until("closed", || stats.lock().unwrap().open == 0).await;
+        let polls = requests(&http, LIVE);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            requests(&http, LIVE),
+            polls,
+            "the poll task stops with the runner"
+        );
+    }
+
+    #[tokio::test]
+    async fn three_failed_polls_raise_the_banner_and_a_success_clears_it() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        // No totals yet: they are retried until they come.
+        let http = crate::webtracker::tests::mock(&[(LIVE, &checked_body(1))], false).await;
+        let every = PollEvery {
+            ok: Duration::from_millis(50),
+            err: Duration::from_millis(200),
+        };
+        let runner = RoomRunner::start_with(
+            &hosted(&addr, &http.base, &["P1"]),
+            "",
+            &cache_dir("hosted-fail"),
+            every,
+            jittered,
+        );
+        // Three failed totals fetches, with no success ever, raise the banner too.
+        wait_until("banner before any success", || {
+            runner.snapshot().banner == Some(RoomBanner::WebTrackerUnavailable)
+        })
+        .await;
+        assert!(requests(&http, STATIC) >= 3);
+        assert_eq!(requests(&http, LIVE), 0, "no checked counts without totals");
+        assert_eq!(runner.snapshot().slots[1].state, ConnState::Connecting);
+        http.route(STATIC, Some(&totals_body()));
+        wait_until("first poll clears it", || {
+            let o = runner.snapshot();
+            o.banner.is_none() && updated_at(&o.slots[1]).is_some()
+        })
+        .await;
+        let good = runner.snapshot().slots[1].clone();
+        assert_eq!((good.checked, good.total), (2, 200));
+
+        http.route(LIVE, None);
+        let before = requests(&http, LIVE);
+        wait_until("banner", || {
+            runner.snapshot().banner == Some(RoomBanner::WebTrackerUnavailable)
+        })
+        .await;
+        let o = runner.snapshot();
+        assert!(requests(&http, LIVE) >= before + 3, "three failures first");
+        let kept = &o.slots[1];
+        assert_eq!(
+            (kept.checked, kept.total, &kept.state),
+            (
+                2,
+                200,
+                &ConnState::WebTracker {
+                    updated_at: updated_at(&good).unwrap()
+                }
+            )
+        );
+
+        http.route(LIVE, Some(&checked_body(3)));
+        wait_until("recovered", || {
+            let o = runner.snapshot();
+            o.banner.is_none() && o.slots[1].checked == 6
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn wrong_seed_sends_no_connect_and_gets_stuck() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let other = Room {
+            seed_name: "OTHER".into(),
+            ..room(&addr, &["P1"])
+        };
+        let runner = RoomRunner::start_with(&other, "pw", &cache_dir("seed"), POLL, |_| {
+            Duration::from_millis(20)
+        });
+        wait_until("reconnecting", || {
+            matches!(
+                runner.snapshot().slots[0].state,
+                ConnState::Reconnecting { .. }
+            )
+        })
+        .await;
+        assert!(!runner.stuck(), "one failure is not stuck");
+        wait_until("stuck after 3 failures", || runner.stuck()).await;
+        assert!(stats.lock().unwrap().connects.is_empty(), "no Connect sent");
+    }
+
+    #[tokio::test]
+    async fn hosted_invalid_slot_is_retried_and_self_hosted_is_terminal() {
+        let (addr, _) = mock(Duration::ZERO, |_| Some("InvalidSlot")).await;
+        let http = crate::webtracker::tests::mock(&[], false).await;
+        let mut hosted = hosted(&addr, &http.base, &["P1"]);
+        hosted.web_tracker.as_mut().unwrap().room_id = Some("FakeRoom".into());
+        let fast = |_| Duration::from_millis(20);
+        let runner = RoomRunner::start_with(&hosted, "", &cache_dir("hosted-slot"), POLL, fast);
+        wait_until("stuck", || runner.stuck()).await;
+        assert!(!matches!(
+            runner.snapshot().slots[0].state,
+            ConnState::Refused(_)
+        ));
+
+        let own = RoomRunner::start_with(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("own-slot"),
+            POLL,
+            fast,
+        );
+        wait_until("refused", || {
+            own.snapshot()
+                .slots
+                .iter()
+                .all(|r| matches!(r.state, ConnState::Refused(_)))
+        })
+        .await;
+        assert!(!own.stuck());
+    }
+
+    #[test]
+    fn set_notice_pings_subscribers() {
+        let idle = Room {
+            slots: vec![],
+            my_slots: vec![],
+            ..room("h:1", &[])
+        };
+        let runner = RoomRunner::start(&idle, "", &cache_dir("notice"));
+        let mut changed = runner.subscribe();
+        changed.borrow_and_update();
+        runner.set_notice(RoomNotice::PortChanged {
+            server: "h:2".into(),
+        });
+        assert!(changed.has_changed().unwrap());
+        assert_eq!(runner.server(), "h:1");
+    }
+
+    #[test]
+    fn ipc_shapes_are_snake_case_with_tagged_enums() {
+        let row = SlotRow {
+            name: "P1".into(),
+            game: "G".into(),
+            mine: true,
+            state: ConnState::Refused(vec!["InvalidSlot".into()]),
+            checked: 1,
+            total: 2,
+            goal_status: Some(30),
+            last_sent: Some(7),
+        };
+        let o = Overview {
+            room_id: "r".into(),
+            runner: 3,
+            seed_name: "s".into(),
+            banner: Some(RoomBanner::PasswordUnavailable),
+            notice: Some(RoomNotice::PortChanged {
+                server: "h:2".into(),
+            }),
+            chat_slot: Some("P1".into()),
+            slots: vec![row],
+        };
+        assert_eq!(
+            serde_json::to_value(&o).unwrap(),
+            json!({"room_id": "r", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
+                "notice": {"kind": "PortChanged", "detail": {"server": "h:2"}},
+                "chat_slot": "P1", "slots": [{
+                "name": "P1", "game": "G", "mine": true,
+                "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
+                "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7}]})
+        );
+        assert_eq!(
+            serde_json::to_value(ConnState::Reconnecting {
+                attempt: 1,
+                retry_at: 5
+            })
+            .unwrap(),
+            json!({"kind": "Reconnecting", "detail": {"attempt": 1, "retry_at": 5}})
+        );
+        assert_eq!(
+            serde_json::to_value(ConnState::Connected).unwrap(),
+            json!({"kind": "Connected"})
+        );
+        assert_eq!(
+            serde_json::to_value(ConnState::WebTracker { updated_at: 9 }).unwrap(),
+            json!({"kind": "WebTracker", "detail": {"updated_at": 9}})
+        );
+        assert_eq!(
+            serde_json::to_value(RoomBanner::WebTrackerUnavailable).unwrap(),
+            json!("WebTrackerUnavailable")
+        );
+        assert_eq!(
+            serde_json::to_value(ProbeError::WrongPassword).unwrap(),
+            json!({"kind": "WrongPassword"})
+        );
+        assert_eq!(
+            serde_json::to_value(SayError::NotConnected).unwrap(),
+            json!("NotConnected")
+        );
+    }
+
+    /// By hand, against a local AP server only (never a live room): `AMETHYST_LOCAL_SERVER=127.0.0.1:38281
+    /// AMETHYST_LOCAL_SLOT=<one slot> cargo test --lib room::tests::local_say -- --ignored --nocapture`.
+    /// Sends one chat message and `!hint`, and waits for both to come back as chat lines.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn local_say_and_hint_round_trip() {
+        let server = std::env::var("AMETHYST_LOCAL_SERVER").expect("set AMETHYST_LOCAL_SERVER");
+        assert!(server.starts_with("127.0.0.1:") || server.starts_with("localhost:"));
+        let slot = std::env::var("AMETHYST_LOCAL_SLOT").expect("set AMETHYST_LOCAL_SLOT");
+        let p = probe(&server, "", &slot).await.unwrap();
+        let room = Room {
+            server: server.clone(),
+            known_slot: slot.clone(),
+            seed_name: p.seed_name,
+            my_slots: vec![slot.clone()],
+            slots: p.slots,
+            team: p.team,
+            ..room(&server, &[])
+        };
+        let runner = RoomRunner::start(&room, "", &cache_dir("local-say"));
+        let text = |e: &ChatEntry| {
+            e.line
+                .parts
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<String>()
+        };
+        let wait = |what: &'static str, ok: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !ok() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "timed out: {what}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let r = &runner;
+        tokio::task::block_in_place(|| {
+            wait("chat slot connected", &|| {
+                r.say("amethyst local test").is_ok()
+            });
+            wait("echo", &|| {
+                r.chat()
+                    .iter()
+                    .any(|e| text(e).contains("amethyst local test"))
+            });
+            r.say("!hint").unwrap();
+            wait("hint reply", &|| {
+                r.chat().iter().any(|e| e.line.kind == "CommandResult")
+            });
+        });
+        for e in runner.chat() {
+            println!("{:>14} | {}", e.line.kind, text(&e));
+        }
+    }
+}

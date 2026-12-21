@@ -3,18 +3,33 @@ name = "amethyst"
 version = "0.1.0"
 edition = "2024"
 publish = false
+default-run = "amethyst"
 
 [lib]
 name = "amethyst"
 path = "src/lib.rs"
 
 [[bin]]
+name = "amethyst"
+path = "src/main.rs"
+
+[[bin]]
 name = "amethyst-dev"
 path = "src/bin/amethyst-dev.rs"
 
 [dependencies]
+futures-util = { version = "=0.3.34", features = ["sink"] }
+keyring = { version = "=3.6.3", features = ["async-secret-service", "crypto-rust", "tokio", "windows-native"] }
 mlua = { version = "0.12.3", features = ["lua53", "vendored"] }
+reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
+tauri = { version = "=2.13.1", features = [] }
+tokio = { version = "=1.54.2", features = ["macros", "net", "rt", "sync", "time"] }
+tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-webpki-roots"] }
 tungstenite = "0.30.0"
 unicode-normalization = "0.1.26"
+
+[build-dependencies]
+tauri-build = { version = "=2.8.1", features = [] }

@@ -59,8 +59,9 @@ impl DataPackageCache {
         }
     }
 
-    /// Uses `data` for `game` and writes it to the cache. A write failure is logged: the cache only
-    /// saves a download next time.
+    /// Uses `data` for `game` and writes it to the cache through a temp file and a rename, so a
+    /// concurrent reader never sees half a file. A write failure is logged: the cache only saves a
+    /// download next time.
     pub fn store(&mut self, game: &str, data: &GameData) {
         self.insert(game, data);
         let Some(path) = cache_path(&self.dir, game, &data.checksum) else {
@@ -68,7 +69,7 @@ impl DataPackageCache {
             return;
         };
         let text = serde_json::to_string(data).expect("GameData always serialises");
-        if let Err(e) = fs::create_dir_all(&self.dir).and_then(|_| fs::write(&path, text)) {
+        if let Err(e) = crate::write_atomic(&path, text.as_bytes()) {
             eprintln!("could not cache data package {}: {e}", path.display());
         }
     }
@@ -165,6 +166,25 @@ mod tests {
             cache.location_name("Pokemon Emerald", 3860000),
             "Route 101 - Item"
         );
+    }
+
+    #[test]
+    fn store_overwrites_and_leaves_no_temp_file() {
+        let dir = temp_dir("atomic");
+        let mut cache = DataPackageCache::new(&dir);
+        cache.store("G", &game("abc123"));
+        let mut newer = game("abc123");
+        newer.item_name_to_id.insert("Badge".into(), 20);
+        cache.store("G", &newer);
+
+        let files: Vec<_> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(files, vec!["G-abc123.json"]);
+        let mut fresh = DataPackageCache::new(&dir);
+        assert!(fresh.load("G", "abc123"));
+        assert_eq!(fresh.item_name("G", 20), "Badge");
     }
 
     #[test]

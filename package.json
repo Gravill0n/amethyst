@@ -1,0 +1,44 @@
+{
+	"name": "amethyst",
+	"private": true,
+	"version": "0.0.0",
+	"type": "module",
+	"packageManager": "pnpm@12.11.2",
+	"scripts": {
+		"dev": "vite",
+		"dev:mock": "vite --mode mock",
+		"build": "pnpm typecheck && vite build && pnpm check:no-mock",
+		"check:no-mock": "test -n \"$(ls dist/assets/*.js 2>/dev/null)\" && ! grep -lE 'shouldMockEvents|mock ipc|__mock' dist/assets/*.js",
+		"preview": "vite preview",
+		"paraglide": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale --output-structure message-modules",
+		"pretypecheck": "pnpm paraglide",
+		"typecheck": "tsc",
+		"lint": "biome check .",
+		"test": "vitest run --dir src",
+		"e2e": "playwright test",
+		"tauri": "tauri"
+	},
+	"dependencies": {
+		"@tanstack/react-router": "1.170.46",
+		"@tauri-apps/api": "2.13.0",
+		"lucide-react": "1.94.0",
+		"react": "19.3.1",
+		"react-dom": "19.3.1",
+		"zod": "4.6.7"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.6.9",
+		"@inlang/paraglide-js": "2.17.0",
+		"@playwright/test": "1.65.1",
+		"@tailwindcss/vite": "4.3.5",
+		"@tauri-apps/cli": "2.13.0",
+		"@types/node": "24.19.2",
+		"@types/react": "19.3.0",
+		"@types/react-dom": "19.3.0",
+		"@vitejs/plugin-react": "6.3.0",
+		"tailwindcss": "4.3.5",
+		"typescript": "~7.0.2",
+		"vite": "8.3.8",
+		"vitest": "5.1.1"
+	}
+}

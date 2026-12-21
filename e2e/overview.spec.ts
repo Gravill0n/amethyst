@@ -1,0 +1,366 @@
+import { expect, type Page, test } from "@playwright/test";
+
+function trackErrors(page: Page) {
+	const errors: string[] = [];
+	page.on("console", (msg) => {
+		if (msg.type() === "error") errors.push(msg.text());
+	});
+	page.on("pageerror", (err) => errors.push(err.message));
+	return errors;
+}
+
+async function useLocale(page: Page, locale: "en" | "fr") {
+	await page.addInitScript((l) => {
+		localStorage.setItem("PARAGLIDE_LOCALE", l);
+	}, locale);
+}
+
+/** One mock tick now (`window.__mockTick`), instead of waiting for the 2 s interval. The mock is
+ * installed by a top-level await, which can finish after the load event. */
+async function tick(page: Page) {
+	await page.waitForFunction(() => "__mockTick" in window);
+	await page.evaluate(() =>
+		(window as unknown as { __mockTick: () => Promise<void> }).__mockTick(),
+	);
+}
+
+/** Body rows: the ones with a player row header. */
+function slotRows(page: Page) {
+	return page.getByRole("row").filter({ has: page.getByRole("rowheader") });
+}
+
+/** The `done` part of a row's "done/total" checks cell. */
+async function done(page: Page, player: RegExp) {
+	const text = await page
+		.getByRole("row", { name: player })
+		.getByRole("cell")
+		.nth(2)
+		.textContent();
+	return Number(text?.split("/")[0]);
+}
+
+async function noHorizontalScroll(page: Page) {
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		),
+	).toBe(true);
+}
+
+test("active room opens live, disconnects, stays off after reload, reopens", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(slotRows(page)).toHaveCount(12);
+	for (const col of [
+		"Player",
+		"Game",
+		"Connection",
+		"Checks",
+		"Status",
+		"Last item sent",
+	])
+		await expect(
+			page.getByRole("columnheader", { name: col, exact: true }),
+		).toBeVisible();
+	await expect(page.getByRole("columnheader")).toHaveCount(6 + 2);
+	await expect(
+		page
+			.getByRole("columnheader", { name: "Last item sent" })
+			.getByRole("button"),
+	).toHaveAttribute("title", /last sent an item/);
+	// Gravi_Zelda sends on the first tick.
+	const zeldaSent = page
+		.getByRole("row", { name: /^Gravi_Zelda/ })
+		.getByRole("cell")
+		.nth(4);
+	await expect(zeldaSent).toHaveText("—");
+	await expect(page.getByRole("row", { name: /^Ash/ })).toContainText(
+		"Super Metroid",
+	);
+
+	const before = await done(page, /^Gravi_Zelda/);
+	await tick(page);
+	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
+	const ticked = await done(page, /^Gravi_Zelda/);
+	await tick(page);
+	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(ticked);
+
+	await expect(page.getByRole("row", { name: /^Misty/ })).toContainText(
+		/Reconnecting in \d+s/,
+	);
+	await expect(page.getByRole("row", { name: /^Zelda/ })).toContainText(
+		"Refused: InvalidSlot",
+	);
+	await expect(
+		page.getByRole("row", { name: /^Gary/ }).getByRole("cell").nth(3),
+	).toHaveText("Goal");
+	await expect(
+		page
+			.getByRole("row", { name: /^Gravi_Emerald/ })
+			.getByRole("cell")
+			.nth(4),
+	).toHaveText("—");
+	await expect(zeldaSent).toHaveText(/ ago$|^now$/);
+	await expect(page.getByText("Connected 10/12")).toBeVisible();
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "Disconnect" }).click();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	const room = page.getByRole("listitem", { name: "Room 1" });
+	await expect(room).toBeVisible();
+	await expect(room).not.toContainText("Active");
+
+	await page.reload();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	await expect(room).toBeVisible();
+	await expect(room).not.toContainText("Active");
+
+	await page.getByRole("link", { name: "Open Room 1" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(slotRows(page)).toHaveCount(12);
+
+	expect(errors).toEqual([]);
+});
+
+test("password banners keep the table live, in EN and FR", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordRejected");
+	await expect(page.getByRole("alert")).toHaveText(
+		"Password rejected: remove this room and add it again.",
+	);
+	await expect(slotRows(page)).toHaveCount(12);
+	const before = await done(page, /^Gravi_Zelda/);
+	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
+	await noHorizontalScroll(page);
+
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
+	await expect(page.getByRole("alert")).toContainText("Password unavailable");
+	await expect(slotRows(page)).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+test("French overview", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "fr");
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordRejected");
+	await expect(page.getByRole("alert")).toContainText("Mot de passe refusé");
+	for (const col of [
+		"Joueur",
+		"Jeu",
+		"Connexion",
+		"Vérifications",
+		"Statut",
+		"Dernier objet envoyé",
+	])
+		await expect(
+			page.getByRole("columnheader", { name: col, exact: true }),
+		).toBeVisible();
+	await expect(page.getByRole("row", { name: /^Misty/ })).toContainText(
+		/Reconnexion dans \d+ s/,
+	);
+	await expect(page.getByRole("row", { name: /^Zelda/ })).toContainText(
+		"Refusé : InvalidSlot",
+	);
+	await expect(page.getByText("Connectés 10/12")).toBeVisible();
+	await expect(page.getByRole("button", { name: "Déconnecter" })).toBeVisible();
+	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
+	await expect(page.getByRole("alert")).toContainText(
+		"Mot de passe indisponible",
+	);
+	expect(errors).toEqual([]);
+});
+
+/** Overview words that must not leak into the French table and summary. */
+const ENGLISH =
+	/\b(Player|Game|Connection|Checks|Status|Last|Your slots|Others|Connected|Connecting|Reconnecting|Refused|Unknown|Ready|Playing|Goal|Web tracker|ago|now)\b/;
+
+/** One atomic read of every slot row's cells: [player, game, state, checks, status, last sent]. */
+async function table(page: Page) {
+	return slotRows(page).evaluateAll((rows) =>
+		rows.map((r) =>
+			[...r.querySelectorAll("th, td")].map((c) => c.textContent ?? ""),
+		),
+	);
+}
+
+function percent(checks: string) {
+	const [done, total] = checks.split("/").map(Number);
+	return total > 0 ? done / total : -1;
+}
+
+/** The mock room has 2 of yours (Gravi_Emerald, Gravi_Zelda). */
+const MINE = 2;
+
+/** Yours first, then each group in `ok(prev, next)` order. */
+async function expectOrder(
+	page: Page,
+	ok: (a: string[], b: string[]) => boolean,
+) {
+	const rows = await table(page);
+	const mine = rows.filter((r) => r[0].startsWith("Gravi_"));
+	expect(mine).toHaveLength(MINE);
+	expect(rows.slice(0, MINE)).toEqual(mine);
+	for (const group of [rows.slice(0, MINE), rows.slice(MINE)])
+		for (let i = 1; i < group.length; i++)
+			expect(ok(group[i - 1], group[i]), `${group[i - 1]} → ${group[i]}`).toBe(
+				true,
+			);
+}
+
+/** Rows with a last item sent never follow one without. */
+const sentFirst = (a: string[], b: string[]) => !(a[5] === "—" && b[5] !== "—");
+
+test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
+	const errors = trackErrors(page);
+	// Only the first load: the FR switch below must survive its reload.
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(slotRows(page)).toHaveCount(12);
+
+	const header = (name: string) =>
+		page.getByRole("columnheader", { name, exact: true });
+	await expect(header("Your slots")).toBeVisible();
+	await expect(header("Others")).toBeVisible();
+	await expect(header("Player")).toHaveAttribute("aria-sort", "ascending");
+	await expect(header("Connection")).not.toHaveAttribute("aria-sort");
+	await expectOrder(page, (a, b) => a[0].localeCompare(b[0]) <= 0);
+
+	await header("Checks").getByRole("button").click();
+	await expect(header("Checks")).toHaveAttribute("aria-sort", "ascending");
+	await expect(header("Player")).toHaveAttribute("aria-sort", "none");
+	await expectOrder(page, (a, b) => percent(a[3]) <= percent(b[3]));
+	await header("Checks").getByRole("button").click();
+	await expect(header("Checks")).toHaveAttribute("aria-sort", "descending");
+	await expectOrder(page, (a, b) => percent(a[3]) >= percent(b[3]));
+
+	await header("Game").getByRole("button").focus();
+	await page.keyboard.press("Enter");
+	await expect(header("Game")).toHaveAttribute("aria-sort", "ascending");
+	await expect(header("Checks")).toHaveAttribute("aria-sort", "none");
+	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
+
+	// Ticks give a few slots a last item sent; nulls sort last both ways.
+	await expect
+		.poll(async () => {
+			await tick(page);
+			return (await table(page)).filter((r) => r[5] !== "—").length;
+		})
+		.toBeGreaterThan(1);
+	await header("Last item sent").getByRole("button").click();
+	await expect(header("Last item sent")).toHaveAttribute(
+		"aria-sort",
+		"ascending",
+	);
+	await expectOrder(page, sentFirst);
+	await header("Last item sent").getByRole("button").click();
+	await expect(header("Last item sent")).toHaveAttribute(
+		"aria-sort",
+		"descending",
+	);
+	await expectOrder(page, sentFirst);
+
+	await header("Game").getByRole("button").click();
+	await page.reload();
+	await expect(slotRows(page)).toHaveCount(12);
+	await expect(header("Game")).toHaveAttribute("aria-sort", "ascending");
+	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(header("Vos emplacements")).toBeVisible();
+	await expect(header("Autres joueurs")).toBeVisible();
+	await expect(header("Dernier objet envoyé")).toBeVisible();
+	await expect(header("Jeu")).toHaveAttribute("aria-sort", "ascending");
+	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await noHorizontalScroll(page);
+
+	expect(errors).toEqual([]);
+});
+
+test("hosted room: web tracker rows, summary and banner, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1&mockWebTracker=1");
+	await expect(slotRows(page)).toHaveCount(12);
+	const state = (player: RegExp) =>
+		page.getByRole("row", { name: player }).getByRole("cell").nth(1);
+	await expect(state(/^Ash/)).toHaveText(/^Web tracker · \d+ seconds ago$/);
+	await expect(state(/^Gravi_Zelda/)).toHaveText("Connected");
+	await expect(
+		page.getByText("Connected 2/2 · 10 via web tracker"),
+	).toBeVisible();
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(state(/^Ash/)).toHaveText(/^Suivi web · il y a \d+ secondes$/);
+	await expect(
+		page.getByText("Connectés 2/2 · 10 via le suivi web"),
+	).toBeVisible();
+	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await noHorizontalScroll(page);
+
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockBanner=WebTrackerUnavailable",
+	);
+	await expect(page.getByRole("alert")).toHaveText(
+		"Le suivi web est injoignable. Les lignes des autres joueurs affichent leurs dernières valeurs connues.",
+	);
+	await expect(slotRows(page)).toHaveCount(12);
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "EN", exact: true }).click();
+	await expect(page.getByRole("alert")).toHaveText(
+		"The web tracker can't be reached. Other players' rows show their last known values.",
+	);
+	expect(errors).toEqual([]);
+});
+
+test("hosted room: port changed notice, EN and FR, dismissible", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockPortChanged=1",
+	);
+	await expect(slotRows(page)).toHaveCount(12);
+	const notice = page.getByRole("status").filter({ hasText: "Port" });
+	await expect(notice).toHaveText("Port changed: now archipelago.gg:38282");
+	await expect(notice).toHaveAttribute("aria-live", "polite");
+	// One real (2 s interval) tick later the table is still live and the notice still there.
+	const before = await done(page, /^Gravi_Zelda/);
+	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
+	await expect(notice).toBeVisible();
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(notice).toHaveText(
+		"Port modifié : désormais archipelago.gg:38282",
+	);
+	await expect(slotRows(page)).toHaveCount(12);
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "Fermer" }).click();
+	await expect(page.getByText(/Port modifié/)).toHaveCount(0);
+	await expect(slotRows(page)).toHaveCount(12);
+	expect(errors).toEqual([]);
+});

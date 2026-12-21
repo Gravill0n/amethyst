@@ -1,0 +1,326 @@
+import { expect, type Page, test } from "@playwright/test";
+
+function trackErrors(page: Page) {
+	const errors: string[] = [];
+	page.on("console", (msg) => {
+		if (msg.type() === "error") errors.push(msg.text());
+	});
+	page.on("pageerror", (err) => errors.push(err.message));
+	return errors;
+}
+
+async function useLocale(page: Page, locale: "en" | "fr") {
+	await page.addInitScript((l) => {
+		localStorage.setItem("PARAGLIDE_LOCALE", l);
+	}, locale);
+}
+
+async function noHorizontalScroll(page: Page) {
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollWidth <= window.innerWidth,
+		),
+	).toBe(true);
+}
+
+/** One mock tick now (`window.__mockTick`), instead of waiting for the 2 s interval. The mock is
+ * installed by a top-level await, which can finish after the load event. */
+async function tick(page: Page) {
+	await page.waitForFunction(() => "__mockTick" in window);
+	await page.evaluate(() =>
+		(window as unknown as { __mockTick: () => Promise<void> }).__mockTick(),
+	);
+}
+
+const log = (page: Page) => page.getByRole("log");
+const lines = (page: Page) => log(page).getByRole("listitem");
+
+/** Scrolls the log to its top or bottom and waits for the scroll event the panel listens to. */
+const scrollLog = (page: Page, to: "top" | "bottom") =>
+	log(page).evaluate(
+		(el, to) =>
+			new Promise<void>((done) => {
+				el.addEventListener("scroll", () => done(), { once: true });
+				el.scrollTop = to === "top" ? 0 : el.scrollHeight;
+			}),
+		to,
+	);
+
+/** Distance from the log's bottom, in px. */
+const fromBottom = (page: Page) =>
+	log(page).evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight);
+
+const SEEDED = [
+	"Join",
+	"ItemSend",
+	"Hint",
+	"Chat",
+	"ServerChat",
+	"Countdown",
+	"CommandResult",
+	"Goal",
+	"Part",
+];
+
+test("chat lists every kind, colours parts, appends ticks and sticks to the bottom", async ({
+	page,
+}, info) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1");
+
+	const panel = page.getByRole("region", { name: "Room chat" });
+	await expect(panel).toContainText("Gravi_Emerald · Connected");
+	await expect(log(page)).toHaveAccessibleName("Room chat");
+	for (const kind of SEEDED)
+		await expect(
+			log(page).locator(`li[data-kind="${kind}"]`).first(),
+		).toBeVisible();
+
+	const surf = lines(page)
+		.filter({ hasText: "Ash sent Surf" })
+		.getByText("Surf", { exact: false })
+		.first();
+	await expect(surf).toHaveClass(/text-violet-700/);
+	await expect(surf).toHaveAttribute("title", "progression");
+	await expect(surf).toHaveText("Surf (progression)");
+	const line = lines(page).filter({ hasText: "Ash sent Surf" });
+	await expect(line.getByText("Ash", { exact: true })).toHaveClass(
+		/text-amber-700/,
+	);
+	await expect(line.getByText("Gravi_Emerald", { exact: true })).toHaveClass(
+		/text-fuchsia-700/,
+	);
+	await expect(line.getByText("Route 110")).toHaveClass(/text-emerald-700/);
+	await expect(line.locator("time")).toHaveAttribute("title", /\d/);
+	await expect(log(page).getByText("Misery Mire")).toHaveClass(/text-sky-700/);
+
+	// Ticks append at the bottom.
+	const before = await lines(page).count();
+	await tick(page);
+	await expect.poll(() => lines(page).count()).toBeGreaterThan(before);
+	await expect(lines(page).last()).toContainText("Rupee");
+
+	// Fill the log past its height so it scrolls.
+	await page.evaluate(async () => {
+		const ipc = (
+			window as unknown as {
+				__TAURI_INTERNALS__: {
+					invoke: (cmd: string, args: unknown) => Promise<unknown>;
+				};
+			}
+		).__TAURI_INTERNALS__;
+		for (let i = 0; i < 40; i++)
+			await ipc.invoke("send_chat", { text: `filler ${i}` });
+	});
+	await expect(lines(page).last()).toContainText(/filler 39|Rupee/);
+	expect(
+		await log(page).evaluate((el) => el.scrollHeight > el.clientHeight * 1.5),
+	).toBe(true);
+	await expect.poll(() => fromBottom(page)).toBeLessThanOrEqual(1);
+
+	// Scrolled up: new lines don't move the view.
+	await scrollLog(page, "top");
+	const count = await lines(page).count();
+	await tick(page);
+	await expect.poll(() => lines(page).count()).toBeGreaterThan(count);
+	expect(await log(page).evaluate((el) => el.scrollTop)).toBe(0);
+
+	// Back at the bottom: it follows again.
+	await scrollLog(page, "bottom");
+	const again = await lines(page).count();
+	await tick(page);
+	await expect.poll(() => lines(page).count()).toBeGreaterThan(again);
+	expect(await fromBottom(page)).toBeLessThanOrEqual(1);
+
+	// Right of the table from 1100 px, below it under that.
+	const table = await page.getByRole("table").boundingBox();
+	const box = await panel.boundingBox();
+	if (!table || !box) throw new Error("table or panel not laid out");
+	if (info.project.name === "desktop")
+		expect(box.x).toBeGreaterThanOrEqual(table.x + table.width);
+	else expect(box.y).toBeGreaterThanOrEqual(table.y + table.height);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("chat unavailable without a chat slot", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
+	await expect(page.getByRole("region", { name: "Room chat" })).toContainText(
+		"Chat unavailable",
+	);
+	await expect(log(page)).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+/** Panel strings that must not leak into French. */
+const ENGLISH =
+	/\b(Room chat|No messages yet|Chat unavailable|Connected|useful|trap|filler|Message as|Send)\b/;
+
+test("French chat panel", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "fr");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	const panel = page.getByRole("region", { name: "Discussion du salon" });
+	await expect(panel).toContainText("Gravi_Emerald · Connecté");
+	await expect(log(page)).toHaveAccessibleName("Discussion du salon");
+	await expect(
+		page.getByRole("textbox", { name: "Message en tant que Gravi_Emerald" }),
+	).toBeVisible();
+	await expect(log(page).getByText("Bow", { exact: false })).toHaveAttribute(
+		"title",
+		"utile",
+	);
+	await expect(
+		log(page).getByText("Ice Trap", { exact: false }),
+	).toHaveAttribute("title", "piège");
+	// Chat lines are server text; only the panel's own strings are checked.
+	const own = await panel.evaluate((el) =>
+		[
+			el.querySelector("h3")?.parentElement?.textContent ?? "",
+			...[...el.querySelectorAll("[title]")].map((t) =>
+				t.getAttribute("title"),
+			),
+			...[...el.querySelectorAll(".sr-only")].map((t) => t.textContent),
+		].join("\n"),
+	);
+	expect(own).not.toMatch(ENGLISH);
+	await noHorizontalScroll(page);
+
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
+	await expect(
+		page.getByRole("region", { name: "Discussion du salon" }),
+	).toContainText("Discussion indisponible");
+	expect(errors).toEqual([]);
+});
+
+type Call = { cmd: string; args: { text?: string } };
+const sends = (page: Page) =>
+	page.evaluate(() =>
+		(window as unknown as { __mockIpcCalls: Call[] }).__mockIpcCalls
+			.filter((c) => c.cmd === "send_chat")
+			.map((c) => c.args.text),
+	);
+
+test("sends messages and commands as the chat slot", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	const input = page.getByRole("textbox", { name: "Message as Gravi_Emerald" });
+	await expect(input).toHaveAttribute("placeholder", "Message or !command");
+	await expect(input).toHaveAttribute("maxlength", "2000");
+
+	// Reachable by keyboard: Tab from the log lands on the input.
+	await log(page).focus();
+	await page.keyboard.press("Tab");
+	await expect(input).toBeFocused();
+
+	await page.keyboard.type("hello");
+	await page.keyboard.press("Enter");
+	await expect(input).toHaveValue("");
+	await expect(lines(page).last()).toContainText("Gravi_Emerald: hello");
+	expect(await sends(page)).toEqual(["hello"]);
+
+	await input.fill("!hint Surf");
+	await page.getByRole("button", { name: "Send" }).click();
+	await expect(input).toHaveValue("");
+	await expect(
+		log(page).locator('li[data-kind="CommandResult"]').last(),
+	).toContainText("!hint Surf");
+	await expect(log(page).locator('li[data-kind="Chat"]').last()).toContainText(
+		"Gravi_Emerald: !hint Surf",
+	);
+	expect(await fromBottom(page)).toBeLessThanOrEqual(1);
+
+	// Empty or blank input sends nothing.
+	await input.fill("   ");
+	await input.press("Enter");
+	await input.fill("");
+	await input.press("Enter");
+	// Control characters are refused before any call, and the text is kept.
+	await input.fill("a\u0007b");
+	await input.press("Enter");
+	await expect(page.locator("#chat-note")).toHaveText(
+		/^Not sent: a message is 1 to 2000 characters/,
+	);
+	await expect(input).toHaveValue("a\u0007b");
+	expect(await sends(page)).toEqual(["hello", "!hint Surf"]);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("chat slot down: input disabled with its reason, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1&mockChatDown=1");
+	const input = page.getByRole("textbox", { name: "Message as Gravi_Emerald" });
+	await expect(input).toBeDisabled();
+	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(input).toHaveAccessibleDescription(
+		"Sending is unavailable until Gravi_Emerald is connected.",
+	);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	const fr = page.getByRole("textbox", {
+		name: "Message en tant que Gravi_Emerald",
+	});
+	await expect(fr).toBeDisabled();
+	await expect(fr).toHaveAttribute("placeholder", "Message ou !commande");
+	await expect(fr).toHaveAccessibleDescription(
+		"Envoi impossible tant que Gravi_Emerald n'est pas connecté.",
+	);
+	await expect(page.getByRole("button", { name: "Envoyer" })).toBeVisible();
+	expect(errors).toEqual([]);
+});
+
+/** The tick numbers of the panel's "(Check N)" lines, top to bottom. */
+const checks = async (page: Page) =>
+	(await lines(page).allTextContents()).flatMap((t) => {
+		const n = t.match(/\(Check (\d+)\)/);
+		return n ? [Number(n[1])] : [];
+	});
+
+/** Waits for a new tick line, then checks every tick line is in order, the newest last. */
+async function newestLast(page: Page) {
+	const before = Math.max(0, ...(await checks(page)));
+	await tick(page);
+	await expect
+		.poll(async () => Math.max(0, ...(await checks(page))))
+		.toBeGreaterThan(before);
+	const c = await checks(page);
+	expect(c).toEqual([...c].sort((a, b) => a - b));
+}
+
+test("chat stays in order after the active room restarts", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await newestLast(page);
+
+	// Saving the active room restarts it: chat ids start over at 0.
+	await page.getByRole("link", { name: "Edit room" }).click();
+	await page.getByLabel("Room name (optional)").fill("Renamed");
+	await page.getByRole("button", { name: "Save changes" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await newestLast(page);
+
+	// A restart while the panel is open (like the automatic port refresh): with two lines shown,
+	// the new runner's id 0 must not land above the old id 1.
+	await tick(page);
+	await expect
+		.poll(async () => (await checks(page)).length)
+		.toBeGreaterThanOrEqual(2);
+	await page.evaluate(() =>
+		(window as unknown as { __mockRestart: () => void }).__mockRestart(),
+	);
+	await newestLast(page);
+	await expect(log(page).locator('li[data-kind="Join"]')).toHaveCount(0);
+	expect(errors).toEqual([]);
+});

@@ -1,0 +1,121 @@
+import {
+	createRootRoute,
+	createRoute,
+	createRouter,
+	Outlet,
+	RouterProvider,
+	redirect,
+} from "@tanstack/react-router";
+import { StrictMode } from "react";
+import { createRoot } from "react-dom/client";
+import "./index.css";
+import { getRoom, listRooms } from "./ipc.ts";
+import { LanguageSwitch } from "./LanguageSwitch.tsx";
+import { m } from "./paraglide/messages.js";
+import { getLocale } from "./paraglide/runtime.js";
+import { loadOverview, RoomOverview } from "./routes/room.tsx";
+import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
+import { RoomSetup } from "./routes/room-new.tsx";
+import { RoomList } from "./routes/rooms.tsx";
+
+// Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
+const rootRoute = createRootRoute({
+	component: () => (
+		<>
+			<header className="flex items-center justify-between p-4">
+				<h1 className="text-2xl font-semibold">{m.app_title()}</h1>
+				<LanguageSwitch />
+			</header>
+			<Outlet />
+		</>
+	),
+});
+
+// Only a launch at `/` jumps to the active room, so "Back to rooms" still shows the list.
+let launchAtRoot = location.pathname === "/";
+
+const roomsRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/",
+	loader: async () => {
+		const state = await listRooms();
+		const launch = launchAtRoot;
+		launchAtRoot = false;
+		if (launch && state.active)
+			throw redirect({ to: "/room/$id", params: { id: state.active } });
+		return state;
+	},
+	component: RoomList,
+	errorComponent: () => (
+		<p role="alert" className="p-4">
+			{m.rooms_load_failed()}
+		</p>
+	),
+});
+
+const setupRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/rooms/new",
+	component: RoomSetup,
+});
+
+const roomRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/room/$id",
+	loader: ({ params }) => loadOverview(params.id),
+	component: RoomOverview,
+	errorComponent: () => (
+		<p role="alert" className="p-4">
+			{m.overview_load_failed()}
+		</p>
+	),
+});
+
+const editRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/room/$id/edit",
+	validateSearch: validateEditSearch,
+	loader: ({ params }) => getRoom(params.id),
+	// Never prefill the form from a cached copy of a room that was edited since.
+	gcTime: 0,
+	component: RoomEditScreen,
+	errorComponent: () => (
+		<p role="alert" className="p-4">
+			{m.edit_load_failed()}
+		</p>
+	),
+});
+
+const router = createRouter({
+	routeTree: rootRoute.addChildren([
+		roomsRoute,
+		setupRoute,
+		roomRoute,
+		editRoute,
+	]),
+});
+
+declare module "@tanstack/react-router" {
+	interface Register {
+		router: typeof router;
+	}
+}
+
+// Client-rendered app: set <html lang> before mounting.
+// https://inlang.com/m/gerre34r/library-inlang-paraglideJs/vite
+document.documentElement.lang = getLocale();
+
+// Browser-only mock backend; the dynamic import keeps it out of production builds.
+if (import.meta.env.VITE_MOCK_IPC === "1") {
+	const { installMockIpc } = await import("./mock/ipc.ts");
+	installMockIpc();
+}
+
+const root = document.getElementById("root");
+if (!root) throw new Error("#root not found");
+
+createRoot(root).render(
+	<StrictMode>
+		<RouterProvider router={router} />
+	</StrictMode>,
+);

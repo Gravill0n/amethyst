@@ -1,0 +1,651 @@
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { afterEach, beforeAll, expect, test, vi } from "vitest";
+import {
+	activateRoom,
+	ChatEntry,
+	ChatEvent,
+	ChatPart,
+	deleteRoom,
+	disconnectRoom,
+	getChat,
+	getOverview,
+	getRoom,
+	listRooms,
+	Overview,
+	onChat,
+	onOverview,
+	ProbeError,
+	probeRoom,
+	RoomEdit,
+	RoomPage,
+	RoomProbe,
+	RoomSummary,
+	RoomsState,
+	resolveRoomPage,
+	SaveError,
+	SayError,
+	SlotRow,
+	saveRoom,
+	sendChat,
+	type UpdateRoomInput,
+	updateRoom,
+	WebTrackerError,
+} from "./ipc.ts";
+import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
+
+// mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
+beforeAll(() => {
+	vi.stubGlobal("window", globalThis);
+});
+afterEach(() => clearMocks());
+
+const row = {
+	name: "P1",
+	game: "G",
+	mine: true,
+	state: { kind: "Refused", detail: ["InvalidSlot"] },
+	checked: 1,
+	total: 2,
+	goal_status: 30,
+	last_sent: 7,
+};
+
+test("schemas accept the Rust serde shapes", () => {
+	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
+	expect(
+		Overview.parse({
+			room_id: "r",
+			runner: 3,
+			seed_name: "s",
+			banner: "PasswordUnavailable",
+			notice: { kind: "PortChanged", detail: { server: "h:2" } },
+			chat_slot: "P1",
+			slots: [row],
+		}).slots[0],
+	).toEqual(row);
+	expect(
+		SlotRow.shape.state.parse({
+			kind: "Reconnecting",
+			detail: { attempt: 1, retry_at: 5 },
+		}),
+	).toBeTruthy();
+	expect(
+		SlotRow.shape.state.parse({
+			kind: "WebTracker",
+			detail: { updated_at: 9 },
+		}),
+	).toBeTruthy();
+	expect(Overview.shape.banner.parse("WebTrackerUnavailable")).toBe(
+		"WebTrackerUnavailable",
+	);
+	expect(ProbeError.parse({ kind: "Other", detail: "x" })).toBeTruthy();
+	// Same JSON as ap/print.rs and ap/slot.rs: `flags`, `mine`, `item_send` omitted when unset.
+	expect(
+		ChatEntry.parse({
+			id: 0,
+			time: 5,
+			line: {
+				kind: "ItemSend",
+				parts: [
+					{ kind: "player", text: "G", mine: true },
+					{ kind: "item", text: "Surf", flags: 1 },
+					{ kind: "text", text: " (" },
+				],
+				item_send: [1, 2],
+			},
+		}).line.item_send,
+	).toEqual([1, 2]);
+	// Same JSON as app.rs `chat_event_carries_its_runner`.
+	expect(ChatEvent.parse({ runner: 2, lines: [] }).runner).toBe(2);
+	expect(SayError.parse("NotConnected")).toBe("NotConnected");
+	expect(WebTrackerError.parse("InvalidUrl")).toBe("InvalidUrl");
+	expect(
+		RoomPage.parse({
+			web_tracker: { base: "https://h", room_id: null, tracker_id: "t" },
+			server: null,
+		}),
+	).toBeTruthy();
+});
+
+test("ChatPart rejects a part without text", () => {
+	expect(ChatPart.safeParse({ kind: "text", text: "x" }).success).toBe(true);
+	expect(ChatPart.safeParse({ kind: "text" }).success).toBe(false);
+});
+
+test("mock chat covers every kind and parses", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const chat = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+	expect(new Set(chat.map((e) => e.line.kind))).toEqual(
+		new Set([
+			"ItemSend",
+			"Hint",
+			"Join",
+			"Part",
+			"Chat",
+			"ServerChat",
+			"Countdown",
+			"CommandResult",
+			"Goal",
+		]),
+	);
+	expect(new Set(chat.flatMap((e) => e.line.parts.map((p) => p.kind)))).toEqual(
+		new Set(["text", "player", "item", "location", "entrance", "hint_status"]),
+	);
+	// A self-find is in the seed.
+	expect(
+		chat.some(
+			(e) => e.line.item_send && e.line.item_send[0] === e.line.item_send[1],
+		),
+	).toBe(true);
+
+	// Each tick adds one ItemSend and sets its sender's last_sent; self-finds count.
+	for (let i = 0; i < 3; i++) {
+		const o = Overview.parse(mock.tick());
+		const after = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+		const last = after[after.length - 1].line;
+		expect(after).toHaveLength(chat.length + i + 1);
+		expect(last.kind).toBe("ItemSend");
+		const sender = o.slots[(last.item_send?.[0] ?? 0) - 1];
+		expect(sender.last_sent).not.toBeNull();
+	}
+	expect(Overview.parse(mock.tick()).chat_slot).toBe("Gravi_Emerald");
+});
+
+test("mock send_chat echoes, answers commands and validates like Rust", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const before = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+	expect(await mock.handle("send_chat", { text: "  !hint Surf " })).toBeNull();
+	const added = ChatEntry.array()
+		.parse(await mock.handle("get_chat", {}))
+		.slice(before.length);
+	expect(added.map((e) => [e.line.kind, e.line.parts[0].text])).toEqual([
+		["Chat", "Gravi_Emerald: !hint Surf"],
+		["CommandResult", "Mock reply to !hint Surf"],
+	]);
+	for (const bad of ["", "   ", "a\nb", "x".repeat(2001)]) {
+		expect(await mock.handle("send_chat", { text: bad }).catch((e) => e)).toBe(
+			"Invalid",
+		);
+	}
+	expect(await mock.handle("send_chat", { text: "x".repeat(2000) })).toBeNull();
+
+	const down = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockChatDown=1"),
+	);
+	expect(await down.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
+		"NotConnected",
+	);
+	const o = Overview.parse(await down.handle("get_overview", {}));
+	expect(o.slots.find((r) => r.name === o.chat_slot)?.state.kind).toBe(
+		"Reconnecting",
+	);
+	const none = createMock(new URLSearchParams("mockRooms=1"));
+	expect(await none.handle("get_chat", {})).toEqual([]);
+	expect(await none.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
+		"NotConnected",
+	);
+});
+
+test("mock web tracker rows, banner and room pages", async () => {
+	const mock = createMock(
+		new URLSearchParams(
+			"mockRooms=1&mockActive=1&mockWebTracker=1&mockBanner=WebTrackerUnavailable",
+		),
+	);
+	const o = Overview.parse(await mock.handle("get_overview", {}));
+	expect(o.banner).toBe("WebTrackerUnavailable");
+	for (const r of o.slots) expect(r.state.kind === "WebTracker").toBe(!r.mine);
+
+	const page = (url: string) =>
+		mock.handle("resolve_room_page", { url }).catch((e) => e);
+	expect(RoomPage.parse(await page("https://h/room/abc"))).toEqual({
+		web_tracker: {
+			base: "https://archipelago.gg",
+			room_id: "MOCKROOM",
+			tracker_id: "MOCKTRACKER",
+		},
+		server: "archipelago.gg:38282",
+	});
+	expect(RoomPage.parse(await page("https://h/tracker/abc"))).toEqual({
+		web_tracker: {
+			base: "https://archipelago.gg",
+			room_id: null,
+			tracker_id: "MOCKTRACKER",
+		},
+		server: null,
+	});
+	expect(await page("https://h/room/notfound")).toBe("NotFound");
+	expect(await page("https://offline/room/x")).toBe("Unreachable");
+	expect(await page("http://h/room/x")).toBe("InvalidUrl");
+});
+
+test("mock: a saved room's web tracker drives the other rows", async () => {
+	const mock = createMock(new URLSearchParams());
+	const save = async (web_tracker: unknown) => {
+		await mock.handle("save_room", {
+			input: {
+				name: "x",
+				server: "h:1",
+				known_slot: "Gravi_Emerald",
+				seed_name: "S",
+				my_slots: ["Gravi_Emerald"],
+				slots: [
+					{ slot: 1, name: "Gravi_Emerald", game: "g" },
+					{ slot: 2, name: "Ash", game: "g" },
+				],
+				web_tracker,
+			},
+		});
+		const o = Overview.parse(await mock.handle("get_overview", {}));
+		return o.slots.map((r) => r.state.kind);
+	};
+	expect(await save(null)).toEqual(["Connected", "Connected"]);
+	expect(
+		await save({ base: "https://h", room_id: null, tracker_id: "T" }),
+	).toEqual(["Connected", "WebTracker"]);
+});
+
+test("schemas accept the mock fixtures", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=2&mockActive=1"));
+	RoomsState.parse(await mock.handle("list_rooms", {}));
+	const probe = RoomProbe.parse(
+		await mock.handle("probe_room", {
+			server: "localhost:38281",
+			password: "",
+			slot: "Gravi_Emerald",
+		}),
+	);
+	expect(probe.slots).toHaveLength(12);
+	for (let i = 0; i < 3; i++) {
+		Overview.parse(mock.tick());
+	}
+	ProbeError.parse(
+		await mock
+			.handle("probe_room", { server: "h:1", password: "wrong", slot: "x" })
+			.catch((e) => e),
+	);
+	SaveError.parse(
+		await mock
+			.handle("save_room", {
+				input: {
+					name: "n",
+					server: "h:1",
+					password: "nokeyring",
+					known_slot: "x",
+					seed_name: "s",
+					my_slots: ["x"],
+					slots: [],
+				},
+			})
+			.catch((e) => e),
+	);
+});
+
+test("SlotRow rejects a row missing state", () => {
+	const { state: _, ...noState } = row;
+	expect(SlotRow.safeParse(noState).success).toBe(false);
+});
+
+test("RoomSummary rejects a password key", () => {
+	const room = {
+		id: "r",
+		name: "n",
+		server: "h:1",
+		has_password: true,
+		seed_name: "s",
+		my_slots: [],
+	};
+	expect(RoomSummary.safeParse(room).success).toBe(true);
+	expect(RoomSummary.safeParse({ ...room, password: "pw" }).success).toBe(
+		false,
+	);
+});
+
+test("wrappers call the documented commands", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC(
+		(cmd, args) => {
+			calls.push([cmd, args]);
+			return mock.handle(cmd, args);
+		},
+		{ shouldMockEvents: true },
+	);
+
+	await listRooms();
+	await getOverview();
+	await activateRoom("room-1");
+	await disconnectRoom();
+	const probe = await probeRoom({
+		server: "h:1",
+		password: "",
+		slot: "Gravi_Emerald",
+	});
+	expect(probe.ok).toBe(true);
+	const saved = await saveRoom({
+		name: "n",
+		server: "h:1",
+		known_slot: "Gravi_Emerald",
+		seed_name: "s",
+		my_slots: ["Gravi_Emerald"],
+		slots: [],
+	});
+	expect(saved.ok).toBe(true);
+	await deleteRoom("room-1");
+	expect((await getChat()).length).toBeGreaterThan(0); // the saved room is active
+	// It was saved with no slots, so it has no chat slot.
+	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
+	expect(await resolveRoomPage("https://h/room/x")).toMatchObject({ ok: true });
+	expect(await resolveRoomPage("http://h")).toEqual({
+		ok: false,
+		error: "InvalidUrl",
+	});
+
+	expect(calls.map(([cmd]) => cmd)).toEqual([
+		"list_rooms",
+		"get_overview",
+		"activate_room",
+		"disconnect_room",
+		"probe_room",
+		"save_room",
+		"delete_room",
+		"get_chat",
+		"send_chat",
+		"resolve_room_page",
+		"resolve_room_page",
+	]);
+	expect(calls[2][1]).toEqual({ id: "room-1" });
+	expect(calls[4][1]).toEqual({
+		server: "h:1",
+		password: "",
+		slot: "Gravi_Emerald",
+	});
+	expect(calls[5][1]).toMatchObject({ input: { known_slot: "Gravi_Emerald" } });
+	expect(calls[6][1]).toEqual({ id: "room-1" });
+	expect(calls[8][1]).toEqual({ text: "hi" });
+	expect(calls[9][1]).toEqual({ url: "https://h/room/x" });
+});
+
+test("sendChat resolves null when sent", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(await sendChat("hello")).toEqual({ ok: true, value: null });
+	const chat = await getChat();
+	expect(chat[chat.length - 1].line.parts[0].text).toBe("Gravi_Emerald: hello");
+});
+
+test("sendChat errors come back as typed results", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(await getChat()).toEqual([]); // no active room
+	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
+});
+
+test("probe and save errors come back as typed results", async () => {
+	const mock = createMock(new URLSearchParams());
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(
+		await probeRoom({ server: "h:1", password: "wrong", slot: "x" }),
+	).toEqual({ ok: false, error: { kind: "WrongPassword" } });
+	expect(
+		await probeRoom({ server: "h:1", password: "", slot: "nobody" }),
+	).toEqual({ ok: false, error: { kind: "UnknownSlot" } });
+	expect(
+		await saveRoom({
+			name: "n",
+			server: "h:1",
+			password: "nokeyring",
+			known_slot: "x",
+			seed_name: "s",
+			my_slots: ["x"],
+			slots: [],
+		}),
+	).toEqual({ ok: false, error: { kind: "SecretStoreUnavailable" } });
+});
+
+test("onOverview delivers parsed overview events", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const got: Overview[] = [];
+	const unlisten = await onOverview((o) => got.push(o));
+	await mock.emitTick();
+	unlisten();
+	expect(got).toHaveLength(1);
+	expect(got[0].slots).toHaveLength(12);
+});
+
+test("onChat delivers only new lines", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const seed = await getChat();
+	const got: ChatEvent[] = [];
+	const unlisten = await onChat((e) => got.push(e));
+	await mock.emitTick();
+	await mock.emitChat(); // nothing new
+	unlisten();
+	expect(got).toHaveLength(1);
+	expect(got[0].runner).toBe(Overview.parse(mock.tick()).runner);
+	expect(got[0].lines.map((e) => e.id)).toEqual([seed[seed.length - 1].id + 1]);
+});
+
+test("mock delete records the call and can report an unavailable keyring", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=2&mockNoKeyring=1"));
+	expect(await mock.handle("delete_room", { id: "room-1" })).toEqual({
+		keyring_unavailable: true,
+	});
+	// room-2 has no password, so there is no keyring entry to lose.
+	expect(await mock.handle("delete_room", { id: "room-2" })).toEqual({
+		keyring_unavailable: false,
+	});
+	expect(mock.calls.map((c) => c.cmd)).toEqual(["delete_room", "delete_room"]);
+	expect(RoomsState.parse(await mock.handle("list_rooms", {})).rooms).toEqual(
+		[],
+	);
+});
+
+test("mock banner param and state round trip", async () => {
+	const mock = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockBanner=PasswordRejected"),
+	);
+	const o = Overview.parse(await mock.handle("get_overview", {}));
+	expect(o.banner).toBe("PasswordRejected");
+	expect(o.slots).toHaveLength(12);
+	expect(
+		seedMock(new URLSearchParams("mockRooms=1&mockBanner=nope")).banner,
+	).toBeNull();
+
+	const state = seedMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	await createMock(new URLSearchParams(), state).handle("disconnect_room", {});
+	const restored = createMock(
+		new URLSearchParams(),
+		JSON.parse(JSON.stringify(state)),
+	);
+	expect(await restored.handle("get_overview", {})).toBeNull();
+	expect(await restored.handle("list_rooms", {})).toMatchObject({
+		active: null,
+	});
+});
+
+test("RoomEdit rejects a password key", () => {
+	const room = {
+		id: "r",
+		name: "n",
+		server: "h:1",
+		has_password: true,
+		known_slot: "A",
+		seed_name: "s",
+		team: 0,
+		my_slots: ["A"],
+		slots: [{ slot: 1, name: "A", game: "G" }],
+		web_tracker: null,
+	};
+	expect(RoomEdit.safeParse(room).success).toBe(true);
+	expect(RoomEdit.safeParse({ ...room, password: "pw" }).success).toBe(false);
+	expect(SaveError.parse({ kind: "SeedChanged" })).toEqual({
+		kind: "SeedChanged",
+	});
+});
+
+test("room edit wrappers call get_room, update_room and probe with room_id", async () => {
+	const mock = createMock(
+		new URLSearchParams("mockRooms=2&mockActive=1&mockNoKeyring=1"),
+	);
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+
+	const room = await getRoom("room-1");
+	expect(room).toMatchObject({
+		id: "room-1",
+		has_password: true,
+		known_slot: "Gravi_Emerald",
+		seed_name: "SEED1",
+	});
+	const probe = await probeRoom({
+		server: room.server,
+		password: "",
+		slot: room.known_slot,
+		room_id: room.id,
+	});
+	expect(probe).toMatchObject({ ok: true, value: { seed_name: "SEED1" } });
+	expect(
+		await probeRoom({
+			server: "h:1",
+			password: "",
+			slot: "othseed",
+			room_id: room.id,
+		}),
+	).toMatchObject({ ok: true, value: { seed_name: "OTHER" } });
+
+	const input = (patch: Partial<UpdateRoomInput>): UpdateRoomInput => ({
+		...room,
+		name: "Renamed",
+		password: { kind: "Keep" },
+		...patch,
+	});
+	expect(await updateRoom("room-1", input({ seed_name: "OTHER" }))).toEqual({
+		ok: false,
+		error: { kind: "SeedChanged" },
+	});
+	expect(
+		await updateRoom(
+			"room-1",
+			input({ password: { kind: "Set", detail: "nokeyring" } }),
+		),
+	).toEqual({ ok: false, error: { kind: "SecretStoreUnavailable" } });
+	expect(await updateRoom("room-1", input({ my_slots: [] }))).toMatchObject({
+		ok: false,
+		error: { kind: "Other" },
+	});
+	expect((await getRoom("room-1")).name).toBe("Room 1"); // rejections change nothing
+
+	expect(await updateRoom("room-1", input({}))).toEqual({
+		ok: true,
+		value: { keyring_unavailable: false },
+	});
+	expect(
+		await updateRoom("room-1", input({ password: { kind: "Clear" } })),
+	).toEqual({ ok: true, value: { keyring_unavailable: true } });
+	expect(await getRoom("room-1")).toMatchObject({
+		name: "Renamed",
+		has_password: false,
+	});
+	// Editing room-2 doesn't activate it.
+	await updateRoom("room-2", {
+		...(await getRoom("room-2")),
+		password: { kind: "Keep" },
+	});
+	expect((await listRooms()).active).toBe("room-1");
+
+	expect(mock.calls[1].args).toEqual({
+		server: room.server,
+		password: "",
+		slot: "Gravi_Emerald",
+		room_id: "room-1",
+	});
+	for (const c of mock.calls.filter((c) => c.cmd === "get_room"))
+		expect(JSON.stringify(c)).not.toContain("password");
+});
+
+// Same errors, in the same shapes, as Rust's add_room, edit_room and activate (app.rs).
+const SLOT = { slot: 1, name: "A", game: "G" };
+const saveInput = (patch: Record<string, unknown>) => ({
+	input: {
+		name: "n",
+		server: "h:1",
+		known_slot: "A",
+		seed_name: "s",
+		my_slots: ["A"],
+		slots: [SLOT],
+		...patch,
+	},
+});
+test.each([
+	[
+		"update_room Set with no keyring: the old secret can't be read",
+		"mockRooms=1&mockNoKeyring=1",
+		"update_room",
+		(m: MockState) => ({
+			id: "room-1",
+			input: {
+				...m.rooms[0],
+				password: { kind: "Set", detail: "new" },
+			},
+		}),
+		{ kind: "SecretStoreUnavailable" },
+	],
+	[
+		"save_room with a password and no keyring",
+		"mockNoKeyring=1",
+		"save_room",
+		() => saveInput({ password: "pw" }),
+		{ kind: "SecretStoreUnavailable" },
+	],
+	[
+		"save_room with no slot ticked",
+		"",
+		"save_room",
+		() => saveInput({ my_slots: [] }),
+		{ kind: "Other", detail: "no slot ticked" },
+	],
+	[
+		"activate_room of an unknown id: a plain string",
+		"mockRooms=1",
+		"activate_room",
+		() => ({ id: "zzz" }),
+		"unknown room zzz",
+	],
+])("mock matches Rust: %s", async (_, params, cmd, args, error) => {
+	const state = seedMock(new URLSearchParams(params));
+	const mock = createMock(new URLSearchParams(params), state);
+	const before = JSON.stringify(state);
+	expect(await mock.handle(cmd, args(state)).catch((e) => e)).toEqual(error);
+	expect(JSON.stringify(state)).toBe(before); // rejections change nothing
+});
+
+test("mock save_room with no keyring still saves a room without a password", async () => {
+	const mock = createMock(new URLSearchParams("mockNoKeyring=1"));
+	expect(await mock.handle("save_room", saveInput({ password: "" }))).toBe(
+		"room-1",
+	);
+});
+
+test("mock update_room of the active room restarts it: new runner, chat from id 0", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=2&mockActive=1"));
+	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
+	const room = await mock.handle("get_room", { id: "room-2" });
+	await mock.handle("update_room", {
+		id: "room-2",
+		input: { ...(room as object), password: { kind: "Keep" } },
+	});
+	expect(Overview.parse(await mock.handle("get_overview", {})).runner).toBe(
+		runner,
+	); // an inactive room's edit restarts nothing
+	const active = await mock.handle("get_room", { id: "room-1" });
+	await mock.handle("update_room", {
+		id: "room-1",
+		input: { ...(active as object), password: { kind: "Keep" } },
+	});
+	const o = Overview.parse(mock.tick());
+	expect(o.runner).toBe(runner + 1);
+	const chat = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+	expect(chat.map((e) => e.id)).toEqual([0]);
+});
