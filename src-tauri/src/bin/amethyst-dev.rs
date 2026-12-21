@@ -683,6 +683,7 @@ mod tests {
     fn ov(slots: Vec<SlotRow>) -> Overview {
         Overview {
             room_id: "dev".into(),
+            runner: 1,
             seed_name: "S".into(),
             banner: None,
             notice: None,

@@ -3,6 +3,7 @@ import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
 	activateRoom,
 	ChatEntry,
+	ChatEvent,
 	ChatPart,
 	deleteRoom,
 	disconnectRoom,
@@ -30,7 +31,7 @@ import {
 	updateRoom,
 	WebTrackerError,
 } from "./ipc.ts";
-import { createMock, seedMock } from "./mock/ipc.ts";
+import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
 
 // mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
 beforeAll(() => {
@@ -54,6 +55,7 @@ test("schemas accept the Rust serde shapes", () => {
 	expect(
 		Overview.parse({
 			room_id: "r",
+			runner: 3,
 			seed_name: "s",
 			banner: "PasswordUnavailable",
 			notice: { kind: "PortChanged", detail: { server: "h:2" } },
@@ -93,6 +95,8 @@ test("schemas accept the Rust serde shapes", () => {
 			},
 		}).line.item_send,
 	).toEqual([1, 2]);
+	// Same JSON as app.rs `chat_event_carries_its_runner`.
+	expect(ChatEvent.parse({ runner: 2, lines: [] }).runner).toBe(2);
 	expect(SayError.parse("NotConnected")).toBe("NotConnected");
 	expect(WebTrackerError.parse("InvalidUrl")).toBe("InvalidUrl");
 	expect(
@@ -414,13 +418,14 @@ test("onChat delivers only new lines", async () => {
 	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
 	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
 	const seed = await getChat();
-	const got: ChatEntry[][] = [];
-	const unlisten = await onChat((lines) => got.push(lines));
+	const got: ChatEvent[] = [];
+	const unlisten = await onChat((e) => got.push(e));
 	await mock.emitTick();
 	await mock.emitChat(); // nothing new
 	unlisten();
 	expect(got).toHaveLength(1);
-	expect(got[0].map((e) => e.id)).toEqual([seed[seed.length - 1].id + 1]);
+	expect(got[0].runner).toBe(Overview.parse(mock.tick()).runner);
+	expect(got[0].lines.map((e) => e.id)).toEqual([seed[seed.length - 1].id + 1]);
 });
 
 test("mock delete records the call and can report an unavailable keyring", async () => {
@@ -558,4 +563,89 @@ test("room edit wrappers call get_room, update_room and probe with room_id", asy
 	});
 	for (const c of mock.calls.filter((c) => c.cmd === "get_room"))
 		expect(JSON.stringify(c)).not.toContain("password");
+});
+
+// Same errors, in the same shapes, as Rust's add_room, edit_room and activate (app.rs).
+const SLOT = { slot: 1, name: "A", game: "G" };
+const saveInput = (patch: Record<string, unknown>) => ({
+	input: {
+		name: "n",
+		server: "h:1",
+		known_slot: "A",
+		seed_name: "s",
+		my_slots: ["A"],
+		slots: [SLOT],
+		...patch,
+	},
+});
+test.each([
+	[
+		"update_room Set with no keyring: the old secret can't be read",
+		"mockRooms=1&mockNoKeyring=1",
+		"update_room",
+		(m: MockState) => ({
+			id: "room-1",
+			input: {
+				...m.rooms[0],
+				password: { kind: "Set", detail: "new" },
+			},
+		}),
+		{ kind: "SecretStoreUnavailable" },
+	],
+	[
+		"save_room with a password and no keyring",
+		"mockNoKeyring=1",
+		"save_room",
+		() => saveInput({ password: "pw" }),
+		{ kind: "SecretStoreUnavailable" },
+	],
+	[
+		"save_room with no slot ticked",
+		"",
+		"save_room",
+		() => saveInput({ my_slots: [] }),
+		{ kind: "Other", detail: "no slot ticked" },
+	],
+	[
+		"activate_room of an unknown id: a plain string",
+		"mockRooms=1",
+		"activate_room",
+		() => ({ id: "zzz" }),
+		"unknown room zzz",
+	],
+])("mock matches Rust: %s", async (_, params, cmd, args, error) => {
+	const state = seedMock(new URLSearchParams(params));
+	const mock = createMock(new URLSearchParams(params), state);
+	const before = JSON.stringify(state);
+	expect(await mock.handle(cmd, args(state)).catch((e) => e)).toEqual(error);
+	expect(JSON.stringify(state)).toBe(before); // rejections change nothing
+});
+
+test("mock save_room with no keyring still saves a room without a password", async () => {
+	const mock = createMock(new URLSearchParams("mockNoKeyring=1"));
+	expect(await mock.handle("save_room", saveInput({ password: "" }))).toBe(
+		"room-1",
+	);
+});
+
+test("mock update_room of the active room restarts it: new runner, chat from id 0", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=2&mockActive=1"));
+	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
+	const room = await mock.handle("get_room", { id: "room-2" });
+	await mock.handle("update_room", {
+		id: "room-2",
+		input: { ...(room as object), password: { kind: "Keep" } },
+	});
+	expect(Overview.parse(await mock.handle("get_overview", {})).runner).toBe(
+		runner,
+	); // an inactive room's edit restarts nothing
+	const active = await mock.handle("get_room", { id: "room-1" });
+	await mock.handle("update_room", {
+		id: "room-1",
+		input: { ...(active as object), password: { kind: "Keep" } },
+	});
+	const o = Overview.parse(mock.tick());
+	expect(o.runner).toBe(runner + 1);
+	const chat = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+	expect(chat.map((e) => e.id)).toEqual([0]);
 });

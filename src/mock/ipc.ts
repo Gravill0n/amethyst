@@ -62,6 +62,8 @@ export type MockState = {
 	chatDown: boolean;
 	chat: ChatEntry[];
 	chatNextId: number;
+	/** `Overview.runner`: bumped by every restart, which empties the chat and restarts its ids. */
+	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
 };
@@ -157,7 +159,9 @@ const SEED_CHAT: ChatLine[] = [
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
  * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
- * unavailable keyring. update_room with password Set "nokeyring" gives SecretStoreUnavailable.
+ * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
+ * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
+ * update_room on the active room restarts it like Rust: a new `runner`, an empty chat, ids from 0.
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
@@ -209,6 +213,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			line,
 		})),
 		chatNextId: SEED_CHAT.length,
+		runner: 1,
 		lastSent: {},
 	};
 }
@@ -225,6 +230,14 @@ export function createMock(
 	let emittedId = s.chatNextId;
 
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
+
+	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0. */
+	function restart() {
+		s.runner++;
+		s.chat = [];
+		s.chatNextId = 0;
+		emittedId = 0;
+	}
 
 	/** Like Rust: your first slot in room order; none when nothing connects. */
 	function chatSlot(room: MockRoom): string | null {
@@ -244,6 +257,7 @@ export function createMock(
 		const chat = chatSlot(room);
 		return {
 			room_id: room.id,
+			runner: s.runner,
 			seed_name: room.seed_name,
 			banner: s.banner,
 			notice: s.notice,
@@ -337,7 +351,8 @@ export function createMock(
 				const pw = input.password;
 				if (pw.kind === "Set" && !pw.detail)
 					throw { kind: "Other", detail: "empty password" };
-				if (pw.kind === "Set" && pw.detail === "nokeyring")
+				// Rust reads the old secret first, so no keyring fails any Set.
+				if (pw.kind === "Set" && (s.noKeyring || pw.detail === "nokeyring"))
 					throw { kind: "SecretStoreUnavailable" };
 				const hadPassword = room.has_password;
 				Object.assign(room, {
@@ -351,6 +366,7 @@ export function createMock(
 					web_tracker: input.web_tracker ?? null,
 					team: input.team ?? 0,
 				});
+				if (s.active === room.id) restart();
 				return {
 					keyring_unavailable:
 						pw.kind === "Clear" && hadPassword && s.noKeyring,
@@ -358,7 +374,10 @@ export function createMock(
 			}
 			case "save_room": {
 				const input = a.input as SaveRoomInput;
-				if (input.password === "nokeyring")
+				// Same checks and order as Rust's add_room.
+				if (!input.my_slots.length)
+					throw { kind: "Other", detail: "no slot ticked" };
+				if (input.password && (s.noKeyring || input.password === "nokeyring"))
 					throw { kind: "SecretStoreUnavailable" };
 				const id = `room-${s.nextId++}`;
 				s.rooms.push({
@@ -377,8 +396,7 @@ export function createMock(
 				return id;
 			}
 			case "activate_room":
-				if (!s.rooms.some((r) => r.id === a.id))
-					throw new Error(`mock ipc: unknown room ${a.id}`);
+				if (!s.rooms.some((r) => r.id === a.id)) throw `unknown room ${a.id}`; // a plain string, like Rust's
 				s.active = a.id as string;
 				return null;
 			case "disconnect_room":
@@ -444,8 +462,9 @@ export function createMock(
 		async emitChat() {
 			const lines = s.active ? s.chat.filter((e) => e.id >= emittedId) : [];
 			emittedId = s.chatNextId;
-			if (lines.length) await emit("chat", lines);
+			if (lines.length) await emit("chat", { runner: s.runner, lines });
 		},
+		restart,
 		async emitTick() {
 			const o = this.tick();
 			if (o) await emit("overview", o);
@@ -488,6 +507,10 @@ export function installMockIpc() {
 		},
 		{ shouldMockEvents: true },
 	);
-	Object.assign(window, { __mockIpcCalls: mock.calls });
+	Object.assign(window, {
+		__mockIpcCalls: mock.calls,
+		/** Restarts the active room in place, like Rust's automatic port refresh. */
+		__mockRestart: mock.restart,
+	});
 	setInterval(() => mock.emitTick(), 2000);
 }

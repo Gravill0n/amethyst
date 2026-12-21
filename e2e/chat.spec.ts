@@ -260,3 +260,46 @@ test("chat slot down: input disabled with its reason, EN and FR", async ({
 	await expect(page.getByRole("button", { name: "Envoyer" })).toBeVisible();
 	expect(errors).toEqual([]);
 });
+
+/** The tick numbers of the panel's "(Check N)" lines, top to bottom. */
+const checks = async (page: Page) =>
+	(await lines(page).allTextContents()).flatMap((t) => {
+		const n = t.match(/\(Check (\d+)\)/);
+		return n ? [Number(n[1])] : [];
+	});
+
+/** Waits for a new tick line, then checks every tick line is in order, the newest last. */
+async function newestLast(page: Page) {
+	const before = Math.max(0, ...(await checks(page)));
+	await expect
+		.poll(async () => Math.max(0, ...(await checks(page))))
+		.toBeGreaterThan(before);
+	const c = await checks(page);
+	expect(c).toEqual([...c].sort((a, b) => a - b));
+}
+
+test("chat stays in order after the active room restarts", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await newestLast(page);
+
+	// Saving the active room restarts it: chat ids start over at 0.
+	await page.getByRole("link", { name: "Edit room" }).click();
+	await page.getByLabel("Room name (optional)").fill("Renamed");
+	await page.getByRole("button", { name: "Save changes" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await newestLast(page);
+
+	// A restart while the panel is open (like the automatic port refresh): with two lines shown,
+	// the new runner's id 0 must not land above the old id 1.
+	await expect
+		.poll(async () => (await checks(page)).length)
+		.toBeGreaterThanOrEqual(2);
+	await page.evaluate(() =>
+		(window as unknown as { __mockRestart: () => void }).__mockRestart(),
+	);
+	await newestLast(page);
+	await expect(log(page).locator('li[data-kind="Join"]')).toHaveCount(0);
+	expect(errors).toEqual([]);
+});

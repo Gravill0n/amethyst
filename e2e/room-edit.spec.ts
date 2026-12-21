@@ -149,6 +149,12 @@ test("edit from the overview: check server, Clear, then Set with no keyring", as
 		{ kind: "Set", detail: "nokeyring" },
 	]);
 	expect(calls[0].input.server).toBe("archipelago.gg:40000");
+	// The checked saves send the seed their check found, for Rust's SeedChanged guard.
+	expect(calls.map((c) => c.input.seed_name)).toEqual([
+		"SEED1",
+		"SEED1",
+		"SEED1",
+	]);
 	expect(errors).toEqual([]);
 });
 

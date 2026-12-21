@@ -409,6 +409,7 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
     let room = file.rooms.iter().find(|r| r.id == id)?;
     Some(Overview {
         room_id: room.id.clone(),
+        runner: 0,
         seed_name: room.seed_name.clone(),
         banner: Some(RoomBanner::PasswordUnavailable),
         notice: None,
@@ -665,7 +666,7 @@ fn install_runner(
     *runner = next;
     let Some(r) = runner.as_ref() else { return };
     emit_overviews(app.clone(), r.subscribe());
-    emit_chat(app.clone(), r.subscribe_chat());
+    emit_chat(app.clone(), r.id(), r.subscribe_chat());
     let refreshable = file.rooms.iter().any(|room| {
         room.id == id
             && room
@@ -758,10 +759,18 @@ fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
     });
 }
 
+/// The `chat` event's payload: `runner` is [`Overview::runner`], whose ids `lines` follow.
+#[derive(Clone, Serialize)]
+pub struct ChatEvent<'a> {
+    pub runner: u64,
+    pub lines: &'a [ChatEntry],
+}
+
 /// Emits the chat lines added since the last emit (ids above the last one sent), at most 4
-/// times a second. Ids restart at 0 per runner: the frontend reloads with `get_chat` when the
-/// active room changes. Ends once the runner's slot tasks are gone (the watch channel closes).
-fn emit_chat(app: AppHandle, mut chat: watch::Receiver<ChatBuffer>) {
+/// times a second. Ids restart at 0 per runner: the frontend reloads with `get_chat` when
+/// `Overview::runner` changes and ignores events of another runner. Ends once the runner's slot
+/// tasks are gone (the watch channel closes).
+fn emit_chat(app: AppHandle, runner: u64, mut chat: watch::Receiver<ChatBuffer>) {
     tauri::async_runtime::spawn(async move {
         let mut next_id = 0;
         while chat.changed().await.is_ok() {
@@ -782,7 +791,11 @@ fn emit_chat(app: AppHandle, mut chat: watch::Receiver<ChatBuffer>) {
                 .is_some_and(|r| r.subscribe_chat().same_channel(&chat));
             if let Some(last) = new.last() {
                 next_id = last.id + 1;
-                if current && let Err(e) = app.emit("chat", &new) {
+                let event = ChatEvent {
+                    runner,
+                    lines: &new,
+                };
+                if current && let Err(e) = app.emit("chat", event) {
                     eprintln!("could not emit chat: {e}");
                 }
             }
@@ -1159,6 +1172,7 @@ mod tests {
         secrets.set("a", "pw-a").unwrap();
         let cache = temp_dir("activate-cache");
         let mut file = two_rooms();
+        let mut runners = vec![];
         for (id, want) in [("a", "pw-a"), ("b", "")] {
             let mut got = None;
             let runner = activate(&dir, &mut file, &secrets, id, |room, pw| {
@@ -1172,7 +1186,31 @@ mod tests {
             assert_eq!(file.active.as_deref(), Some(id));
             let o = current_overview(&file, Some(&runner)).unwrap();
             assert_eq!((o.room_id.as_str(), o.banner), (id, None));
+            runners.push(o.runner);
         }
+        // Each (re)start gets a new id, so the chat panel knows the ids restarted.
+        assert!(runners[0] != 0 && runners[0] != runners[1], "{runners:?}");
+        assert_eq!(current_overview(&file, None).unwrap().runner, 0);
+    }
+
+    #[test]
+    fn chat_event_carries_its_runner() {
+        let lines = [ChatEntry {
+            id: 4,
+            time: 9,
+            line: crate::ap::print::ChatLine {
+                kind: "Chat".into(),
+                parts: vec![],
+                item_send: None,
+            },
+        }];
+        let v = serde_json::to_value(ChatEvent {
+            runner: 2,
+            lines: &lines,
+        })
+        .unwrap();
+        assert_eq!(v["runner"], 2);
+        assert_eq!(v["lines"][0]["id"], 4);
     }
 
     #[test]

@@ -42,10 +42,11 @@ function EditForm({ room }: { room: RoomEdit }) {
 	const [slots, setSlots] = useState(room.slots);
 	const [team, setTeam] = useState(room.team);
 	const [mine, setMine] = useState(() => new Set(room.my_slots));
-	/** The last check that reached the room: its server, password and whether the seed matched. */
+	/** The last check that reached the room: its server, password, seed and whether it matched. */
 	const [checked, setChecked] = useState<{
 		server: string;
 		password: string;
+		seed: string;
 		ok: boolean;
 	} | null>(null);
 	const [serverErr, setServerErr] = useState<string | null>(null);
@@ -86,16 +87,17 @@ function EditForm({ room }: { room: RoomEdit }) {
 				slot: room.known_slot,
 				room_id: room.id,
 			});
+			const seed = res.ok ? res.value.seed_name : "";
 			if (!res.ok) setError(errorText(res.error));
-			else if (res.value.seed_name !== room.seed_name) {
-				setChecked({ server: target.trim(), password, ok: false });
+			else if (seed !== room.seed_name) {
+				setChecked({ server: target.trim(), password, seed, ok: false });
 				setError(m.setup_error_seed_changed());
 			} else {
 				const names = new Set(res.value.slots.map((s) => s.name));
 				setSlots(res.value.slots);
 				setTeam(res.value.team);
 				setMine(new Set([...mine].filter((n) => names.has(n))));
-				setChecked({ server: target.trim(), password, ok: true });
+				setChecked({ server: target.trim(), password, seed, ok: true });
 				setNotice(m.edit_checked({ count: res.value.slots.length }));
 			}
 		} catch {
@@ -141,7 +143,8 @@ function EditForm({ room }: { room: RoomEdit }) {
 				server: server.trim(),
 				password: change,
 				known_slot: room.known_slot,
-				seed_name: room.seed_name,
+				// The seed the current check found, so Rust's SeedChanged guard checks it too.
+				seed_name: current ? checked.seed : room.seed_name,
 				my_slots: slots.filter((s) => mine.has(s.name)).map((s) => s.name),
 				slots,
 				// An empty URL field keeps the room's tracker.

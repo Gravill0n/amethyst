@@ -82,6 +82,8 @@ export type SlotRow = z.infer<typeof SlotRow>;
 
 export const Overview = z.object({
 	room_id: z.string(),
+	/** The runner's id, new on every (re)start, 0 with none. Chat ids restart per runner. */
+	runner: z.int(),
 	seed_name: z.string(),
 	banner: z
 		.enum(["PasswordRejected", "PasswordUnavailable", "WebTrackerUnavailable"])
@@ -126,13 +128,20 @@ export const ChatLine = z.object({
 });
 export type ChatLine = z.infer<typeof ChatLine>;
 
-/** `id` is monotonic per runner (restarts when a room is activated); `time` is unix ms. */
+/** `id` is monotonic per runner (restarts with `Overview.runner`); `time` is unix ms. */
 export const ChatEntry = z.object({
 	id: z.int(),
 	time: z.int(),
 	line: ChatLine,
 });
 export type ChatEntry = z.infer<typeof ChatEntry>;
+
+/** The `chat` event: new lines of runner `runner` (see `Overview.runner`). */
+export const ChatEvent = z.object({
+	runner: z.int(),
+	lines: z.array(ChatEntry),
+});
+export type ChatEvent = z.infer<typeof ChatEvent>;
 
 export const SayError = z.enum(["NotConnected", "Invalid"]);
 export type SayError = z.infer<typeof SayError>;
@@ -293,9 +302,9 @@ export function resolveRoomPage(
 }
 
 /**
- * New chat lines, batched (≤ 4/s). Ids restart when another room is activated: reload with
- * `getChat` then, and drop entries whose id is already shown.
+ * New chat lines, batched (≤ 4/s). Ids restart with each runner: reload with `getChat` when
+ * `Overview.runner` changes, ignore events of another runner, and drop ids already shown.
  */
-export function onChat(cb: (lines: ChatEntry[]) => void): Promise<UnlistenFn> {
-	return listen("chat", (e) => cb(z.array(ChatEntry).parse(e.payload)));
+export function onChat(cb: (e: ChatEvent) => void): Promise<UnlistenFn> {
+	return listen("chat", (e) => cb(ChatEvent.parse(e.payload)));
 }

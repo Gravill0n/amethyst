@@ -35,6 +35,30 @@ export function mergeChat(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
 	return [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_LINES);
 }
 
+/**
+ * Feeds `add` runner `runner`'s chat: listens first, then loads the buffer, so no line is lost in
+ * between (`mergeChat` dedupes the overlap). Returns the cleanup, safe before listening started.
+ */
+export function followChat(
+	runner: number,
+	add: (lines: ChatEntry[]) => void,
+): () => void {
+	let live = true;
+	let off: (() => void) | undefined;
+	const push = (lines: ChatEntry[]) => live && add(lines);
+	onChat((e) => e.runner === runner && push(e.lines))
+		.then((f) => {
+			if (!live) return f();
+			off = f;
+			return getChat().then(push);
+		})
+		.catch(() => {});
+	return () => {
+		live = false;
+		off?.();
+	};
+}
+
 /** Item flag name: progression > useful > trap > filler. */
 export function itemKind(
 	flags = 0,
@@ -187,22 +211,14 @@ export function ChatPanel({
 	const [lines, setLines] = useState<ChatEntry[]>([]);
 	const logRef = useRef<HTMLDivElement>(null);
 	const atBottom = useRef(true);
-	const roomId = o.room_id;
+	const runner = o.runner;
 
-	// Ids restart per runner: start over whenever the room changes.
-	// biome-ignore lint/correctness/useExhaustiveDependencies: reload per room.
+	// Ids restart per runner: start over whenever it changes (another room, or a restart).
 	useEffect(() => {
 		setLines([]);
 		atBottom.current = true;
-		let live = true;
-		const add = (e: ChatEntry[]) => live && setLines((p) => mergeChat(p, e));
-		const unlisten = onChat(add);
-		getChat().then(add, () => {});
-		return () => {
-			live = false;
-			unlisten.then((f) => f());
-		};
-	}, [roomId]);
+		return followChat(runner, (e) => setLines((p) => mergeChat(p, e)));
+	}, [runner]);
 
 	// biome-ignore lint/correctness/useExhaustiveDependencies: re-run on new lines.
 	useLayoutEffect(() => {

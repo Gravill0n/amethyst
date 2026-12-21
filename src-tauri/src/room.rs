@@ -3,7 +3,7 @@
 //! API. Passwords come in as parameters; this module never touches the keyring.
 
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -94,6 +94,8 @@ pub enum RoomNotice {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Overview {
     pub room_id: RoomId,
+    /// The runner's id, new on every (re)start, 0 with none. Chat ids restart per runner.
+    pub runner: u64,
     pub seed_name: String,
     pub banner: Option<RoomBanner>,
     /// Set for the runner's lifetime by [`RoomRunner::set_notice`]; the UI may dismiss it.
@@ -165,8 +167,13 @@ pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe
     })
 }
 
+/// Hands out runner ids; 0 is left for "no runner".
+static NEXT_RUNNER: AtomicU64 = AtomicU64::new(1);
+
 /// The connections of one active room.
 pub struct RoomRunner {
+    /// Unique per runner in this process (see [`Overview::runner`]).
+    id: u64,
     room_id: RoomId,
     seed_name: String,
     /// The server this runner connects to (`rooms.json` may hold a newer one).
@@ -292,6 +299,7 @@ impl RoomRunner {
             )));
         }
         RoomRunner {
+            id: NEXT_RUNNER.fetch_add(1, Ordering::Relaxed),
             room_id: room.id.clone(),
             seed_name: room.seed_name.clone(),
             server: room.server.clone(),
@@ -380,6 +388,10 @@ impl RoomRunner {
         self.chat.borrow().lines.iter().cloned().collect()
     }
 
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     /// Changes whenever a chat line arrives.
     pub fn subscribe_chat(&self) -> watch::Receiver<ChatBuffer> {
         self.chat.clone()
@@ -416,6 +428,7 @@ impl RoomRunner {
         };
         Overview {
             room_id: self.room_id.clone(),
+            runner: self.id,
             seed_name: self.seed_name.clone(),
             banner,
             notice: self.notice.lock().unwrap().clone(),
@@ -1102,6 +1115,7 @@ pub(crate) mod tests {
         };
         let o = Overview {
             room_id: "r".into(),
+            runner: 3,
             seed_name: "s".into(),
             banner: Some(RoomBanner::PasswordUnavailable),
             notice: Some(RoomNotice::PortChanged {
@@ -1112,7 +1126,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"room_id": "r", "seed_name": "s", "banner": "PasswordUnavailable",
+            json!({"room_id": "r", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
                 "notice": {"kind": "PortChanged", "detail": {"server": "h:2"}},
                 "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
