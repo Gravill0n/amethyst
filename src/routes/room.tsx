@@ -18,6 +18,7 @@ import {
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
+import { ChatPanel } from "./chat-panel.tsx";
 
 const route = getRouteApi("/room/$id");
 
@@ -201,7 +202,7 @@ export function RoomOverview() {
 		.join(" · ");
 
 	return (
-		<main className="mx-auto max-w-6xl p-4">
+		<main className="mx-auto max-w-screen-2xl p-4">
 			<div className="mb-4 flex flex-wrap items-center justify-between gap-2">
 				<div>
 					<h2 className="text-xl font-semibold">
@@ -238,91 +239,94 @@ export function RoomOverview() {
 					),
 			)}
 
-			<div className="overflow-x-auto">
-				<table className="w-full text-left text-sm">
-					<thead className="border-b border-neutral-300 text-neutral-600">
-						<tr>
-							<SortHeader
-								k="player"
-								label={m.overview_col_player()}
-								{...sortable}
-							/>
-							<SortHeader
-								k="game"
-								label={m.overview_col_game()}
-								{...sortable}
-							/>
-							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_state()}
-							</th>
-							<SortHeader
-								k="percent"
-								label={m.overview_col_checks()}
-								{...sortable}
-							/>
-							<SortHeader
-								k="goal"
-								label={m.overview_col_status()}
-								{...sortable}
-							/>
-							<SortHeader
-								k="activity"
-								label={m.overview_col_last_sent()}
-								title={m.overview_col_last_sent_title()}
-								{...sortable}
-							/>
-						</tr>
-					</thead>
-					<tbody className="divide-y divide-neutral-200">
-						{groups.map((g) => [
-							<tr key={`group-${g.label}`} className="bg-neutral-50">
-								<th
-									scope="colgroup"
-									colSpan={6}
-									className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
-								>
-									{g.label}
+			<div className="grid gap-4 min-[1100px]:grid-cols-[minmax(0,1fr)_24rem] min-[1100px]:items-start">
+				<div className="min-w-0 overflow-x-auto">
+					<table className="w-full text-left text-sm">
+						<thead className="border-b border-neutral-300 text-neutral-600">
+							<tr>
+								<SortHeader
+									k="player"
+									label={m.overview_col_player()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="game"
+									label={m.overview_col_game()}
+									{...sortable}
+								/>
+								<th scope="col" className="p-2 font-medium">
+									{m.overview_col_state()}
 								</th>
-							</tr>,
-							...g.rows.map((s) => (
-								<tr key={s.name}>
-									<th scope="row" className="p-2 font-medium">
-										{s.name}
+								<SortHeader
+									k="percent"
+									label={m.overview_col_checks()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="goal"
+									label={m.overview_col_status()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="activity"
+									label={m.overview_col_last_sent()}
+									title={m.overview_col_last_sent_title()}
+									{...sortable}
+								/>
+							</tr>
+						</thead>
+						<tbody className="divide-y divide-neutral-200">
+							{groups.map((g) => [
+								<tr key={`group-${g.label}`} className="bg-neutral-50">
+									<th
+										scope="colgroup"
+										colSpan={6}
+										className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
+									>
+										{g.label}
 									</th>
-									<td className="p-2">{s.game}</td>
-									<td className="p-2">
-										<span
-											className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
-										>
-											{stateText(s.state, now)}
-										</span>
-									</td>
-									<td className="p-2">
-										<span className="tabular-nums">
-											{s.checked}/{s.total}
-										</span>
-										<progress
-											aria-hidden
-											value={s.checked}
-											max={s.total || 1}
-											className="block h-1.5 w-24 accent-emerald-600"
-										/>
-									</td>
-									<td className="p-2">{goalLabel(s.goal_status)}</td>
-									<td className="p-2">
-										{s.last_sent === null ? (
-											"—"
-										) : (
-											<time dateTime={new Date(s.last_sent).toISOString()}>
-												{relativeTime(s.last_sent, now, locale)}
-											</time>
-										)}
-									</td>
-								</tr>
-							)),
-						])}
-					</tbody>
-				</table>
+								</tr>,
+								...g.rows.map((s) => (
+									<tr key={s.name}>
+										<th scope="row" className="p-2 font-medium">
+											{s.name}
+										</th>
+										<td className="p-2">{s.game}</td>
+										<td className="p-2">
+											<span
+												className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
+											>
+												{stateText(s.state, now)}
+											</span>
+										</td>
+										<td className="p-2">
+											<span className="tabular-nums">
+												{s.checked}/{s.total}
+											</span>
+											<progress
+												aria-hidden
+												value={s.checked}
+												max={s.total || 1}
+												className="block h-1.5 w-24 accent-emerald-600"
+											/>
+										</td>
+										<td className="p-2">{goalLabel(s.goal_status)}</td>
+										<td className="p-2">
+											{s.last_sent === null ? (
+												"—"
+											) : (
+												<time dateTime={new Date(s.last_sent).toISOString()}>
+													{relativeTime(s.last_sent, now, locale)}
+												</time>
+											)}
+										</td>
+									</tr>
+								)),
+							])}
+						</tbody>
+					</table>
+				</div>
+				<ChatPanel overview={o} now={now} />
 			</div>
 		</main>
 	);

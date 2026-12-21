@@ -70,5 +70,12 @@
 	"overview_goal_playing": "En jeu",
 	"overview_goal_goal": "Terminé",
 	"overview_group_mine": "Vos emplacements",
-	"overview_group_others": "Autres joueurs"
+	"overview_group_others": "Autres joueurs",
+	"chat_heading": "Discussion de la salle",
+	"chat_empty": "Aucun message pour l'instant",
+	"chat_unavailable": "Discussion indisponible",
+	"chat_item_progression": "progression",
+	"chat_item_useful": "utile",
+	"chat_item_trap": "piège",
+	"chat_item_filler": "remplissage"
 }
