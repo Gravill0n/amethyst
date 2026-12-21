@@ -1,17 +1,20 @@
 //! Tauri glue: builds the app, holds its state and exposes the IPC commands (see `src/ipc.ts`).
 //! Command logic lives in plain functions so it is testable without Tauri.
 
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
-use crate::room::{self, Overview, ProbeError, RoomBanner, RoomProbe, RoomRunner, SayError};
+use crate::room::{
+    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError,
+};
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
 use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
@@ -28,7 +31,12 @@ pub struct AppState {
     pub rooms: Mutex<RoomsFile>,
     /// The active room's connections, if any.
     pub runner: Mutex<Option<RoomRunner>>,
+    /// When each hosted room's port was last looked up (see `refresh_port`).
+    pub port_checked: Mutex<HashMap<RoomId, Instant>>,
 }
+
+/// Least time between two port lookups of one room.
+const PORT_CHECK_EVERY: Duration = Duration::from_secs(60);
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct RoomsState {
@@ -349,9 +357,72 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
         room_id: room.id.clone(),
         seed_name: room.seed_name.clone(),
         banner: Some(RoomBanner::PasswordUnavailable),
+        notice: None,
         chat_slot: None,
         slots: vec![],
     })
+}
+
+/// Reads room `id`'s port from its room page (`<base>/room/<room_id>`), at most once per `gap`
+/// (`checked` holds each room's last lookup). A server different from the saved one is written to
+/// `rooms.json` and returned. Everything else returns `None` and changes nothing: no `room_id`, too
+/// soon, a failed lookup, the same server, the room edited meanwhile, or a failed write. `rooms` is
+/// never locked across the lookup.
+pub async fn refresh_port(
+    config_dir: &Path,
+    rooms: &Mutex<RoomsFile>,
+    checked: &Mutex<HashMap<RoomId, Instant>>,
+    id: &str,
+    gap: Duration,
+) -> Option<String> {
+    let (old, url) = {
+        let file = rooms.lock().unwrap();
+        let room = file.rooms.iter().find(|r| r.id == id)?;
+        let t = room.web_tracker.as_ref()?;
+        let room_id = t.room_id.as_ref()?;
+        let base = t.base.trim_end_matches('/');
+        (room.server.clone(), format!("{base}/room/{room_id}"))
+    };
+    {
+        let mut checked = checked.lock().unwrap();
+        if checked.get(id).is_some_and(|t| t.elapsed() < gap) {
+            return None;
+        }
+        checked.insert(id.to_owned(), Instant::now());
+    }
+    let server = webtracker::resolve_room_page(&url).await.ok()?.server?;
+    if server == old {
+        return None;
+    }
+    let mut file = rooms.lock().unwrap();
+    let mut next = file.clone();
+    next.rooms
+        .iter_mut()
+        .find(|r| r.id == id && r.server == old)?
+        .server = server.clone();
+    if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
+        eprintln!("could not save room {id}'s new port: {e}");
+        return None;
+    }
+    *file = next;
+    Some(server)
+}
+
+/// Calls `refresh` now (activation), then on every `changed` ping while `stuck()`, until it gives a
+/// server (returned) or `changed` closes with its runner (`None`). Rate limiting is `refresh`'s.
+pub async fn watch_port<F: Future<Output = Option<String>>>(
+    mut changed: watch::Receiver<()>,
+    stuck: impl Fn() -> bool,
+    mut refresh: impl FnMut() -> F,
+) -> Option<String> {
+    let mut check = true;
+    loop {
+        if check && let Some(server) = refresh().await {
+            return Some(server);
+        }
+        changed.changed().await.ok()?;
+        check = stuck();
+    }
 }
 
 /// Sends `text` on the active room's chat slot. No active room (or no runner): `NotConnected`.
@@ -462,9 +533,71 @@ fn start_room(
     if let Some(r) = &next {
         emit_overviews(app.clone(), r.subscribe());
         emit_chat(app.clone(), r.subscribe_chat());
+        let refreshable = file.rooms.iter().any(|room| {
+            room.id == id
+                && room
+                    .web_tracker
+                    .as_ref()
+                    .is_some_and(|t| t.room_id.is_some())
+        });
+        if refreshable {
+            spawn_port_watch(app.clone(), id.to_owned(), r.subscribe());
+        }
     }
     *runner = next;
     Ok(())
+}
+
+/// `test` of the current runner, if it is the one behind `changed`.
+fn current_runner(
+    state: &AppState,
+    changed: &watch::Receiver<()>,
+    test: impl Fn(&RoomRunner) -> bool,
+) -> bool {
+    let runner = state.runner.lock().unwrap();
+    runner
+        .as_ref()
+        .is_some_and(|r| r.subscribe().same_channel(changed) && test(r))
+}
+
+/// Tauri glue (untested; its parts are `watch_port`, `refresh_port` and `start_room`): while the
+/// runner behind `changed` is current, refreshes room `id`'s port on activation and when it is
+/// stuck. A new port restarts the room through `start_room` on a blocking thread (it reads the
+/// keyring) and sets the `PortChanged` notice on the new runner, whose own watch then starts
+/// rate-limited.
+fn spawn_port_watch(app: AppHandle, id: RoomId, changed: watch::Receiver<()>) {
+    tauri::async_runtime::spawn(async move {
+        let state = app.state::<AppState>();
+        let stuck = || current_runner(&state, &changed, RoomRunner::stuck);
+        let refresh = || {
+            refresh_port(
+                &state.config_dir,
+                &state.rooms,
+                &state.port_checked,
+                &id,
+                PORT_CHECK_EVERY,
+            )
+        };
+        let Some(server) = watch_port(changed.clone(), stuck, refresh).await else {
+            return;
+        };
+        let app = app.clone();
+        let restart = tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            let mut file = state.rooms.lock().unwrap();
+            if file.active.as_deref() != Some(id.as_str())
+                || !current_runner(&state, &changed, |_| true)
+            {
+                return; // replaced or disconnected meanwhile: the saved port applies next time
+            }
+            if let Err(e) = start_room(&app, &state, &mut file, &id) {
+                eprintln!("could not restart room {id} on its new port: {e}");
+            } else if let Some(r) = state.runner.lock().unwrap().as_ref() {
+                r.set_notice(RoomNotice::PortChanged { server });
+            }
+        });
+        let _ = restart.await;
+    });
 }
 
 /// Emits the full overview on every change, at most 4 times a second. Ends once the runner's slot
@@ -578,6 +711,7 @@ pub fn run() {
                 secrets: KeyringStore,
                 rooms,
                 runner: Mutex::new(None),
+                port_checked: Mutex::default(),
             });
             // Auto-connect the persisted active room.
             let state = app.state::<AppState>();
@@ -1218,6 +1352,189 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
+    }
+
+    const ROOM_STATUS: &str = "/api/room_status/FakeRoom";
+
+    fn room_status(port: u16) -> String {
+        format!(r#"{{"tracker": "FakeTracker", "last_port": {port}}}"#)
+    }
+
+    /// Hosted room "a" on `server` whose room page is `base`/room/FakeRoom, saved and active.
+    fn hosted_file(dir: &Path, server: &str, base: &str) -> RoomsFile {
+        let mut room = crate::room::tests::hosted(server, base, &["P1", "P3"]);
+        room.id = "a".into();
+        room.web_tracker.as_mut().unwrap().room_id = Some("FakeRoom".into());
+        let file = RoomsFile {
+            active: Some("a".into()),
+            rooms: vec![room],
+            ..Default::default()
+        };
+        rooms::save(&rooms_path(dir), &file).unwrap();
+        file
+    }
+
+    async fn closed_port() -> u16 {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        l.local_addr().unwrap().port()
+    }
+
+    #[tokio::test]
+    async fn stuck_slots_refresh_the_port_once_and_reconnect_there() {
+        use crate::ap::slot::ConnState;
+        use crate::room::PollEvery;
+        use crate::room::tests::{cache_dir, mock, wait_until};
+        let dir = temp_dir("port-refresh");
+        let dead = closed_port().await;
+        let (live, stats) = mock(Duration::ZERO, |_| None).await;
+        let live = live.trim_start_matches("ws://").to_owned();
+        let live_port = live.rsplit(':').next().unwrap().parse().unwrap();
+        let http =
+            crate::webtracker::tests::mock(&[(ROOM_STATUS, &room_status(live_port))], false).await;
+        let file = hosted_file(&dir, &format!("127.0.0.1:{dead}"), &http.base);
+        let start = |room: &Room, pw: &str| {
+            let every = PollEvery {
+                ok: Duration::from_secs(60),
+                err: Duration::from_secs(60),
+            };
+            RoomRunner::start_with(room, pw, &cache_dir("port"), every, |_| {
+                Duration::from_millis(40)
+            })
+        };
+        let runner = start(&file.rooms[0], "");
+        assert!(!runner.stuck(), "connecting is not stuck");
+        let rooms = Mutex::new(file);
+        // Activation was just checked: the next lookup waits for the gap, then for stuck slots.
+        let checked = Mutex::new(HashMap::from([("a".to_owned(), Instant::now())]));
+        let gap = Duration::from_millis(300);
+        let lookups = std::sync::atomic::AtomicUsize::new(0);
+        let server = watch_port(
+            runner.subscribe(),
+            || runner.stuck(),
+            || {
+                lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                refresh_port(&dir, &rooms, &checked, "a", gap)
+            },
+        )
+        .await;
+        assert!(runner.stuck(), "every slot failed 3 times");
+        let o = runner.snapshot();
+        for r in o.slots.iter().filter(|r| r.mine) {
+            assert!(
+                matches!(r.state, ConnState::Reconnecting { attempt, .. } if attempt >= 2),
+                "{r:?}"
+            );
+        }
+        assert!(lookups.into_inner() > 1, "activation, then stuck pings");
+        assert_eq!(server.as_deref(), Some(live.as_str()));
+        assert_eq!(
+            http.seen().iter().filter(|p| *p == ROOM_STATUS).count(),
+            1,
+            "one room_status read"
+        );
+        let mut file = rooms.into_inner().unwrap();
+        assert_eq!(file.rooms[0].server, live);
+        assert_eq!(rooms::load(&rooms_path(&dir)), file);
+
+        // The glue's restart: `start_room` → `activate`, then the notice.
+        drop(runner);
+        let runner = activate(&dir, &mut file, &MemoryStore::default(), "a", start)
+            .unwrap()
+            .unwrap();
+        runner.set_notice(RoomNotice::PortChanged {
+            server: live.clone(),
+        });
+        wait_until("yours reconnect on the new port", || {
+            runner
+                .snapshot()
+                .slots
+                .iter()
+                .filter(|r| r.mine)
+                .all(|r| r.state == ConnState::Connected)
+        })
+        .await;
+        let mut connects = stats.lock().unwrap().connects.clone();
+        connects.sort();
+        assert_eq!(connects, [("P1".to_owned(), 7), ("P3".to_owned(), 7)]);
+        assert_eq!(
+            runner.snapshot().notice,
+            Some(RoomNotice::PortChanged { server: live })
+        );
+    }
+
+    #[tokio::test]
+    async fn port_refresh_needs_a_room_id_waits_its_gap_and_keeps_failures_out() {
+        let dir = temp_dir("port-rules");
+        let http = crate::webtracker::tests::mock(&[], false).await;
+        let checked = Mutex::default();
+        let gap = Duration::from_secs(60);
+
+        // A /tracker/ link (no room_id), or no tracker at all: never looked up.
+        let mut file = hosted_file(&dir, "127.0.0.1:1", &http.base);
+        file.rooms[0].web_tracker.as_mut().unwrap().room_id = None;
+        let rooms = Mutex::new(file);
+        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        rooms.lock().unwrap().rooms[0].web_tracker = None;
+        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert!(http.seen().is_empty());
+
+        // A failed lookup (404) changes nothing, on disk or in memory.
+        let file = hosted_file(&dir, "127.0.0.1:1", &http.base);
+        let before = std::fs::read_to_string(rooms_path(&dir)).unwrap();
+        let rooms = Mutex::new(file.clone());
+        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(http.seen(), [ROOM_STATUS]);
+        assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+        assert_eq!(*rooms.lock().unwrap(), file);
+
+        // Within the gap: no lookup, even with a new port on the page.
+        http.route(ROOM_STATUS, Some(&room_status(2)));
+        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(http.seen().len(), 1);
+
+        // After it: saved.
+        checked.lock().unwrap().clear();
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap).await;
+        assert_eq!(got.as_deref(), Some("127.0.0.1:2"));
+        assert_eq!(rooms.lock().unwrap().rooms[0].server, "127.0.0.1:2");
+        assert_eq!(rooms::load(&rooms_path(&dir)), *rooms.lock().unwrap());
+
+        // The same port again: nothing to save.
+        checked.lock().unwrap().clear();
+        let before = std::fs::read_to_string(rooms_path(&dir)).unwrap();
+        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(http.seen().len(), 3);
+        assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn watch_port_checks_on_start_then_only_when_stuck() {
+        let (tx, rx) = watch::channel(());
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let stuck = std::sync::atomic::AtomicBool::new(false);
+        let watch = watch_port(
+            rx,
+            || stuck.load(std::sync::atomic::Ordering::Relaxed),
+            || {
+                let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                async move { (n == 2).then(|| "h:2".to_owned()) }
+            },
+        );
+        let driver = async {
+            for s in [false, false, true, false, true] {
+                tokio::task::yield_now().await;
+                stuck.store(s, std::sync::atomic::Ordering::Relaxed);
+                tx.send_replace(());
+            }
+        };
+        let (server, ()) = tokio::join!(watch, driver);
+        // Start, then the two stuck pings; the second gives a server.
+        assert_eq!(server.as_deref(), Some("h:2"));
+        assert_eq!(calls.into_inner(), 3);
+        // A closed channel (runner gone) ends the watch.
+        let (tx, rx) = watch::channel(());
+        drop(tx);
+        assert_eq!(watch_port(rx, || true, || async { None }).await, None);
     }
 
     #[test]

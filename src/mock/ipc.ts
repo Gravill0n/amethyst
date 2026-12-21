@@ -55,6 +55,7 @@ export type MockState = {
 	active: string | null;
 	noKeyring: boolean;
 	banner: Overview["banner"];
+	notice: Overview["notice"];
 	ticks: number;
 	nextId: number;
 	/** The chat slot is reconnecting: send_chat fails. */
@@ -164,6 +165,7 @@ const SEED_CHAT: ChatLine[] = [
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
+ * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -194,6 +196,10 @@ export function seedMock(params: URLSearchParams): MockState {
 		active: params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null,
 		noKeyring: params.get("mockNoKeyring") === "1",
 		banner: BANNERS.includes(banner) ? banner : null,
+		notice:
+			params.get("mockPortChanged") === "1"
+				? { kind: "PortChanged", detail: { server: "archipelago.gg:38282" } }
+				: null,
 		ticks: 0,
 		nextId: rooms.length + 1,
 		chatDown: params.get("mockChatDown") === "1",
@@ -240,6 +246,7 @@ export function createMock(
 			room_id: room.id,
 			seed_name: room.seed_name,
 			banner: s.banner,
+			notice: s.notice,
 			chat_slot: chat,
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
 			slots: (s.banner === "PasswordUnavailable" ? [] : room.slots).map(

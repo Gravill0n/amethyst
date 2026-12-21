@@ -60,6 +60,8 @@
 	"overview_disconnect_failed": "Could not disconnect.",
 	"overview_banner_password_rejected": "Password rejected: remove this room and add it again.",
 	"overview_banner_web_tracker_unavailable": "The web tracker can't be reached. Other players' rows show their last known values.",
+	"overview_notice_port_changed": "Port changed: now {server}",
+	"overview_notice_dismiss": "Dismiss",
 	"overview_banner_password_unavailable": "Password unavailable: the system keyring could not be read, so nothing is connected. Unlock the keyring, then open the room again.",
 	"overview_col_player": "Player",
 	"overview_col_game": "Game",

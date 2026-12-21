@@ -56,6 +56,7 @@ test("schemas accept the Rust serde shapes", () => {
 			room_id: "r",
 			seed_name: "s",
 			banner: "PasswordUnavailable",
+			notice: { kind: "PortChanged", detail: { server: "h:2" } },
 			chat_slot: "P1",
 			slots: [row],
 		}).slots[0],

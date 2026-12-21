@@ -149,23 +149,27 @@ pub(crate) fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-/// Runs `cfg`'s slot until it is refused or `cancel` completes. Every status update pings
-/// `changed`. Each attempt holds a `gate` permit from connecting until `Connected` or failure, which
-/// caps concurrent handshakes.
+/// [`backoff`] jittered from the clock: the production retry delay.
+pub fn jittered(attempt: u32) -> Duration {
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .unwrap_or_default()
+        .subsec_nanos();
+    backoff(attempt, nanos.into())
+}
+
+/// Runs `cfg`'s slot until it is refused or `cancel` completes, waiting `delay(attempt)` between
+/// attempts. Every status update pings `changed`. Each attempt holds a `gate` permit from
+/// connecting until `Connected` or failure, which caps concurrent handshakes.
 pub fn spawn_slot(
     cfg: SlotConfig,
     shared: Shared,
     changed: watch::Sender<()>,
     gate: Arc<Semaphore>,
     cancel: impl Future<Output = ()> + Send + 'static,
+    delay: fn(u32) -> Duration,
 ) -> JoinHandle<()> {
-    tokio::spawn(run_slot(cfg, shared, changed, gate, cancel, |n| {
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos();
-        backoff(n, nanos.into())
-    }))
+    tokio::spawn(run_slot(cfg, shared, changed, gate, cancel, delay))
 }
 
 async fn run_slot(
@@ -575,6 +579,7 @@ pub(crate) mod tests {
             watch::channel(()).0,
             Arc::new(Semaphore::new(4)),
             std::future::pending(),
+            jittered,
         );
         let bob = wait_for(&shared, "Bob", |s| s.goal_status == Some(30)).await;
         assert_eq!(bob.state, ConnState::Connecting, "only the goal is written");

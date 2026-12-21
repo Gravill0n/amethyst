@@ -316,3 +316,37 @@ test("hosted room: web tracker rows, summary and banner, EN and FR", async ({
 	);
 	expect(errors).toEqual([]);
 });
+
+test("hosted room: port changed notice, EN and FR, dismissible", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockPortChanged=1",
+	);
+	await expect(slotRows(page)).toHaveCount(12);
+	const notice = page.getByRole("status").filter({ hasText: "Port" });
+	await expect(notice).toHaveText("Port changed: now archipelago.gg:38282");
+	await expect(notice).toHaveAttribute("aria-live", "polite");
+	// One tick later the table is still live and the notice still there.
+	const before = await done(page, /^Gravi_Zelda/);
+	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
+	await expect(notice).toBeVisible();
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(notice).toHaveText(
+		"Port modifié : désormais archipelago.gg:38282",
+	);
+	await expect(slotRows(page)).toHaveCount(12);
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "Fermer" }).click();
+	await expect(page.getByText(/Port modifié/)).toHaveCount(0);
+	await expect(slotRows(page)).toHaveCount(12);
+	expect(errors).toEqual([]);
+});

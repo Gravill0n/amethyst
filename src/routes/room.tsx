@@ -1,5 +1,12 @@
 import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, TriangleAlert, Unplug } from "lucide-react";
+import {
+	ArrowDown,
+	ArrowUp,
+	Info,
+	TriangleAlert,
+	Unplug,
+	X,
+} from "lucide-react";
 import { useEffect, useState } from "react";
 import {
 	activateRoom,
@@ -151,6 +158,8 @@ export function RoomOverview() {
 	const [now, setNow] = useState(Date.now);
 	const [error, setError] = useState<string | null>(null);
 	const [sort, setSort] = useState(() => loadSort());
+	/** The notice server the user dismissed; a newer notice shows again. */
+	const [dismissed, setDismissed] = useState<string | null>(null);
 	// Events are newer than the loader's snapshot; ignore another room's.
 	const o = live?.room_id === id ? live : loaded;
 
@@ -185,6 +194,8 @@ export function RoomOverview() {
 	}
 
 	const locale = getLocale();
+	const notice =
+		o.notice && o.notice.detail.server !== dismissed ? o.notice : null;
 	const sorted = sortRows(o.slots, sort.key, sort.dir);
 	const groups = [
 		{ label: m.overview_group_mine(), rows: sorted.filter((s) => s.mine) },
@@ -246,6 +257,27 @@ export function RoomOverview() {
 						</p>
 					),
 			)}
+
+			<div role="status" aria-live="polite">
+				{notice && (
+					<p className="mb-4 flex items-center gap-2 rounded border border-sky-300 bg-sky-50 p-3 text-sm">
+						<Info aria-hidden size={16} />
+						<span className="grow">
+							{m.overview_notice_port_changed({
+								server: notice.detail.server,
+							})}
+						</span>
+						<button
+							type="button"
+							onClick={() => setDismissed(notice.detail.server)}
+							aria-label={m.overview_notice_dismiss()}
+							className="rounded p-1 hover:bg-sky-100"
+						>
+							<X aria-hidden size={16} />
+						</button>
+					</p>
+				)}
+			</div>
 
 			<div className="grid gap-4 min-[1100px]:grid-cols-[minmax(0,1fr)_24rem] min-[1100px]:items-start">
 				<div className="min-w-0 overflow-x-auto">

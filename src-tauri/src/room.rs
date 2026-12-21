@@ -15,7 +15,8 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, now_ms, spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, jittered, now_ms,
+    spawn_slot,
 };
 use crate::rooms::{ProbeSlot, Room, RoomId};
 use crate::webtracker::{self, WebTracker};
@@ -40,6 +41,9 @@ const POLL: PollEvery = PollEvery {
 
 /// Failed polls in a row that raise [`RoomBanner::WebTrackerUnavailable`].
 const POLL_FAILURES: u32 = 3;
+
+/// Failed reconnects in a row, on every connection of the room, that make it [`RoomRunner::stuck`].
+const STUCK_AFTER: u32 = 3;
 
 /// Serialised as a plain string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -79,11 +83,21 @@ pub enum RoomBanner {
     WebTrackerUnavailable,
 }
 
+/// Room news shown beside any banner. Serialised as `{"kind": "PortChanged", "detail": {"server"}}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum RoomNotice {
+    /// The room page reported a new port: the room was saved and restarted on `server`.
+    PortChanged { server: String },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Overview {
     pub room_id: RoomId,
     pub seed_name: String,
     pub banner: Option<RoomBanner>,
+    /// Set for the runner's lifetime by [`RoomRunner::set_notice`]; the UI may dismiss it.
+    pub notice: Option<RoomNotice>,
     /// The slot whose connection carries the room's chat; null with none of yours.
     pub chat_slot: Option<String>,
     pub slots: Vec<SlotRow>,
@@ -157,6 +171,8 @@ pub struct RoomRunner {
     seed_name: String,
     /// Each slot and whether it is yours, in the room's order.
     slots: Vec<(ProbeSlot, bool)>,
+    /// Hosted: only your slots connect.
+    hosted: bool,
     shared: Shared,
     changed: watch::Receiver<()>,
     /// Name of the slot with the text connection, and its outbound queue.
@@ -164,6 +180,7 @@ pub struct RoomRunner {
     chat: watch::Receiver<ChatBuffer>,
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
+    notice: Mutex<Option<RoomNotice>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -175,10 +192,17 @@ impl RoomRunner {
     /// With `room.web_tracker`, only your slots connect; one task polls the tracker API for the
     /// others. Their rows stay `Connecting` until the first successful poll.
     pub fn start(room: &Room, password: &str, cache_dir: &Path) -> Self {
-        Self::start_with(room, password, cache_dir, POLL)
+        Self::start_with(room, password, cache_dir, POLL, jittered)
     }
 
-    fn start_with(room: &Room, password: &str, cache_dir: &Path, every: PollEvery) -> Self {
+    /// [`Self::start`] with the tracker poll intervals and the reconnect delay given.
+    pub(crate) fn start_with(
+        room: &Room,
+        password: &str,
+        cache_dir: &Path,
+        every: PollEvery,
+        delay: fn(u32) -> Duration,
+    ) -> Self {
         let slots: Vec<(ProbeSlot, bool)> = room
             .slots
             .iter()
@@ -235,6 +259,7 @@ impl RoomRunner {
                     tx.clone(),
                     gate.clone(),
                     std::future::pending(),
+                    delay,
                 )
             })
             .collect();
@@ -259,13 +284,36 @@ impl RoomRunner {
             room_id: room.id.clone(),
             seed_name: room.seed_name.clone(),
             slots,
+            hosted: room.web_tracker.is_some(),
             shared,
             changed,
             chat_slot,
             chat,
             tracker_down,
+            notice: Mutex::new(None),
             tasks,
         }
+    }
+
+    /// Shown in every later [`Self::snapshot`].
+    pub fn set_notice(&self, notice: RoomNotice) {
+        *self.notice.lock().unwrap() = Some(notice);
+    }
+
+    /// True when every slot this runner connects (yours only, for a hosted room) is reconnecting
+    /// after [`STUCK_AFTER`] failures in a row. False with no connection at all.
+    pub fn stuck(&self) -> bool {
+        let map = self.shared.lock().unwrap();
+        let states: Vec<_> = self
+            .slots
+            .iter()
+            .filter(|(_, mine)| *mine || !self.hosted)
+            .map(|(s, _)| map.get(&s.name).map(|s| &s.state))
+            .collect();
+        !states.is_empty()
+            && states.iter().all(|st| {
+                matches!(st, Some(ConnState::Reconnecting { attempt, .. }) if attempt + 1 >= STUCK_AFTER)
+            })
     }
 
     /// Closes every connection. Idempotent; dropping the runner does the same.
@@ -348,6 +396,7 @@ impl RoomRunner {
             room_id: self.room_id.clone(),
             seed_name: self.seed_name.clone(),
             banner,
+            notice: self.notice.lock().unwrap().clone(),
             chat_slot: self.chat_slot.as_ref().map(|(n, _)| n.clone()),
             slots,
         }
@@ -415,7 +464,7 @@ impl Drop for RoomRunner {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::ap::slot::tests::{data_package, room_info};
     use futures_util::{SinkExt, StreamExt};
@@ -425,13 +474,13 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message;
 
     #[derive(Default, Debug)]
-    struct Stats {
+    pub(crate) struct Stats {
         /// Accepted connections not yet answered Connected/refused.
         handshaking: usize,
         max_handshaking: usize,
         open: usize,
         /// `(name, items_handling)` of every Connect.
-        connects: Vec<(String, i64)>,
+        pub(crate) connects: Vec<(String, i64)>,
         /// `(name, tags)` of every Connect.
         tags: Vec<(String, Value)>,
         /// Text of every Say.
@@ -464,7 +513,7 @@ mod tests {
 
     /// Mock AP server: answers GetDataPackage, Get, and Connect (after `delay`, refused with
     /// `refuse(name)` if some), Connected with one item from P2.
-    async fn mock(
+    pub(crate) async fn mock(
         delay: Duration,
         refuse: fn(&str) -> Option<&'static str>,
     ) -> (String, Arc<Mutex<Stats>>) {
@@ -537,7 +586,7 @@ mod tests {
         ])
     }
 
-    fn room(server: &str, mine: &[&str]) -> Room {
+    pub(crate) fn room(server: &str, mine: &[&str]) -> Room {
         Room {
             id: "r1".into(),
             name: "Weekly".into(),
@@ -562,7 +611,7 @@ mod tests {
     const LIVE: &str = "/api/tracker/FakeTracker";
 
     /// Hosted variant of [`room`], reading the tracker API at `base`.
-    fn hosted(server: &str, base: &str, mine: &[&str]) -> Room {
+    pub(crate) fn hosted(server: &str, base: &str, mine: &[&str]) -> Room {
         Room {
             web_tracker: Some(WebTracker {
                 base: base.into(),
@@ -605,13 +654,13 @@ mod tests {
         http.seen().iter().filter(|p| *p == path).count()
     }
 
-    fn cache_dir(name: &str) -> std::path::PathBuf {
+    pub(crate) fn cache_dir(name: &str) -> std::path::PathBuf {
         let d = std::env::temp_dir().join(format!("amethyst-room-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
 
-    async fn wait_until(what: &str, ok: impl Fn() -> bool) {
+    pub(crate) async fn wait_until(what: &str, ok: impl Fn() -> bool) {
         let start = Instant::now();
         while !ok() {
             assert!(
@@ -828,6 +877,7 @@ mod tests {
             "",
             &cache_dir("hosted"),
             every,
+            jittered,
         );
         let changed = runner.subscribe();
         wait_until("settled", || {
@@ -904,6 +954,7 @@ mod tests {
             "",
             &cache_dir("hosted-fail"),
             every,
+            jittered,
         );
         wait_until("totals retried", || requests(&http, STATIC) == 2).await;
         assert_eq!(runner.snapshot().slots[1].state, ConnState::Connecting);
@@ -961,12 +1012,16 @@ mod tests {
             room_id: "r".into(),
             seed_name: "s".into(),
             banner: Some(RoomBanner::PasswordUnavailable),
+            notice: Some(RoomNotice::PortChanged {
+                server: "h:2".into(),
+            }),
             chat_slot: Some("P1".into()),
             slots: vec![row],
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
             json!({"room_id": "r", "seed_name": "s", "banner": "PasswordUnavailable",
+                "notice": {"kind": "PortChanged", "detail": {"server": "h:2"}},
                 "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},

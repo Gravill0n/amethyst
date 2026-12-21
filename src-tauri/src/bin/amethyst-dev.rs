@@ -690,6 +690,7 @@ mod tests {
             room_id: "dev".into(),
             seed_name: "S".into(),
             banner: None,
+            notice: None,
             chat_slot: None,
             slots,
         }

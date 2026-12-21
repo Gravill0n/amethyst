@@ -60,6 +60,8 @@
 	"overview_disconnect_failed": "Impossible de se déconnecter.",
 	"overview_banner_password_rejected": "Mot de passe refusé : supprimez ce salon et ajoutez-le de nouveau.",
 	"overview_banner_web_tracker_unavailable": "Le suivi web est injoignable. Les lignes des autres joueurs affichent leurs dernières valeurs connues.",
+	"overview_notice_port_changed": "Port modifié : désormais {server}",
+	"overview_notice_dismiss": "Fermer",
 	"overview_banner_password_unavailable": "Mot de passe indisponible : le trousseau système n'a pas pu être lu, rien n'est connecté. Déverrouillez le trousseau, puis rouvrez le salon.",
 	"overview_col_player": "Joueur",
 	"overview_col_game": "Jeu",

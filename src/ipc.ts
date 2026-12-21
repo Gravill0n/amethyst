@@ -86,6 +86,13 @@ export const Overview = z.object({
 	banner: z
 		.enum(["PasswordRejected", "PasswordUnavailable", "WebTrackerUnavailable"])
 		.nullable(),
+	/** Room news beside the banner, set until the room restarts. */
+	notice: z
+		.object({
+			kind: z.literal("PortChanged"),
+			detail: z.object({ server: z.string() }),
+		})
+		.nullable(),
 	/** The slot whose connection carries the room's chat; null with none of yours. */
 	chat_slot: z.string().nullable(),
 	slots: z.array(SlotRow),
