@@ -94,9 +94,14 @@ export function Alert({ text }: { text: string | null }) {
 
 /**
  * The room page URL and what it resolved to. Resolving fills `server` when the
- * field is empty or still holds a previous fill.
+ * field is empty, still holds a previous fill, or still holds `saved` (the edit
+ * screen's stored server).
  */
-export function useRoomPage(server: string, setServer: (s: string) => void) {
+export function useRoomPage(
+	server: string,
+	setServer: (s: string) => void,
+	saved = "",
+) {
 	const [roomUrl, setRoomUrl] = useState("");
 	const [page, setPage] = useState<RoomPage | null>(null);
 	const [pageError, setPageError] = useState<WebTrackerError | null>(null);
@@ -129,7 +134,10 @@ export function useRoomPage(server: string, setServer: (s: string) => void) {
 		setPage(res.value);
 		const filled = res.value.server;
 		// Never overwrite what the user typed: only an empty or auto-filled field.
-		if (!filled || (server.trim() && server !== autoServer.current))
+		if (
+			!filled ||
+			(server.trim() && server !== autoServer.current && server !== saved)
+		)
 			return null;
 		autoServer.current = filled;
 		setServer(filled);
@@ -222,10 +230,12 @@ export function PasswordField({
 	value,
 	onChange,
 	placeholder,
+	disabled,
 }: {
 	value: string;
 	onChange: (v: string) => void;
 	placeholder?: string;
+	disabled?: boolean;
 }) {
 	return (
 		<div>
@@ -239,6 +249,7 @@ export function PasswordField({
 				value={value}
 				onChange={(e) => onChange(e.target.value)}
 				placeholder={placeholder}
+				disabled={disabled}
 				className={input}
 			/>
 		</div>

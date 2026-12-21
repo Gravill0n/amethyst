@@ -214,6 +214,14 @@ export function RoomOverview() {
 					<Link to="/" className="text-sm underline">
 						{m.rooms_back()}
 					</Link>
+					<Link
+						to="/room/$id/edit"
+						params={{ id }}
+						search={{ from: "room" }}
+						className="text-sm underline"
+					>
+						{m.overview_edit()}
+					</Link>
 					<button
 						type="button"
 						onClick={disconnect}

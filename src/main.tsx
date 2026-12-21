@@ -9,11 +9,12 @@ import {
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
-import { listRooms } from "./ipc.ts";
+import { getRoom, listRooms } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { loadOverview, RoomOverview } from "./routes/room.tsx";
+import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 
@@ -70,8 +71,28 @@ const roomRoute = createRoute({
 	),
 });
 
+const editRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/room/$id/edit",
+	validateSearch: validateEditSearch,
+	loader: ({ params }) => getRoom(params.id),
+	// Never prefill the form from a cached copy of a room that was edited since.
+	gcTime: 0,
+	component: RoomEditScreen,
+	errorComponent: () => (
+		<p role="alert" className="p-4">
+			{m.edit_load_failed()}
+		</p>
+	),
+});
+
 const router = createRouter({
-	routeTree: rootRoute.addChildren([roomsRoute, setupRoute, roomRoute]),
+	routeTree: rootRoute.addChildren([
+		roomsRoute,
+		setupRoute,
+		roomRoute,
+		editRoute,
+	]),
 });
 
 declare module "@tanstack/react-router" {

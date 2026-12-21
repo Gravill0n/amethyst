@@ -158,6 +158,7 @@ const SEED_CHAT: ChatLine[] = [
  * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
  * unavailable keyring. update_room with password Set "nokeyring" gives SecretStoreUnavailable.
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
+ * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
@@ -171,7 +172,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			name: `Room ${i + 1}`,
 			server: `archipelago.gg:3828${i}`,
 			has_password: i % 2 === 0,
-			known_slot: MY_SLOTS[0],
+			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
 			my_slots: MY_SLOTS,
 			slots: SLOTS,

@@ -116,6 +116,14 @@ export function RoomList() {
 							>
 								{m.rooms_open()}
 							</Link>
+							<Link
+								to="/room/$id/edit"
+								params={{ id: room.id }}
+								aria-label={m.rooms_edit_room({ name: room.name })}
+								className={secondary}
+							>
+								{m.rooms_edit()}
+							</Link>
 							<button
 								type="button"
 								aria-label={m.rooms_delete_room({ name: room.name })}
