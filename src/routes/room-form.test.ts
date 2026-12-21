@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { serverIssue } from "./room-new.tsx";
+import { serverIssue } from "./room-form.tsx";
 
 test("server accepts host:port and ws(s) URLs", () => {
 	for (const s of [
