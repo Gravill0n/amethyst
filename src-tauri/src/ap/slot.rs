@@ -10,18 +10,24 @@
 //! `on_client_status_change`): it sends `SetReply` for `f"_read_client_status_{team}_{slot}"` to
 //! every client that `SetNotify`'d that key. Full slots therefore `SetNotify` + `Get` these keys
 //! (see [`Session::watch_client_status`]) and write the answer into the matching roster entry.
+//!
+//! The room's one text connection (see [`TextLink`]) also keeps the chat buffer and `last_sent`:
+//! `ItemSend` is broadcast to the whole team (`MultiServer.py` `broadcast_team`), so that one
+//! connection sees every slot's sends.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use serde::Serialize;
-use tokio::sync::{Semaphore, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
 use super::net::{self, NetError};
+use super::print::ChatLine;
+use super::protocol::ClientMessage;
 use super::session::{HandlerEvent, Session};
 
 /// Connection state of one slot. Serialised as `{"kind": "Connecting"}`,
@@ -62,12 +68,57 @@ pub struct SlotStatus {
     pub items_received: usize,
     /// Full slots only.
     pub last_item: Option<LastItem>,
+    /// Unix ms of the slot's last `ItemSend` (self-finds included), seen by the text connection.
+    pub last_sent: Option<u64>,
 }
 
 /// Every slot's status, keyed by slot name. The caller creates the entries.
 pub type Shared = Arc<Mutex<BTreeMap<String, SlotStatus>>>;
 
-#[derive(Debug, Clone)]
+/// Chat buffer size, in lines.
+pub const CHAT_LINES: usize = 500;
+
+/// One chat line with its per-runner `id` and unix-ms arrival `time`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ChatEntry {
+    pub id: u64,
+    pub time: u64,
+    pub line: ChatLine,
+}
+
+/// The newest [`CHAT_LINES`] lines. `next_id` keeps counting across reconnects.
+#[derive(Debug, Clone, Default)]
+pub struct ChatBuffer {
+    pub next_id: u64,
+    pub lines: VecDeque<ChatEntry>,
+}
+
+impl ChatBuffer {
+    fn push(&mut self, line: ChatLine, time: u64) {
+        if self.lines.len() == CHAT_LINES {
+            self.lines.pop_front();
+        }
+        self.lines.push_back(ChatEntry {
+            id: self.next_id,
+            time,
+            line,
+        });
+        self.next_id += 1;
+    }
+}
+
+/// What the room's text connection (full slots only) needs on top of its config.
+#[derive(Debug)]
+pub struct TextLink {
+    /// The user's slot numbers, for `mine` marks.
+    pub mine: BTreeSet<i64>,
+    /// Every chat line is pushed here.
+    pub chat: watch::Sender<ChatBuffer>,
+    /// Packets to send (`Say`). Anything still queued when a connection starts is dropped.
+    pub outbound: mpsc::Receiver<ClientMessage>,
+}
+
+#[derive(Debug)]
 pub struct SlotConfig {
     pub server: String,
     pub name: String,
@@ -75,6 +126,8 @@ pub struct SlotConfig {
     /// Full Tracker connection (items, data package, goal statuses); else status-only.
     pub full: bool,
     pub cache_dir: PathBuf,
+    /// Some: the text connection (no `NoText`). Full slots only.
+    pub text: Option<TextLink>,
 }
 
 /// A connection that lasted this long resets the backoff.
@@ -137,6 +190,13 @@ async fn run_slot(
     } else {
         Session::status_only(&cfg.name, &cfg.password, &uuid)
     };
+    let (chat, mut outbound) = match cfg.text {
+        Some(t) => {
+            session = session.with_text(t.mine);
+            (Some(t.chat), Some(t.outbound))
+        }
+        None => (None, None),
+    };
     let mut tracker = Tracker {
         full: cfg.full,
         ..Tracker::default()
@@ -148,14 +208,23 @@ async fn run_slot(
             p = gate.clone().acquire_owned() => Some(p.expect("the gate is never closed")),
             () = cancel.as_mut() => return,
         };
+        // Never send what was queued for an earlier connection.
+        if let Some(rx) = &mut outbound {
+            while rx.try_recv().is_ok() {}
+        }
         let res = net::run(
             &cfg.server,
             &mut session,
+            outbound.as_mut(),
             |s, ev| {
                 if matches!(ev, HandlerEvent::Clear(_)) {
                     permit = None;
                 }
-                tracker.apply(&mut shared.lock().unwrap(), &cfg.name, s, ev, now_ms());
+                let now = now_ms();
+                if let (HandlerEvent::Print(line), Some(chat)) = (ev, &chat) {
+                    chat.send_modify(|c| c.push(line.clone(), now));
+                }
+                tracker.apply(&mut shared.lock().unwrap(), &cfg.name, s, ev, now);
                 changed.send_replace(());
             },
             cancel.as_mut(),
@@ -263,6 +332,15 @@ impl Tracker {
                 }
                 return;
             }
+            HandlerEvent::Print(line) => {
+                let sender = line
+                    .item_send
+                    .and_then(|(from, _)| slot.slot_info.get(&from));
+                if let Some(entry) = sender.and_then(|p| map.get_mut(&p.name)) {
+                    entry.last_sent = Some(now);
+                }
+                return;
+            }
             _ => {}
         }
         let checked = slot.checked.len();
@@ -364,6 +442,7 @@ pub(crate) mod tests {
             password: String::new(),
             full,
             cache_dir,
+            text: None,
         }
     }
 
@@ -566,19 +645,106 @@ pub(crate) mod tests {
         task.abort();
     }
 
+    fn chat_line(n: usize) -> Value {
+        json!({"cmd": "PrintJSON", "type": "Chat", "slot": 2, "team": 0, "message": n.to_string(),
+            "data": [{"text": format!("Bob: {n}")}]})
+    }
+
+    fn item_send(from: i64, to: i64) -> Value {
+        json!({"cmd": "PrintJSON", "type": "ItemSend", "receiving": to,
+            "item": {"item": 13, "location": 9, "player": from, "flags": 0},
+            "data": [{"text": from.to_string(), "type": "player_id"}, {"text": " sent an item"}]})
+    }
+
+    #[tokio::test]
+    async fn text_slot_keeps_newest_chat_lines_and_last_sent_across_a_reconnect() {
+        // Connection 0: 300 lines, then Bob (2) sends to Alice (1), then the socket drops.
+        // Connection 1: 300 more lines, then Alice finds her own item.
+        let (addr, seen) = mock(|conn, p| match p["cmd"].as_str().unwrap() {
+            "GetDataPackage" => Some(vec![data_package()]),
+            "Connect" => {
+                let mut v = vec![connected(1)];
+                v.extend((0..300).map(|n| chat_line(conn * 300 + n)));
+                v.push(if conn == 0 {
+                    item_send(2, 1)
+                } else {
+                    item_send(1, 1)
+                });
+                Some(v)
+            }
+            "Get" if conn == 0 => None,
+            "Get" => Some(vec![json!({"cmd": "Retrieved", "keys": {}})]),
+            _ => Some(vec![]),
+        })
+        .await;
+        let shared = shared(&["Alice", "Bob"]);
+        let (chat, chat_rx) = watch::channel(ChatBuffer::default());
+        let (_say, outbound) = mpsc::channel(1);
+        let mut cfg = cfg(&addr, "Alice", true);
+        cfg.text = Some(TextLink {
+            mine: BTreeSet::from([1]),
+            chat,
+            outbound,
+        });
+        let task = tokio::spawn(run_slot(
+            cfg,
+            shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
+            std::future::pending(),
+            |_| Duration::from_millis(1),
+        ));
+        let alice = wait_for(&shared, "Alice", |s| s.last_sent.is_some()).await;
+        let bob = shared.lock().unwrap()["Bob"].clone();
+        assert!(bob.last_sent.is_some_and(|t| t <= alice.last_sent.unwrap()));
+        let buf = chat_rx.borrow().clone();
+        assert_eq!(buf.next_id, 602);
+        assert_eq!(buf.lines.len(), CHAT_LINES);
+        let ids: Vec<u64> = buf.lines.iter().map(|e| e.id).collect();
+        assert_eq!(ids, (102..602).collect::<Vec<_>>());
+        assert_eq!(buf.lines[0].line.parts[0].text, "Bob: 102");
+        assert_eq!(buf.lines[499].line.item_send, Some((1, 1)));
+        assert!(buf.lines.iter().all(|e| e.time > 0));
+        // Both connections were text connections.
+        let tags: Vec<Value> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p["cmd"] == "Connect")
+            .map(|(_, p)| p["tags"].clone())
+            .collect();
+        assert_eq!(tags, [json!(["Tracker"]), json!(["Tracker"])]);
+        task.abort();
+    }
+
+    #[test]
+    fn item_send_sets_last_sent_of_the_sender() {
+        let (map, _) = track(&[
+            json!([data_package()]),
+            json!([connected(1)]),
+            json!([item_send(2, 1)]),
+        ]);
+        assert_eq!(map["Bob"].last_sent, Some(3));
+        assert_eq!(map["Alice"].last_sent, None);
+    }
+
     fn frame(packets: Value) -> String {
         packets.to_string()
     }
 
     /// Feeds `frames` through a watching full session for Alice and the tracker.
     fn track(frames: &[Value]) -> (BTreeMap<String, SlotStatus>, Vec<Option<u64>>) {
-        let mut session =
-            Session::new("Alice", "", "u", cfg("", "track", true).cache_dir).watch_client_status();
+        let mut session = Session::new("Alice", "", "u", cfg("", "track", true).cache_dir)
+            .watch_client_status()
+            .with_text(BTreeSet::from([1]));
         let mut tracker = Tracker {
             full: true,
             ..Tracker::default()
         };
-        let mut map = BTreeMap::from([("Alice".to_owned(), SlotStatus::default())]);
+        let mut map = BTreeMap::from([
+            ("Alice".to_owned(), SlotStatus::default()),
+            ("Bob".to_owned(), SlotStatus::default()),
+        ]);
         let mut activity = Vec::new();
         for (t, f) in (1u64..).zip(frames) {
             session

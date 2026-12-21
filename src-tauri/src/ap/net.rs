@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
+use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{self, Message};
 use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
@@ -46,26 +47,29 @@ impl NetError {
 }
 
 /// Connects to `server`, feeds every server packet to `session`, sends what it answers and hands
-/// each event to `on_event` (with the session as it is after that packet). Runs until the
-/// connection ends (an error) or `cancel` completes (`Ok`).
+/// each event to `on_event` (with the session as it is after that packet). Packets from
+/// `outbound` are sent as they come. Runs until the connection ends (an error) or `cancel`
+/// completes (`Ok`).
 pub async fn run(
     server: &str,
     session: &mut Session,
+    outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
     on_event: impl FnMut(&Session, &HandlerEvent),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
-    run_with_idle(server, session, IDLE_TIMEOUT, on_event, cancel).await
+    run_with_idle(server, session, outbound, IDLE_TIMEOUT, on_event, cancel).await
 }
 
 async fn run_with_idle(
     server: &str,
     session: &mut Session,
+    outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
     idle: Duration,
     on_event: impl FnMut(&Session, &HandlerEvent),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
     tokio::select! {
-        r = pump(server, session, idle, on_event) => r,
+        r = pump(server, session, outbound, idle, on_event) => r,
         () = cancel => Ok(()),
     }
 }
@@ -73,12 +77,30 @@ async fn run_with_idle(
 async fn pump(
     server: &str,
     session: &mut Session,
+    mut outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
     idle: Duration,
     mut on_event: impl FnMut(&Session, &HandlerEvent),
 ) -> Result<(), NetError> {
     let mut ws = connect(server).await?;
+    let mut deadline = tokio::time::Instant::now() + idle;
     loop {
-        let text = match tokio::time::timeout(idle, ws.next()).await {
+        // Both branches are cancel-safe: `next` and `recv` keep their state in the stream.
+        let next = tokio::select! {
+            n = tokio::time::timeout_at(deadline, ws.next()) => n,
+            Some(msg) = async {
+                match outbound.as_deref_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                ws.send(Message::text(encode_frame(&[msg])))
+                    .await
+                    .map_err(io)?;
+                continue;
+            }
+        };
+        deadline = tokio::time::Instant::now() + idle;
+        let text = match next {
             Err(_) => return Err(NetError::Idle),
             Ok(None | Some(Ok(Message::Close(_)))) => return Err(NetError::Closed),
             Ok(Some(Err(e))) => return Err(io(e)),
@@ -263,6 +285,7 @@ mod tests {
         let res = run_with_idle(
             &format!("ws://{addr}"),
             &mut session,
+            None,
             Duration::from_millis(300),
             |s, e| {
                 assert!(s.slot().is_some() || matches!(e, HandlerEvent::Clear(_)));
@@ -285,6 +308,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn outbound_packets_are_sent_as_they_come() {
+        let (addr, server) = mock_server(
+            |p| match p["cmd"].as_str().unwrap() {
+                "Connect" => Some(vec![connected()]),
+                _ => None,
+            },
+            room_info(),
+        )
+        .await;
+        let (tx, mut rx) = mpsc::channel(1);
+        let mut session = Session::status_only("Test_Slot", "", "0123");
+        let err = run(
+            &format!("ws://{addr}"),
+            &mut session,
+            Some(&mut rx),
+            |_, e| {
+                if matches!(e, HandlerEvent::Clear(_)) {
+                    tx.try_send(ClientMessage::Say { text: "hi".into() })
+                        .unwrap();
+                }
+            },
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, NetError::Closed);
+        let seen = server.await.unwrap();
+        assert_eq!(seen[1], json!({"cmd": "Say", "text": "hi"}));
+        assert_eq!(seen.len(), 2);
+    }
+
+    #[tokio::test]
     async fn refusal_is_terminal_with_reasons() {
         let (addr, server) = mock_server(
             |p| {
@@ -302,6 +357,7 @@ mod tests {
         let err = run(
             &format!("ws://{addr}"),
             &mut session,
+            None,
             |_, _| {},
             std::future::pending(),
         )
@@ -320,6 +376,7 @@ mod tests {
         let err = run(
             &format!("ws://{addr}"),
             &mut session,
+            None,
             |_, _| {},
             std::future::pending(),
         )
@@ -337,6 +394,7 @@ mod tests {
         let err = run_with_idle(
             &format!("ws://{addr}"),
             &mut session,
+            None,
             Duration::from_millis(100),
             |_, _| {},
             std::future::pending(),
@@ -355,6 +413,7 @@ mod tests {
         let res = run(
             &format!("ws://{addr}"),
             &mut session,
+            None,
             |_, _| {},
             tokio::time::sleep(Duration::from_millis(100)),
         )
@@ -368,7 +427,7 @@ mod tests {
         let (addr, server) =
             mock_server(|p| (p["cmd"] != "Connect").then(Vec::new), room_info()).await;
         let mut session = Session::status_only("Test_Slot", "", "0123");
-        let err = run(&addr, &mut session, |_, _| {}, std::future::pending())
+        let err = run(&addr, &mut session, None, |_, _| {}, std::future::pending())
             .await
             .unwrap_err();
         assert_eq!(err, NetError::Closed);

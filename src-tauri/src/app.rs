@@ -200,6 +200,7 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
         room_id: room.id.clone(),
         seed_name: room.seed_name.clone(),
         banner: Some(RoomBanner::PasswordUnavailable),
+        chat_slot: None,
         slots: vec![],
     })
 }

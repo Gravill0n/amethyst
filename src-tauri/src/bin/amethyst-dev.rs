@@ -684,6 +684,7 @@ mod tests {
             last_activity: None,
             items_received: None,
             last_item: None,
+            last_sent: None,
         }
     }
 
@@ -692,6 +693,7 @@ mod tests {
             room_id: "dev".into(),
             seed_name: "S".into(),
             banner: None,
+            chat_slot: None,
             slots,
         }
     }
