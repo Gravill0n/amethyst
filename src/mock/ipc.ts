@@ -258,9 +258,6 @@ export function createMock(
 						checked,
 						total,
 						goal_status: i === 7 ? null : i === 5 ? 30 : 20,
-						last_activity: checked > 0 ? now - i * 60_000 : null,
-						items_received: mine ? 40 + s.ticks : null,
-						last_item: mine ? { name: "Surf", sender: "Ash" } : null,
 						last_sent: s.lastSent[slot.name] ?? null,
 					};
 				},

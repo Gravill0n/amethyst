@@ -11,9 +11,6 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		checked: 0,
 		total: 100,
 		goal_status: null,
-		last_activity: null,
-		items_received: null,
-		last_item: null,
 		last_sent: null,
 		...over,
 	};
@@ -21,11 +18,17 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 
 const rows = [
 	row("Brock", { game: "Zelda", checked: 50, total: 100, goal_status: 20 }),
-	row("Ash", { game: "Metroid", checked: 10, total: 20, last_activity: 5 }),
+	row("Ash", { game: "Metroid", checked: 10, total: 20, last_sent: 5 }),
 	row("Misty", { mine: true, game: "Zelda", checked: 3, total: 10 }),
 	row("Gary", { game: "Metroid", checked: 80, total: 0, goal_status: 30 }),
-	row("Ada", { mine: true, game: "Kirby", checked: 9, total: 10 }),
-	row("Cleo", { game: "Zelda", checked: 50, total: 100, last_activity: 9 }),
+	row("Ada", {
+		mine: true,
+		game: "Kirby",
+		checked: 9,
+		total: 10,
+		last_sent: 1,
+	}),
+	row("Cleo", { game: "Zelda", checked: 50, total: 100, last_sent: 9 }),
 ];
 const names = (r: SlotRow[]) => r.map((s) => s.name);
 const KEYS: SortKey[] = [
@@ -127,6 +130,25 @@ test("nulls go last in both directions", () => {
 	expect(names(sortRows(rows, "activity", "desc")).slice(2, 4)).toEqual([
 		"Cleo",
 		"Ash",
+	]);
+});
+
+test("last item sent pins your slots, newest first descending, nulls last", () => {
+	expect(names(sortRows(rows, "activity", "asc"))).toEqual([
+		"Ada",
+		"Misty",
+		"Ash",
+		"Cleo",
+		"Brock",
+		"Gary",
+	]);
+	expect(names(sortRows(rows, "activity", "desc"))).toEqual([
+		"Ada",
+		"Misty",
+		"Cleo",
+		"Ash",
+		"Brock",
+		"Gary",
 	]);
 });
 

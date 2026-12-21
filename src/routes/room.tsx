@@ -8,7 +8,6 @@ import {
 	getOverview,
 	type Overview,
 	onOverview,
-	type SlotRow,
 } from "../ipc.ts";
 import {
 	loadSort,
@@ -51,7 +50,11 @@ export function goalLabel(status: number | null): string {
 	}
 }
 
-export function stateText(state: ConnState, now: number): string {
+export function stateText(
+	state: ConnState,
+	now: number,
+	locale: string = getLocale(),
+): string {
 	switch (state.kind) {
 		case "Connecting":
 			return m.overview_state_connecting();
@@ -64,7 +67,9 @@ export function stateText(state: ConnState, now: number): string {
 		case "Refused":
 			return m.overview_state_refused({ reason: state.detail.join(", ") });
 		case "WebTracker":
-			return m.overview_state_web_tracker();
+			return m.overview_state_web_tracker({
+				ago: relativeTime(state.detail.updated_at, now, locale),
+			});
 	}
 }
 
@@ -89,23 +94,10 @@ export function relativeTime(
 	return fmt.format(secs, "second");
 }
 
-/** Your slots: "42 · Surf from Bob", or "0" before any item; others: "—". */
-export function itemsText(
-	row: Pick<SlotRow, "items_received" | "last_item">,
-): string {
-	const count = row.items_received;
-	if (count === null) return "—";
-	if (row.last_item === null) return String(count);
-	return m.overview_items({
-		count,
-		item: row.last_item.name,
-		sender: row.last_item.sender,
-	});
-}
-
 function SortHeader(props: {
 	k: SortKey;
 	label: string;
+	title?: string;
 	sort: Sort;
 	onSort: (k: SortKey) => void;
 }) {
@@ -125,6 +117,7 @@ function SortHeader(props: {
 		>
 			<button
 				type="button"
+				title={props.title}
 				onClick={() => props.onSort(props.k)}
 				className="inline-flex items-center gap-1 rounded hover:text-neutral-900"
 			>
@@ -198,6 +191,14 @@ export function RoomOverview() {
 	].filter((g) => g.rows.length > 0);
 	const sortable = { sort, onSort };
 	const connected = o.slots.filter((s) => s.state.kind === "Connected").length;
+	// Web tracker rows aren't connections: count them apart.
+	const tracked = o.slots.filter((s) => s.state.kind === "WebTracker").length;
+	const summary = [
+		m.overview_summary({ connected, total: o.slots.length - tracked }),
+		tracked > 0 && m.overview_summary_web_tracker({ count: tracked }),
+	]
+		.filter(Boolean)
+		.join(" · ");
 
 	return (
 		<main className="mx-auto max-w-6xl p-4">
@@ -206,9 +207,7 @@ export function RoomOverview() {
 					<h2 className="text-xl font-semibold">
 						{m.overview_heading({ seed: o.seed_name })}
 					</h2>
-					<p className="text-sm text-neutral-600">
-						{m.overview_summary({ connected, total: o.slots.length })}
-					</p>
+					<p className="text-sm text-neutral-600">{summary}</p>
 				</div>
 				<div className="flex items-center gap-3">
 					<Link to="/" className="text-sm underline">
@@ -263,17 +262,15 @@ export function RoomOverview() {
 							/>
 							<SortHeader
 								k="goal"
-								label={m.overview_col_goal()}
+								label={m.overview_col_status()}
 								{...sortable}
 							/>
 							<SortHeader
 								k="activity"
-								label={m.overview_col_activity()}
+								label={m.overview_col_last_sent()}
+								title={m.overview_col_last_sent_title()}
 								{...sortable}
 							/>
-							<th scope="col" className="p-2 font-medium">
-								{m.overview_col_items()}
-							</th>
 						</tr>
 					</thead>
 					<tbody className="divide-y divide-neutral-200">
@@ -281,7 +278,7 @@ export function RoomOverview() {
 							<tr key={`group-${g.label}`} className="bg-neutral-50">
 								<th
 									scope="colgroup"
-									colSpan={7}
+									colSpan={6}
 									className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
 								>
 									{g.label}
@@ -313,15 +310,14 @@ export function RoomOverview() {
 									</td>
 									<td className="p-2">{goalLabel(s.goal_status)}</td>
 									<td className="p-2">
-										{s.last_activity === null ? (
+										{s.last_sent === null ? (
 											"—"
 										) : (
-											<time dateTime={new Date(s.last_activity).toISOString()}>
-												{relativeTime(s.last_activity, now, locale)}
+											<time dateTime={new Date(s.last_sent).toISOString()}>
+												{relativeTime(s.last_sent, now, locale)}
 											</time>
 										)}
 									</td>
-									<td className="p-2 tabular-nums">{itemsText(s)}</td>
 								</tr>
 							)),
 						])}

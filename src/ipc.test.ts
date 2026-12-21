@@ -42,9 +42,6 @@ const row = {
 	checked: 1,
 	total: 2,
 	goal_status: 30,
-	last_activity: null,
-	items_received: 3,
-	last_item: { name: "Surf", sender: "Bob" },
 	last_sent: 7,
 };
 
@@ -56,7 +53,8 @@ test("schemas accept the Rust serde shapes", () => {
 			seed_name: "s",
 			banner: "PasswordUnavailable",
 			chat_slot: "P1",
-			slots: [row],
+			// Fields the UI dropped are stripped, so older Rust shapes still parse.
+			slots: [{ ...row, last_activity: null, items_received: 3 }],
 		}).slots[0],
 	).toEqual(row);
 	expect(

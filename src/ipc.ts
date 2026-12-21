@@ -73,9 +73,6 @@ export const SlotRow = z.object({
 	checked: z.int(),
 	total: z.int(),
 	goal_status: z.int().nullable(),
-	last_activity: z.int().nullable(),
-	items_received: z.int().nullable(),
-	last_item: z.object({ name: z.string(), sender: z.string() }).nullable(),
 	/** Unix ms of the slot's last item send (self-finds included), null until seen. */
 	last_sent: z.int().nullable(),
 });

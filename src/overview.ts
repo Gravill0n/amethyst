@@ -16,7 +16,7 @@ const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	done: (r) => r.checked,
 	percent: (r) => (r.total > 0 ? r.checked / r.total : null),
 	goal: (r) => r.goal_status,
-	activity: (r) => r.last_activity,
+	activity: (r) => r.last_sent,
 };
 
 function compare(a: string | number, b: string | number): number {
