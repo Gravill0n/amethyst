@@ -15,6 +15,15 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 	}, locale);
 }
 
+/** One mock tick now (`window.__mockTick`), instead of waiting for the 2 s interval. The mock is
+ * installed by a top-level await, which can finish after the load event. */
+async function tick(page: Page) {
+	await page.waitForFunction(() => "__mockTick" in window);
+	await page.evaluate(() =>
+		(window as unknown as { __mockTick: () => Promise<void> }).__mockTick(),
+	);
+}
+
 /** Body rows: the ones with a player row header. */
 function slotRows(page: Page) {
 	return page.getByRole("row").filter({ has: page.getByRole("rowheader") });
@@ -64,7 +73,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 			.getByRole("columnheader", { name: "Last item sent" })
 			.getByRole("button"),
 	).toHaveAttribute("title", /last sent an item/);
-	// Gravi_Zelda sends on the first tick (every 2 s).
+	// Gravi_Zelda sends on the first tick.
 	const zeldaSent = page
 		.getByRole("row", { name: /^Gravi_Zelda/ })
 		.getByRole("cell")
@@ -75,8 +84,10 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	);
 
 	const before = await done(page, /^Gravi_Zelda/);
+	await tick(page);
 	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
 	const ticked = await done(page, /^Gravi_Zelda/);
+	await tick(page);
 	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(ticked);
 
 	await expect(page.getByRole("row", { name: /^Misty/ })).toContainText(
@@ -241,7 +252,10 @@ test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
 
 	// Ticks give a few slots a last item sent; nulls sort last both ways.
 	await expect
-		.poll(async () => (await table(page)).filter((r) => r[5] !== "—").length)
+		.poll(async () => {
+			await tick(page);
+			return (await table(page)).filter((r) => r[5] !== "—").length;
+		})
 		.toBeGreaterThan(1);
 	await header("Last item sent").getByRole("button").click();
 	await expect(header("Last item sent")).toHaveAttribute(
@@ -332,7 +346,7 @@ test("hosted room: port changed notice, EN and FR, dismissible", async ({
 	const notice = page.getByRole("status").filter({ hasText: "Port" });
 	await expect(notice).toHaveText("Port changed: now archipelago.gg:38282");
 	await expect(notice).toHaveAttribute("aria-live", "polite");
-	// One tick later the table is still live and the notice still there.
+	// One real (2 s interval) tick later the table is still live and the notice still there.
 	const before = await done(page, /^Gravi_Zelda/);
 	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
 	await expect(notice).toBeVisible();

@@ -511,6 +511,8 @@ export function installMockIpc() {
 		__mockIpcCalls: mock.calls,
 		/** Restarts the active room in place, like Rust's automatic port refresh. */
 		__mockRestart: mock.restart,
+		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
+		__mockTick: () => mock.emitTick(),
 	});
 	setInterval(() => mock.emitTick(), 2000);
 }

@@ -357,8 +357,9 @@ pub(crate) mod tests {
     type Seen = Arc<Mutex<Vec<(usize, Value)>>>;
 
     /// Mock server accepting any number of connections. Each gets RoomInfo, then every client
-    /// packet is answered from `reply(connection number, packet)`; `None` closes the socket.
-    /// Records `(connection number, packet)`.
+    /// packet is answered from `reply(connection number, packet)`; `None` closes the socket, and so
+    /// does a `null` in the reply, after sending what came before it. Records
+    /// `(connection number, packet)`.
     async fn mock(reply: fn(usize, &Value) -> Option<Vec<Value>>) -> (String, Seen) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = format!("ws://{}", listener.local_addr().unwrap());
@@ -384,8 +385,14 @@ pub(crate) mod tests {
                                 None => return,
                             }
                         }
+                        let close = out.iter().position(Value::is_null);
+                        out.truncate(close.unwrap_or(out.len()));
                         if !out.is_empty() {
                             let _ = ws.send(Message::text(Value::Array(out).to_string())).await;
+                        }
+                        if close.is_some() {
+                            let _ = ws.close(None).await;
+                            return;
                         }
                     }
                 });
@@ -424,8 +431,10 @@ pub(crate) mod tests {
     }
 
     fn cfg(server: &str, name: &str, full: bool) -> SlotConfig {
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let cache_dir = std::env::temp_dir().join(format!(
-            "amethyst-slot-{}-{name}-{full}",
+            "amethyst-slot-{}-{n}-{name}-{full}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&cache_dir);
@@ -501,9 +510,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn dropped_socket_reconnects() {
-        // The first connection is dropped on Connect; the second one is accepted.
+        // The first two connections are dropped on Connect; the third one is accepted.
         let (addr, seen) = mock(|conn, p| match (conn, p["cmd"].as_str().unwrap()) {
-            (0, "Connect") => None,
+            (0 | 1, "Connect") => None,
             (_, "Connect") => Some(vec![connected(2)]),
             _ => Some(vec![]),
         })
@@ -517,17 +526,22 @@ pub(crate) mod tests {
             std::future::pending(),
             |_| Duration::from_millis(300),
         ));
-        let s = wait_for(&shared, "Bob", |s| s.state != ConnState::Connecting).await;
-        assert!(
-            matches!(s.state, ConnState::Reconnecting { attempt: 0, retry_at } if retry_at > now_ms()),
-            "{s:?}"
-        );
+        let retry = |s: &SlotStatus| match s.state {
+            ConnState::Reconnecting { attempt, retry_at } => Some((attempt, retry_at)),
+            _ => None,
+        };
+        let s = wait_for(&shared, "Bob", |s| retry(s).is_some()).await;
+        let (attempt, first) = retry(&s).unwrap();
+        assert_eq!((attempt, s.failures), (0, 1), "{s:?}");
+        assert!(first > now_ms(), "{s:?}");
+        let s = wait_for(&shared, "Bob", |s| retry(s).is_some_and(|(a, _)| a == 1)).await;
+        let (_, second) = retry(&s).unwrap();
+        assert_eq!(s.failures, 2);
+        assert!(second > first, "{first} then {second}");
         let s = wait_for(&shared, "Bob", |s| s.state == ConnState::Connected).await;
         assert_eq!((s.checked, s.total), (2, 4));
-        assert_eq!(
-            cmds(&seen),
-            [(0, "Connect".to_owned()), (1, "Connect".to_owned())]
-        );
+        let connects: Vec<_> = (0..3).map(|c| (c, "Connect".to_owned())).collect();
+        assert_eq!(cmds(&seen), connects);
         task.abort();
     }
 
@@ -634,30 +648,48 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn status_only_slot_sends_only_connect_per_connection() {
-        // Each connection is closed after the server pushes a few packets in reply to Connect.
+        // The server pushes a few packets in reply to Connect; connection 0 is then closed.
         let (addr, seen) = mock(|conn, p| match p["cmd"].as_str().unwrap() {
-            "Connect" if conn < 2 => Some(vec![
-                connected(2),
-                json!({"cmd": "RoomUpdate", "checked_locations": [3]}),
-                json!({"cmd": "ReceivedItems", "index": 0,
-                    "items": [{"item": 13, "location": 1, "player": 1}]}),
-            ]),
+            "Connect" => {
+                let mut v = vec![
+                    connected(2),
+                    json!({"cmd": "RoomUpdate", "checked_locations": [3, 3 + conn]}),
+                    json!({"cmd": "ReceivedItems", "index": 0,
+                        "items": [{"item": 13, "location": 1, "player": 1}]}),
+                ];
+                if conn == 0 {
+                    v.push(Value::Null);
+                }
+                Some(v)
+            }
             _ => Some(vec![]),
         })
         .await;
         let shared = shared(&["Bob"]);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
         let task = tokio::spawn(run_slot(
             cfg(&addr, "Bob", false),
             shared.clone(),
             watch::channel(()).0,
             Arc::new(Semaphore::new(4)),
-            tokio::time::sleep(Duration::from_millis(400)),
+            async move {
+                let _ = stopped.await;
+            },
             |_| Duration::from_millis(1),
         ));
-        let s = wait_for(&shared, "Bob", |s| s.checked == 3).await;
-        assert_eq!(s.last_sent, None);
-        task.await.unwrap();
-        assert_eq!(cmds(&seen), [(0, "Connect".to_owned())]);
+        // Connection 1's own RoomUpdate: anything sent after Connect would be sent by now.
+        let s = wait_for(&shared, "Bob", |s| s.checked == 4).await;
+        assert_eq!((s.state, s.last_sent), (ConnState::Connected, None));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        stop.send(()).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task)
+            .await
+            .expect("the slot task stops")
+            .unwrap();
+        assert_eq!(
+            cmds(&seen),
+            [(0, "Connect".to_owned()), (1, "Connect".to_owned())]
+        );
     }
 
     #[tokio::test]

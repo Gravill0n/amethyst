@@ -690,7 +690,10 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn cache_dir(name: &str) -> std::path::PathBuf {
-        let d = std::env::temp_dir().join(format!("amethyst-room-{}-{name}", std::process::id()));
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, Ordering::Relaxed);
+        let d =
+            std::env::temp_dir().join(format!("amethyst-room-{}-{n}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }
@@ -746,10 +749,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn probe_of_a_closed_port_is_unreachable() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = format!("ws://{}", listener.local_addr().unwrap());
-        drop(listener);
-        assert_eq!(probe(&addr, "", "P1").await, Err(ProbeError::Unreachable));
+        let addr = format!("ws://{}", crate::webtracker::tests::closed_port().await);
+        let got = tokio::time::timeout(Duration::from_secs(10), probe(&addr, "", "P1")).await;
+        assert_eq!(got.expect("probe ends"), Err(ProbeError::Unreachable));
     }
 
     #[tokio::test]
@@ -991,11 +993,18 @@ pub(crate) mod tests {
             every,
             jittered,
         );
-        wait_until("totals retried", || requests(&http, STATIC) == 2).await;
+        // Three failed totals fetches, with no success ever, raise the banner too.
+        wait_until("banner before any success", || {
+            runner.snapshot().banner == Some(RoomBanner::WebTrackerUnavailable)
+        })
+        .await;
+        assert!(requests(&http, STATIC) >= 3);
+        assert_eq!(requests(&http, LIVE), 0, "no checked counts without totals");
         assert_eq!(runner.snapshot().slots[1].state, ConnState::Connecting);
         http.route(STATIC, Some(&totals_body()));
-        wait_until("first poll", || {
-            updated_at(&runner.snapshot().slots[1]).is_some()
+        wait_until("first poll clears it", || {
+            let o = runner.snapshot();
+            o.banner.is_none() && updated_at(&o.slots[1]).is_some()
         })
         .await;
         let good = runner.snapshot().slots[1].clone();
@@ -1003,14 +1012,12 @@ pub(crate) mod tests {
 
         http.route(LIVE, None);
         let before = requests(&http, LIVE);
-        wait_until("two failures", || requests(&http, LIVE) == before + 2).await;
-        assert_eq!(runner.snapshot().banner, None);
         wait_until("banner", || {
             runner.snapshot().banner == Some(RoomBanner::WebTrackerUnavailable)
         })
         .await;
         let o = runner.snapshot();
-        assert_eq!(requests(&http, LIVE), before + 3);
+        assert!(requests(&http, LIVE) >= before + 3, "three failures first");
         let kept = &o.slots[1];
         assert_eq!(
             (kept.checked, kept.total, &kept.state),

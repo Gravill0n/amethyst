@@ -8,7 +8,7 @@
 		"dev": "vite",
 		"dev:mock": "vite --mode mock",
 		"build": "pnpm typecheck && vite build && pnpm check:no-mock",
-		"check:no-mock": "test -n \"$(ls dist/assets/*.js 2>/dev/null)\" && ! grep -lE 'shouldMockEvents|mock ipc' dist/assets/*.js",
+		"check:no-mock": "test -n \"$(ls dist/assets/*.js 2>/dev/null)\" && ! grep -lE 'shouldMockEvents|mock ipc|__mock' dist/assets/*.js",
 		"preview": "vite preview",
 		"paraglide": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale --output-structure message-modules",
 		"pretypecheck": "pnpm paraglide",

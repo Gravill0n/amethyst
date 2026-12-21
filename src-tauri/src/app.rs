@@ -914,7 +914,10 @@ mod tests {
     use crate::secrets::MemoryStore;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("amethyst-app-{}-{name}", std::process::id()));
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("amethyst-app-{}-{n}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -1565,18 +1568,13 @@ mod tests {
         file
     }
 
-    async fn closed_port() -> u16 {
-        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        l.local_addr().unwrap().port()
-    }
-
     #[tokio::test]
     async fn stuck_slots_refresh_the_port_once_and_reconnect_there() {
         use crate::ap::slot::ConnState;
         use crate::room::PollEvery;
         use crate::room::tests::{cache_dir, mock, wait_until};
         let dir = temp_dir("port-refresh");
-        let dead = closed_port().await;
+        let dead = crate::webtracker::tests::closed_port().await.port();
         let (live, stats) = mock(Duration::ZERO, |_| None).await;
         let live = live.trim_start_matches("ws://").to_owned();
         let live_port = live.rsplit(':').next().unwrap().parse().unwrap();
@@ -1599,15 +1597,17 @@ mod tests {
         let checked = Mutex::new(HashMap::from([("a".to_owned(), Instant::now())]));
         let gap = Duration::from_millis(300);
         let lookups = std::sync::atomic::AtomicUsize::new(0);
-        let server = watch_port(
+        let watch = watch_port(
             runner.subscribe(),
             || runner.stuck(),
             || {
                 lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 refresh_port(&dir, &rooms, &checked, "a", gap, runner.server())
             },
-        )
-        .await;
+        );
+        let server = tokio::time::timeout(Duration::from_secs(10), watch)
+            .await
+            .expect("the watch gives a server");
         assert!(runner.stuck(), "every slot failed 3 times");
         let o = runner.snapshot();
         for r in o.slots.iter().filter(|r| r.mine) {
@@ -1732,9 +1732,14 @@ mod tests {
         let (tx, rx) = watch::channel(());
         let calls = std::sync::atomic::AtomicUsize::new(0);
         let stuck = std::sync::atomic::AtomicBool::new(false);
+        // `stuck()` runs once per ping the watch takes: the driver waits for it before the next.
+        let (ack, mut acked) = tokio::sync::mpsc::unbounded_channel();
         let watch = watch_port(
             rx,
-            || stuck.load(std::sync::atomic::Ordering::Relaxed),
+            || {
+                ack.send(()).unwrap();
+                stuck.load(std::sync::atomic::Ordering::Relaxed)
+            },
             || {
                 let n = calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                 async move { (n == 2).then(|| "h:2".to_owned()) }
@@ -1742,19 +1747,27 @@ mod tests {
         );
         let driver = async {
             for s in [false, false, true, false, true] {
-                tokio::task::yield_now().await;
                 stuck.store(s, std::sync::atomic::Ordering::Relaxed);
                 tx.send_replace(());
+                acked.recv().await.unwrap();
             }
         };
-        let (server, ()) = tokio::join!(watch, driver);
+        let (server, ()) = tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::join!(watch, driver)
+        })
+        .await
+        .expect("every ping is taken");
         // Start, then the two stuck pings; the second gives a server.
         assert_eq!(server.as_deref(), Some("h:2"));
         assert_eq!(calls.into_inner(), 3);
         // A closed channel (runner gone) ends the watch.
         let (tx, rx) = watch::channel(());
         drop(tx);
-        assert_eq!(watch_port(rx, || true, || async { None }).await, None);
+        let gone = tokio::time::timeout(
+            Duration::from_secs(10),
+            watch_port(rx, || true, || async { None }),
+        );
+        assert_eq!(gone.await.unwrap(), None);
     }
 
     #[test]

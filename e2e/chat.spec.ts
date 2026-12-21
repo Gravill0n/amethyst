@@ -23,8 +23,28 @@ async function noHorizontalScroll(page: Page) {
 	).toBe(true);
 }
 
+/** One mock tick now (`window.__mockTick`), instead of waiting for the 2 s interval. The mock is
+ * installed by a top-level await, which can finish after the load event. */
+async function tick(page: Page) {
+	await page.waitForFunction(() => "__mockTick" in window);
+	await page.evaluate(() =>
+		(window as unknown as { __mockTick: () => Promise<void> }).__mockTick(),
+	);
+}
+
 const log = (page: Page) => page.getByRole("log");
 const lines = (page: Page) => log(page).getByRole("listitem");
+
+/** Scrolls the log to its top or bottom and waits for the scroll event the panel listens to. */
+const scrollLog = (page: Page, to: "top" | "bottom") =>
+	log(page).evaluate(
+		(el, to) =>
+			new Promise<void>((done) => {
+				el.addEventListener("scroll", () => done(), { once: true });
+				el.scrollTop = to === "top" ? 0 : el.scrollHeight;
+			}),
+		to,
+	);
 
 /** Distance from the log's bottom, in px. */
 const fromBottom = (page: Page) =>
@@ -77,6 +97,7 @@ test("chat lists every kind, colours parts, appends ticks and sticks to the bott
 
 	// Ticks append at the bottom.
 	const before = await lines(page).count();
+	await tick(page);
 	await expect.poll(() => lines(page).count()).toBeGreaterThan(before);
 	await expect(lines(page).last()).toContainText("Rupee");
 
@@ -99,18 +120,16 @@ test("chat lists every kind, colours parts, appends ticks and sticks to the bott
 	await expect.poll(() => fromBottom(page)).toBeLessThanOrEqual(1);
 
 	// Scrolled up: new lines don't move the view.
-	await log(page).evaluate((el) => {
-		el.scrollTop = 0;
-	});
+	await scrollLog(page, "top");
 	const count = await lines(page).count();
+	await tick(page);
 	await expect.poll(() => lines(page).count()).toBeGreaterThan(count);
 	expect(await log(page).evaluate((el) => el.scrollTop)).toBe(0);
 
 	// Back at the bottom: it follows again.
-	await log(page).evaluate((el) => {
-		el.scrollTop = el.scrollHeight;
-	});
+	await scrollLog(page, "bottom");
 	const again = await lines(page).count();
+	await tick(page);
 	await expect.poll(() => lines(page).count()).toBeGreaterThan(again);
 	expect(await fromBottom(page)).toBeLessThanOrEqual(1);
 
@@ -271,6 +290,7 @@ const checks = async (page: Page) =>
 /** Waits for a new tick line, then checks every tick line is in order, the newest last. */
 async function newestLast(page: Page) {
 	const before = Math.max(0, ...(await checks(page)));
+	await tick(page);
 	await expect
 		.poll(async () => Math.max(0, ...(await checks(page))))
 		.toBeGreaterThan(before);
@@ -293,6 +313,7 @@ test("chat stays in order after the active room restarts", async ({ page }) => {
 
 	// A restart while the panel is open (like the automatic port refresh): with two lines shown,
 	// the new runner's id 0 must not land above the old id 1.
+	await tick(page);
 	await expect
 		.poll(async () => (await checks(page)).length)
 		.toBeGreaterThanOrEqual(2);

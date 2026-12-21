@@ -1,7 +1,8 @@
 import { defineConfig, devices } from "@playwright/test";
 
-// Port 1421: `pnpm dev` keeps 1420 for Tauri's devUrl.
-const baseURL = "http://localhost:1421/";
+// Port 1422: `pnpm dev` keeps 1420 for Tauri's devUrl and 1421 is the manual mock preview, which is
+// often left running. Never reused: every run gets a fresh mock server of the current code.
+const baseURL = "http://localhost:1422/";
 
 export default defineConfig({
 	testDir: "e2e",
@@ -25,8 +26,8 @@ export default defineConfig({
 		},
 	],
 	webServer: {
-		command: "pnpm dev:mock --port 1421 --strictPort",
+		command: "pnpm dev:mock --port 1422 --strictPort",
 		url: baseURL,
-		reuseExistingServer: !process.env.CI,
+		reuseExistingServer: false,
 	},
 });

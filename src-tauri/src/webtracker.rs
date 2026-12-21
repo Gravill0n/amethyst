@@ -259,6 +259,15 @@ pub(crate) mod tests {
         routes: Arc<Mutex<HashMap<String, String>>>,
     }
 
+    /// A port that accepts and at once closes every connection. Unlike the port of a dropped
+    /// listener, no parallel test's mock can bind it meanwhile.
+    pub(crate) async fn closed_port() -> std::net::SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move { while listener.accept().await.is_ok() {} });
+        addr
+    }
+
     pub(crate) async fn mock(routes: &[(&str, &str)], hang: bool) -> Mock {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
@@ -390,9 +399,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn closed_port_is_unreachable() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let addr = listener.local_addr().unwrap();
-        drop(listener);
+        let addr = closed_port().await;
         let r = resolve_room_page_with(&format!("http://{addr}/room/FakeRoom"), TIMEOUT).await;
         assert_eq!(r, Err(Unreachable));
     }
