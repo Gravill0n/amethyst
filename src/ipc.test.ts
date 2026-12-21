@@ -210,6 +210,32 @@ test("mock web tracker rows, banner and room pages", async () => {
 	expect(await page("http://h/room/x")).toBe("InvalidUrl");
 });
 
+test("mock: a saved room's web tracker drives the other rows", async () => {
+	const mock = createMock(new URLSearchParams());
+	const save = async (web_tracker: unknown) => {
+		await mock.handle("save_room", {
+			input: {
+				name: "x",
+				server: "h:1",
+				known_slot: "Gravi_Emerald",
+				seed_name: "S",
+				my_slots: ["Gravi_Emerald"],
+				slots: [
+					{ slot: 1, name: "Gravi_Emerald", game: "g" },
+					{ slot: 2, name: "Ash", game: "g" },
+				],
+				web_tracker,
+			},
+		});
+		const o = Overview.parse(await mock.handle("get_overview", {}));
+		return o.slots.map((r) => r.state.kind);
+	};
+	expect(await save(null)).toEqual(["Connected", "Connected"]);
+	expect(
+		await save({ base: "https://h", room_id: null, tracker_id: "T" }),
+	).toEqual(["Connected", "WebTracker"]);
+});
+
 test("schemas accept the mock fixtures", async () => {
 	const mock = createMock(new URLSearchParams("mockRooms=2&mockActive=1"));
 	RoomsState.parse(await mock.handle("list_rooms", {}));

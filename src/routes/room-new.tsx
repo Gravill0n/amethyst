@@ -1,13 +1,16 @@
 import { useNavigate } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useRef, useState } from "react";
 import { z } from "zod";
 import {
 	type ProbeError,
 	probeRoom,
+	type RoomPage,
 	type RoomProbe,
+	resolveRoomPage,
 	type SaveError,
 	saveRoom,
+	type WebTrackerError,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 
@@ -58,6 +61,12 @@ function errorText(e: ProbeError | SaveError): string {
 	}
 }
 
+const PAGE_ERROR: Record<WebTrackerError, () => string> = {
+	InvalidUrl: m.setup_room_url_invalid,
+	NotFound: m.setup_room_url_not_found,
+	Unreachable: m.setup_room_url_unreachable,
+};
+
 function FieldError({ id, text }: { id: string; text: string | null }) {
 	return text ? (
 		<p id={id} className="mt-1 text-sm text-red-700">
@@ -92,10 +101,50 @@ export function RoomSetup() {
 	const [probe, setProbe] = useState<RoomProbe | null>(null);
 	const [mine, setMine] = useState<Set<string>>(new Set());
 	const [name, setName] = useState("");
+	const [roomUrl, setRoomUrl] = useState("");
+	const [page, setPage] = useState<RoomPage | null>(null);
+	const [pageError, setPageError] = useState<WebTrackerError | null>(null);
+	/** Bumped per resolve: only the latest one may land. */
+	const resolveSeq = useRef(0);
+	const lastResolved = useRef("");
+	/** The server value last filled from the room page; the note shows while the field still holds it. */
+	const autoServer = useRef<string | null>(null);
+
+	/** Resolves the room page; returns the server it filled, if any. */
+	async function resolve(raw: string): Promise<string | null> {
+		const url = raw.trim();
+		if (url === lastResolved.current) return null;
+		lastResolved.current = url;
+		const seq = ++resolveSeq.current;
+		setPage(null);
+		setPageError(null);
+		if (!url) return null;
+		let res: Awaited<ReturnType<typeof resolveRoomPage>>;
+		try {
+			res = await resolveRoomPage(url);
+		} catch {
+			res = { ok: false, error: "Unreachable" };
+		}
+		if (seq !== resolveSeq.current) return null;
+		if (!res.ok) {
+			setPageError(res.error);
+			return null;
+		}
+		setPage(res.value);
+		const filled = res.value.server;
+		// Never overwrite what the user typed: only an empty or auto-filled field.
+		if (!filled || (server.trim() && server !== autoServer.current))
+			return null;
+		autoServer.current = filled;
+		setServer(filled);
+		return filled;
+	}
 
 	async function onProbe(e: FormEvent) {
 		e.preventDefault();
-		const issue = serverIssue(server);
+		// Enter in the URL field skips its blur: resolve what it holds now (no-op if already done).
+		const target = (await resolve(roomUrl)) ?? server;
+		const issue = serverIssue(target);
 		const next = {
 			server: issue && ISSUE[issue](),
 			slot: slot.trim() ? null : m.setup_required(),
@@ -106,7 +155,7 @@ export function RoomSetup() {
 		setPending(true);
 		try {
 			const res = await probeRoom({
-				server: server.trim(),
+				server: target.trim(),
 				password,
 				slot: slot.trim(),
 			});
@@ -137,6 +186,8 @@ export function RoomSetup() {
 					.filter((s) => mine.has(s.name))
 					.map((s) => s.name),
 				slots: probe.slots,
+				web_tracker: page?.web_tracker ?? null,
+				team: probe.team,
 			});
 			if (res.ok)
 				await navigate({ to: "/room/$id", params: { id: res.value } });
@@ -155,11 +206,44 @@ export function RoomSetup() {
 		setMine(next);
 	}
 
+	const autoFilled = !!server && server === autoServer.current;
+
 	return (
 		<main className="mx-auto max-w-3xl p-4">
 			<h2 className="mb-4 text-xl font-semibold">{m.setup_heading()}</h2>
 			{!probe ? (
 				<form noValidate onSubmit={onProbe} className="space-y-4">
+					<div>
+						<label htmlFor="room-url" className="block text-sm font-medium">
+							{m.setup_room_url()}
+						</label>
+						<input
+							id="room-url"
+							type="url"
+							value={roomUrl}
+							onChange={(e) => {
+								setRoomUrl(e.target.value);
+								if (!e.target.value.trim()) void resolve("");
+							}}
+							onPaste={(e) => void resolve(e.clipboardData.getData("text"))}
+							onBlur={(e) => void resolve(e.target.value)}
+							placeholder="https://archipelago.gg/room/…"
+							aria-invalid={!!pageError}
+							aria-describedby={
+								pageError ? "room-url-hint room-url-error" : "room-url-hint"
+							}
+							className={`${input} font-mono`}
+						/>
+						<p id="room-url-hint" className="mt-1 text-sm text-neutral-600">
+							{m.setup_room_url_hint()}
+						</p>
+						<div aria-live="polite">
+							<FieldError
+								id="room-url-error"
+								text={pageError && PAGE_ERROR[pageError]()}
+							/>
+						</div>
+					</div>
 					<div>
 						<label htmlFor="server" className="block text-sm font-medium">
 							{m.setup_server()}
@@ -170,9 +254,18 @@ export function RoomSetup() {
 							onChange={(e) => setServer(e.target.value)}
 							placeholder="archipelago.gg:38281"
 							aria-invalid={!!errors.server}
-							aria-describedby={errors.server ? "server-error" : undefined}
+							aria-describedby={
+								[errors.server && "server-error", autoFilled && "server-filled"]
+									.filter(Boolean)
+									.join(" ") || undefined
+							}
 							className={`${input} font-mono`}
 						/>
+						{autoFilled && (
+							<p id="server-filled" className="mt-1 text-sm text-neutral-600">
+								{m.setup_server_filled()}
+							</p>
+						)}
 						<FieldError id="server-error" text={errors.server} />
 					</div>
 					<div>
@@ -221,6 +314,11 @@ export function RoomSetup() {
 								count: probe.slots.length,
 								seed: probe.seed_name,
 							})}
+						</p>
+						<p className="mb-2 text-sm text-neutral-600">
+							{page
+								? m.setup_others_web_tracker()
+								: m.setup_others_connections()}
 						</p>
 						<ul className="divide-y divide-neutral-200 rounded border border-neutral-200">
 							{probe.slots.map((s) => (

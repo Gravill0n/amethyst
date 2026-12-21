@@ -53,8 +53,6 @@ export type MockState = {
 	banner: Overview["banner"];
 	ticks: number;
 	nextId: number;
-	/** Other players' rows come from the web tracker. */
-	webTracker: boolean;
 	/** The chat slot is reconnecting: send_chat fails. */
 	chatDown: boolean;
 	chat: ChatEntry[];
@@ -183,7 +181,6 @@ export function seedMock(params: URLSearchParams): MockState {
 		banner: BANNERS.includes(banner) ? banner : null,
 		ticks: 0,
 		nextId: rooms.length + 1,
-		webTracker,
 		chatDown: params.get("mockChatDown") === "1",
 		chat: SEED_CHAT.map((line, i) => ({
 			id: i,
@@ -245,7 +242,7 @@ export function createMock(
 										kind: "Reconnecting",
 										detail: { attempt: 1, retry_at: now + 3000 },
 									}
-								: s.webTracker && !mine
+								: room.web_tracker && !mine
 									? { kind: "WebTracker", detail: { updated_at: now - 10_000 } }
 									: i === 3
 										? {

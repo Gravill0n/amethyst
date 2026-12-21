@@ -144,9 +144,9 @@ test("French chat panel", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "fr");
 	await page.goto("/?mockRooms=1&mockActive=1");
-	const panel = page.getByRole("region", { name: "Discussion de la salle" });
+	const panel = page.getByRole("region", { name: "Discussion du salon" });
 	await expect(panel).toContainText("Gravi_Emerald · Connecté");
-	await expect(log(page)).toHaveAccessibleName("Discussion de la salle");
+	await expect(log(page)).toHaveAccessibleName("Discussion du salon");
 	await expect(
 		page.getByRole("textbox", { name: "Message en tant que Gravi_Emerald" }),
 	).toBeVisible();
@@ -172,7 +172,7 @@ test("French chat panel", async ({ page }) => {
 
 	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
 	await expect(
-		page.getByRole("region", { name: "Discussion de la salle" }),
+		page.getByRole("region", { name: "Discussion du salon" }),
 	).toContainText("Discussion indisponible");
 	expect(errors).toEqual([]);
 });
