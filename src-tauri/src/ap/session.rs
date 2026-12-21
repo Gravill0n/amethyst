@@ -76,7 +76,6 @@ pub struct SlotState {
     pub players: Vec<NetworkPlayer>,
 }
 
-#[derive(Debug)]
 pub struct Session {
     name: String,
     password: String,
@@ -87,6 +86,9 @@ pub struct Session {
     /// Set by [`Session::with_text`]: the user's slots, for [`ChatLine`] `mine` marks.
     text: Option<BTreeSet<i64>>,
     awaiting_datapackage: bool,
+    /// Games of the last `GetDataPackage`, with their `RoomInfo` checksum: the only packages a
+    /// `DataPackage` answer may store.
+    requested: BTreeMap<String, String>,
     slot: Option<SlotState>,
     next_item: i64,
     seed_name: String,
@@ -103,6 +105,7 @@ impl Session {
             watch_status: false,
             text: None,
             awaiting_datapackage: false,
+            requested: BTreeMap::new(),
             slot: None,
             next_item: 0,
             seed_name: String::new(),
@@ -133,6 +136,10 @@ impl Session {
             text: (!self.status_only).then_some(mine),
             ..self
         }
+    }
+
+    pub fn has_password(&self) -> bool {
+        !self.password.is_empty()
     }
 
     pub fn slot(&self) -> Option<&SlotState> {
@@ -199,6 +206,10 @@ impl Session {
                     })
                     .map(str::to_owned)
                     .collect();
+                self.requested = missing
+                    .iter()
+                    .filter_map(|g| Some((g.clone(), r.datapackage_checksums.get(g)?.clone())))
+                    .collect();
                 if missing.is_empty() {
                     out.push(self.connect());
                 } else {
@@ -210,7 +221,9 @@ impl Session {
             }
             ServerMessage::DataPackage(d) => {
                 for (game, data) in &d.data.games {
-                    self.names.store(game, data);
+                    if self.requested.get(game) == Some(&data.checksum) {
+                        self.names.store(game, data);
+                    }
                 }
                 if std::mem::take(&mut self.awaiting_datapackage) {
                     out.push(self.connect());
@@ -345,6 +358,18 @@ impl Session {
             .as_ref()
             .map(|s| s.game.clone())
             .unwrap_or_default()
+    }
+}
+
+/// No password in debug output.
+impl std::fmt::Debug for Session {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Session")
+            .field("name", &self.name)
+            .field("password", &"<redacted>")
+            .field("status_only", &self.status_only)
+            .field("slot", &self.slot)
+            .finish_non_exhaustive()
     }
 }
 
@@ -775,5 +800,33 @@ mod tests {
                 "Connection refused, no reason provided.".into()
             )]
         );
+    }
+
+    #[test]
+    fn only_requested_packages_with_the_advertised_checksum_are_stored() {
+        let dir = temp_dir("poison");
+        let mut s = Session::new("G", "pw", "u1", &dir);
+        s.handle(&room_info());
+        s.handle(&packet(json!({"cmd": "DataPackage", "data": {"games": {
+            "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
+            "Pokemon Emerald": {"item_name_to_id": {"Fake": 13},
+                                "location_name_to_id": {}, "checksum": "ee"},
+            "Unrequested": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "f1"}
+        }}})));
+        assert!(s.datapackage("Archipelago").is_some());
+        assert!(s.datapackage("Pokemon Emerald").is_none());
+        assert!(s.datapackage("Unrequested").is_none());
+        let mut fresh = DataPackageCache::new(&dir);
+        assert!(fresh.load("Archipelago", "a1"));
+        assert!(!fresh.load("Pokemon Emerald", "ee"));
+        assert!(!fresh.load("Unrequested", "f1"));
+    }
+
+    #[test]
+    fn debug_hides_the_password() {
+        let s = Session::new("G", "s3cr3t", "u1", temp_dir("debug"));
+        assert!(!format!("{s:?}").contains("s3cr3t"));
+        let c = ClientMessage::Connect(Connect::tracker("G", "s3cr3t", "u1"));
+        assert!(!format!("{c:?}").contains("s3cr3t"));
     }
 }

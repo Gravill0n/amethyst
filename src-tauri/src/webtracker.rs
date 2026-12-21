@@ -21,6 +21,8 @@ use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Serialize};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
+/// Larger response bodies are `Unreachable`.
+const MAX_BODY: usize = 4 << 20;
 
 /// A room's WebHost tracker. Stored in `rooms.json`.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -61,6 +63,7 @@ static CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
     reqwest::Client::builder()
         .user_agent(concat!("amethyst/", env!("CARGO_PKG_VERSION")))
         .https_only(!cfg!(test))
+        .redirect(reqwest::redirect::Policy::limited(3))
         .build()
         .expect("reqwest client")
 });
@@ -79,16 +82,8 @@ pub async fn fetch_checked(t: &WebTracker) -> Result<BTreeMap<(i64, i64), usize>
 
 async fn resolve_room_page_with(url: &str, timeout: Duration) -> Result<RoomPage, WebTrackerError> {
     let url = Url::parse(url).map_err(|_| InvalidUrl)?;
-    let host_ok = match url.scheme() {
-        "https" => true,
-        "http" => cfg!(test) && url.host_str().is_some_and(is_loopback),
-        _ => false,
-    };
-    if !host_ok || !url.username().is_empty() || url.password().is_some() {
-        return Err(InvalidUrl);
-    }
+    let base = origin(&url).ok_or(InvalidUrl)?;
     let host = url.host_str().ok_or(InvalidUrl)?;
-    let base = url.origin().ascii_serialization();
     let segs: Vec<&str> = url
         .path_segments()
         .ok_or(InvalidUrl)?
@@ -176,31 +171,63 @@ async fn fetch_checked_with(
         .collect())
 }
 
-/// `base` comes from `rooms.json`; release builds refuse non-https through `https_only`.
+/// `base` comes from `rooms.json`, so it is checked again.
 fn api_url(t: &WebTracker, endpoint: &str) -> Result<String, WebTrackerError> {
+    let base = normalize_base(&t.base).ok_or(InvalidUrl)?;
     if !valid_id(&t.tracker_id) {
         return Err(InvalidUrl);
     }
-    Ok(format!(
-        "{}/api/{endpoint}/{}",
-        t.base.trim_end_matches('/'),
-        t.tracker_id
-    ))
+    Ok(format!("{base}/api/{endpoint}/{}", t.tracker_id))
+}
+
+/// `base` as an origin (`https://host[:port]`), or `None` unless it is one: https, a host, no
+/// userinfo, no path but `/`, no query or fragment.
+pub fn normalize_base(base: &str) -> Option<String> {
+    let url = Url::parse(base).ok()?;
+    if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
+        return None;
+    }
+    origin(&url)
+}
+
+/// The origin of an https URL with a host and no userinfo (test builds: or http to loopback).
+fn origin(url: &Url) -> Option<String> {
+    let scheme_ok = match url.scheme() {
+        "https" => true,
+        "http" => cfg!(test) && url.host_str().is_some_and(is_loopback),
+        _ => false,
+    };
+    let ok = scheme_ok
+        && url.host_str().is_some_and(|h| !h.is_empty())
+        && url.username().is_empty()
+        && url.password().is_none();
+    ok.then(|| url.origin().ascii_serialization())
 }
 
 async fn get_json<T: DeserializeOwned>(url: &str, timeout: Duration) -> Result<T, WebTrackerError> {
-    let resp = CLIENT
+    let mut resp = CLIENT
         .get(url)
         .timeout(timeout)
         .send()
         .await
         .map_err(|_| Unreachable)?;
     match resp.status() {
-        StatusCode::NOT_FOUND => Err(NotFound),
-        s if !s.is_success() => Err(Unreachable),
-        // The request timeout also covers reading the body.
-        _ => resp.json().await.map_err(|_| Unreachable),
+        StatusCode::NOT_FOUND => return Err(NotFound),
+        s if !s.is_success() => return Err(Unreachable),
+        _ => {}
     }
+    if resp.content_length().is_some_and(|n| n > MAX_BODY as u64) {
+        return Err(Unreachable);
+    }
+    // The request timeout also covers reading the body.
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| Unreachable)? {
+        if body.len() + chunk.len() > MAX_BODY {
+            return Err(Unreachable);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body).map_err(|_| Unreachable)
 }
 
 /// WebHost ids are short base64url UUIDs; anything else never goes into a request path.
@@ -485,6 +512,59 @@ pub(crate) mod tests {
             fetch_checked_with(&t, Duration::from_millis(300)).await,
             Err(Unreachable)
         );
+    }
+
+    #[tokio::test]
+    async fn oversized_body_is_unreachable() {
+        let body = format!(
+            r#"{{"tracker": "FakeTracker", "pad": "{}"}}"#,
+            "a".repeat(MAX_BODY)
+        );
+        let m = mock(&[("/api/room_status/FakeRoom", &body)], false).await;
+        let r = resolve_room_page_with(&format!("{}/room/FakeRoom", m.base), TIMEOUT).await;
+        assert_eq!(r, Err(Unreachable));
+    }
+
+    #[test]
+    fn base_must_be_an_https_origin() {
+        let ok = |b| normalize_base(b);
+        assert_eq!(
+            ok("https://archipelago.gg"),
+            Some("https://archipelago.gg".into())
+        );
+        assert_eq!(
+            ok("https://Archipelago.GG/"),
+            Some("https://archipelago.gg".into())
+        );
+        assert_eq!(
+            ok("https://h.test:8443"),
+            Some("https://h.test:8443".into())
+        );
+        for bad in [
+            "http://archipelago.gg",
+            "https://user@archipelago.gg",
+            "https://u:p@archipelago.gg",
+            "https://archipelago.gg/api",
+            "https://archipelago.gg/?x=1",
+            "https://archipelago.gg/#x",
+            "ftp://archipelago.gg",
+            "archipelago.gg",
+            "",
+        ] {
+            assert_eq!(ok(bad), None, "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn fetch_rejects_a_base_that_is_not_an_origin() {
+        let m = mock(&[], false).await;
+        let t = WebTracker {
+            base: format!("{}/evil", m.base),
+            room_id: None,
+            tracker_id: "FakeTracker".into(),
+        };
+        assert_eq!(fetch_checked(&t).await, Err(InvalidUrl));
+        assert!(m.seen().is_empty());
     }
 
     #[test]

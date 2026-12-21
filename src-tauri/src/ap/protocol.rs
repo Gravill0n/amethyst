@@ -268,7 +268,8 @@ impl ServerMessage {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// `Debug` hides the password.
+#[derive(Clone, PartialEq, Serialize)]
 pub struct Connect {
     /// Always sent: the server rejects a Connect without the key. Empty when there is none.
     pub password: String,
@@ -279,6 +280,16 @@ pub struct Connect {
     pub items_handling: i64,
     pub tags: Vec<String>,
     pub slot_data: bool,
+}
+
+impl std::fmt::Debug for Connect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Connect")
+            .field("password", &"<redacted>")
+            .field("name", &self.name)
+            .field("tags", &self.tags)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Connect {

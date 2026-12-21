@@ -130,6 +130,7 @@ pub fn add_room(
     if input.my_slots.is_empty() {
         return Err(SaveError::Other("no slot ticked".into()));
     }
+    let web_tracker = checked_tracker(input.web_tracker)?;
     let password = input.password.filter(|p| !p.is_empty());
     if let Some(pw) = &password {
         secrets
@@ -146,7 +147,7 @@ pub fn add_room(
         seed_name: input.seed_name,
         my_slots: input.my_slots,
         slots: input.slots,
-        web_tracker: input.web_tracker,
+        web_tracker,
         team: input.team,
     });
     next.active = Some(id.clone());
@@ -233,6 +234,7 @@ pub fn edit_room(
     if input.seed_name != old.seed_name {
         return Err(SaveError::SeedChanged);
     }
+    let web_tracker = checked_tracker(input.web_tracker)?;
     let has_password = match &input.password {
         PasswordChange::Keep => old.has_password,
         PasswordChange::Set(pw) if pw.is_empty() => {
@@ -252,7 +254,7 @@ pub fn edit_room(
         seed_name: input.seed_name,
         my_slots: input.my_slots,
         slots: input.slots,
-        web_tracker: input.web_tracker,
+        web_tracker,
         team: input.team,
     };
     let save = || {
@@ -289,10 +291,41 @@ pub fn edit_room(
     })
 }
 
-/// The password to probe room `room_id` with when none was typed: its saved one, if it has one
-/// and the keyring can read it (else empty, which the server refuses as a wrong password).
-pub fn saved_password(file: &RoomsFile, secrets: &dyn SecretStore, room_id: &str) -> String {
-    let has_password = file.rooms.iter().any(|r| r.id == room_id && r.has_password);
+/// `wt` with its base normalised to an origin; a base that is not one is refused.
+fn checked_tracker(wt: Option<WebTracker>) -> Result<Option<WebTracker>, SaveError> {
+    wt.map(|mut t| {
+        t.base = webtracker::normalize_base(&t.base)
+            .ok_or_else(|| SaveError::Other("invalid web tracker address".into()))?;
+        Ok(t)
+    })
+    .transpose()
+}
+
+/// The host of a server address (`[ws[s]://]host[:port]`), lowercased.
+fn server_host(server: &str) -> String {
+    let rest = server
+        .strip_prefix("wss://")
+        .or_else(|| server.strip_prefix("ws://"))
+        .unwrap_or(server);
+    let host = match rest.find(']') {
+        Some(end) if rest.starts_with('[') => &rest[..=end],
+        _ => rest.split(':').next().unwrap_or(rest),
+    };
+    host.to_ascii_lowercase()
+}
+
+/// The password to probe `server` for room `room_id` with when none was typed: its saved one, if
+/// it has one, `server` is on the room's saved host (any port or scheme) and the keyring can read
+/// it (else empty, which the server refuses as a wrong password).
+pub fn saved_password(
+    file: &RoomsFile,
+    secrets: &dyn SecretStore,
+    room_id: &str,
+    server: &str,
+) -> String {
+    let has_password = file.rooms.iter().any(|r| {
+        r.id == room_id && r.has_password && server_host(&r.server) == server_host(server)
+    });
     if !has_password {
         return String::new();
     }
@@ -461,13 +494,16 @@ async fn probe_room(
     room_id: Option<String>,
 ) -> Result<RoomProbe, ProbeError> {
     let password = match room_id {
-        Some(id) if password.is_empty() => tauri::async_runtime::spawn_blocking(move || {
-            let state = app.state::<AppState>();
-            let file = state.rooms.lock().unwrap();
-            saved_password(&file, &state.secrets, &id)
-        })
-        .await
-        .unwrap_or_default(),
+        Some(id) if password.is_empty() => {
+            let server = server.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.state::<AppState>();
+                let file = state.rooms.lock().unwrap();
+                saved_password(&file, &state.secrets, &id, &server)
+            })
+            .await
+            .unwrap_or_default()
+        }
         _ => password,
     };
     room::probe(&server, &password, &slot).await
@@ -1543,12 +1579,62 @@ mod tests {
         secrets.set("a", "pw-a").unwrap();
         secrets.set("b", "stale").unwrap(); // b has no password: a stale entry is ignored
         let file = two_rooms();
-        assert_eq!(saved_password(&file, &secrets, "a"), "pw-a");
-        assert_eq!(saved_password(&file, &secrets, "b"), "");
-        assert_eq!(saved_password(&file, &secrets, "zzz"), "");
+        let host = "localhost:38281";
+        assert_eq!(saved_password(&file, &secrets, "a", host), "pw-a");
+        assert_eq!(saved_password(&file, &secrets, "b", host), "");
+        assert_eq!(saved_password(&file, &secrets, "zzz", host), "");
         let mut secrets = secrets;
         secrets.unavailable = true;
-        assert_eq!(saved_password(&file, &secrets, "a"), "");
+        assert_eq!(saved_password(&file, &secrets, "a", host), "");
+    }
+
+    #[test]
+    fn probe_uses_the_saved_password_only_on_the_saved_host() {
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        let file = two_rooms(); // "a" is on localhost:38281
+        for same in ["localhost:1", "wss://LocalHost:38281", "ws://localhost"] {
+            assert_eq!(saved_password(&file, &secrets, "a", same), "pw-a", "{same}");
+        }
+        for other in [
+            "evil.test:38281",
+            "wss://evil.test",
+            "localhost.evil.test:38281",
+            "",
+        ] {
+            assert_eq!(saved_password(&file, &secrets, "a", other), "", "{other}");
+        }
+        assert_eq!(server_host("[::1]:38281"), server_host("ws://[::1]"));
+    }
+
+    #[test]
+    fn save_and_update_refuse_a_web_tracker_base_that_is_not_an_origin() {
+        let dir = temp_dir("save-badbase");
+        let secrets = MemoryStore::default();
+        let mut file = two_rooms();
+        let wt = |base: &str| WebTracker {
+            base: base.into(),
+            room_id: None,
+            tracker_id: "T".into(),
+        };
+        let mut i = input(Some("pw"));
+        i.web_tracker = Some(wt("https://h.test/evil"));
+        let res = add_room(&dir, &mut file, &secrets, i, "new".into());
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(secrets.get("new").unwrap(), None);
+
+        let mut i = input(None);
+        i.web_tracker = Some(wt("https://H.test/"));
+        add_room(&dir, &mut file, &secrets, i, "new".into()).unwrap();
+        let saved = file.rooms.last().unwrap();
+        assert_eq!(saved.web_tracker.as_ref().unwrap().base, "https://h.test");
+
+        let mut e = edit(PasswordChange::Keep);
+        e.web_tracker = Some(wt("http://h.test"));
+        let before = file.clone();
+        let res = edit_room(&dir, &mut file, &secrets, "a", e);
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(file, before);
     }
 
     #[test]

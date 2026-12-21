@@ -21,17 +21,18 @@ use serde_json::json;
 const USAGE: &str = "amethyst-dev — M0 PopTracker compat spike
 
 USAGE:
-    amethyst-dev connect --server HOST:PORT --slot NAME [--password P] [--cache-dir DIR]
-    amethyst-dev ds-set  --server HOST:PORT --slot NAME [--password P] [--cache-dir DIR] KEY=INT...
-    amethyst-dev dump    --pack DIR [--variant UID] --server HOST:PORT --slot NAME [--password P]
+    amethyst-dev connect --server HOST:PORT --slot NAME [--cache-dir DIR]
+    amethyst-dev ds-set  --server HOST:PORT --slot NAME [--cache-dir DIR] KEY=INT...
+    amethyst-dev dump    --pack DIR [--variant UID] --server HOST:PORT --slot NAME
                          [--cache-dir DIR] [--record OUT.jsonl] [--record-datapackage OUT.json]
     amethyst-dev dump    --pack DIR [--variant UID] --replay IN.jsonl --datapackage IN.json
                          [--cache-dir DIR]
     amethyst-dev expected POPTRACKER.LOG
-    amethyst-dev overview --server HOST:PORT --slot NAME [--password P] [--cache-dir DIR]
+    amethyst-dev overview --server HOST:PORT --slot NAME [--cache-dir DIR]
                           [--mine A,B] [--for SECS]
 
-The password may also come from AMETHYST_AP_PASSWORD. ws:// only, except overview (wss, then ws).
+The password comes from AMETHYST_AP_PASSWORD (never a flag: it would show in process lists).
+ws:// only, except overview (wss, then ws; wss only with a password).
 overview probes the room, connects every slot (--mine ones full, the others status-only), prints
 a table every 10 s and, after --for SECS (default: until killed), a connection summary.
 The data package cache defaults to $XDG_CACHE_HOME/amethyst/datapackage.
@@ -81,11 +82,11 @@ enum Cmd {
     Overview(Conn, Vec<String>, Option<u64>),
 }
 
-const CONN_FLAGS: [&str; 4] = ["--server", "--slot", "--password", "--cache-dir"];
+const CONN_FLAGS: [&str; 3] = ["--server", "--slot", "--cache-dir"];
 const LIVE_FLAGS: [&str; 2] = ["--record", "--record-datapackage"];
 const REPLAY_FLAGS: [&str; 2] = ["--replay", "--datapackage"];
 
-/// `env_password` is `AMETHYST_AP_PASSWORD`; `--password` wins over it.
+/// `env_password` is `AMETHYST_AP_PASSWORD`.
 fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, String> {
     let (cmd, rest) = args.split_first().ok_or("missing command")?;
     let mut flags: BTreeMap<&str, String> = BTreeMap::new();
@@ -148,7 +149,7 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
     let conn = Conn {
         server: take("--server").ok_or("--server is required")?,
         slot: take("--slot").ok_or("--slot is required")?,
-        password: take("--password").or(env_password).unwrap_or_default(),
+        password: env_password.unwrap_or_default(),
         cache_dir: path(take("--cache-dir")),
     };
     match cmd.as_str() {
@@ -574,10 +575,7 @@ mod tests {
             Ok(Cmd::Connect(conn("env")))
         );
         let a = args("connect --password flag --server localhost:38281 --slot Gravi_Emerald");
-        assert_eq!(
-            parse_args(&a, Some("env".into())),
-            Ok(Cmd::Connect(conn("flag")))
-        );
+        assert!(parse_args(&a, Some("env".into())).is_err());
         let a = args("connect --server localhost:38281 --slot Gravi_Emerald --cache-dir /x");
         let Ok(Cmd::Connect(c)) = parse_args(&a, None) else {
             panic!()
@@ -635,14 +633,11 @@ mod tests {
             parse_args(&a, Some("env".into())),
             Ok(Cmd::Overview(conn("env"), vec![], None))
         );
-        let a = args(
-            "overview --server localhost:38281 --slot Gravi_Emerald --mine A,B --for 120 \
-             --password flag",
-        );
+        let a = args("overview --server localhost:38281 --slot Gravi_Emerald --mine A,B --for 120");
         assert_eq!(
-            parse_args(&a, None),
+            parse_args(&a, Some("env".into())),
             Ok(Cmd::Overview(
-                conn("flag"),
+                conn("env"),
                 vec!["A".into(), "B".into()],
                 Some(120)
             ))

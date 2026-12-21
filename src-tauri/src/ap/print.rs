@@ -96,7 +96,7 @@ pub fn render(
             };
             ChatPart {
                 kind,
-                text,
+                text: truncate(text),
                 flags,
                 mine,
             }
@@ -111,6 +111,16 @@ pub fn render(
         parts,
         item_send,
     }
+}
+
+/// Longest chat part text kept, in chars.
+const MAX_PART_CHARS: usize = 1000;
+
+fn truncate(mut text: String) -> String {
+    if let Some((i, _)) = text.char_indices().nth(MAX_PART_CHARS) {
+        text.truncate(i);
+    }
+    text
 }
 
 /// The alias on the own team, else the slot name; slot 0 is the server.
@@ -293,5 +303,17 @@ mod tests {
         assert_eq!(l.item_send, Some((4, 4)));
         assert_eq!(l.parts[2].text, "Potion");
         assert!(!l.parts[0].mine);
+    }
+
+    #[test]
+    fn long_parts_are_truncated_on_char_boundaries() {
+        let long = "é".repeat(1500);
+        let p = print(json!({"type": "Chat", "data": [
+            {"text": long}, {"text": "x".repeat(1000)}, {"text": "short"}
+        ]}));
+        let l = render(&p, &names(), &roster(), &BTreeSet::new());
+        assert_eq!(l.parts[0].text, "é".repeat(1000));
+        assert_eq!(l.parts[1].text.len(), 1000);
+        assert_eq!(l.parts[2].text, "short");
     }
 }

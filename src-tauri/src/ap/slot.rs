@@ -111,7 +111,6 @@ pub struct TextLink {
     pub outbound: mpsc::Receiver<ClientMessage>,
 }
 
-#[derive(Debug)]
 pub struct SlotConfig {
     pub server: String,
     pub name: String,
@@ -121,6 +120,18 @@ pub struct SlotConfig {
     pub cache_dir: PathBuf,
     /// Some: the text connection (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
+}
+
+/// No password in debug output.
+impl std::fmt::Debug for SlotConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlotConfig")
+            .field("server", &self.server)
+            .field("name", &self.name)
+            .field("password", &"<redacted>")
+            .field("full", &self.full)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A connection that lasted this long resets the backoff.
@@ -429,6 +440,13 @@ pub(crate) mod tests {
             .iter()
             .map(|(c, p)| (*c, p["cmd"].as_str().unwrap().to_owned()))
             .collect()
+    }
+
+    #[test]
+    fn debug_hides_the_password() {
+        let mut c = cfg("h:1", "P1", false);
+        c.password = "s3cr3t".into();
+        assert!(!format!("{c:?}").contains("s3cr3t"));
     }
 
     #[test]

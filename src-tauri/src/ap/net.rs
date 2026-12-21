@@ -7,7 +7,9 @@
 //! (<https://docs.rs/rustls/0.23.49/rustls/crypto/struct.CryptoProvider.html>), hence our
 //! direct `rustls` dependency with `ring`. Pings are answered by tungstenite while reading.
 //!
-//! Address rules follow AP's CommonClient: a bare `host:port` tries `wss://` first, then `ws://`.
+//! Address rules follow AP's CommonClient: a bare `host:port` tries `wss://` first, then `ws://`,
+//! except with a password: then `wss://` only, so the password never goes out in cleartext unless
+//! the user typed `ws://`.
 
 use std::future::Future;
 use std::time::Duration;
@@ -23,6 +25,10 @@ use super::session::{HandlerEvent, Session};
 
 /// No frame at all (pings included) for this long means the connection is dead.
 pub const IDLE_TIMEOUT: Duration = Duration::from_secs(90);
+/// One connect attempt (TCP, TLS and websocket upgrade) taking longer than this fails (`Io`).
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Largest websocket message and frame we accept.
+const MAX_MESSAGE: usize = 16 << 20;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
@@ -57,19 +63,21 @@ pub async fn run(
     on_event: impl FnMut(&Session, &HandlerEvent),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
-    run_with_idle(server, session, outbound, IDLE_TIMEOUT, on_event, cancel).await
+    let t = (IDLE_TIMEOUT, CONNECT_TIMEOUT);
+    run_with_timeouts(server, session, outbound, t, on_event, cancel).await
 }
 
-async fn run_with_idle(
+/// `timeouts`: (idle, connect).
+async fn run_with_timeouts(
     server: &str,
     session: &mut Session,
     outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
-    idle: Duration,
+    timeouts: (Duration, Duration),
     on_event: impl FnMut(&Session, &HandlerEvent),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
     tokio::select! {
-        r = pump(server, session, outbound, idle, on_event) => r,
+        r = pump(server, session, outbound, timeouts, on_event) => r,
         () = cancel => Ok(()),
     }
 }
@@ -78,10 +86,10 @@ async fn pump(
     server: &str,
     session: &mut Session,
     mut outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
-    idle: Duration,
+    (idle, connect_timeout): (Duration, Duration),
     mut on_event: impl FnMut(&Session, &HandlerEvent),
 ) -> Result<(), NetError> {
-    let mut ws = connect(server).await?;
+    let mut ws = connect(server, session.has_password(), connect_timeout).await?;
     let mut deadline = tokio::time::Instant::now() + idle;
     loop {
         // Both branches are cancel-safe: `next` and `recv` keep their state in the stream.
@@ -147,20 +155,27 @@ fn io(e: tungstenite::Error) -> NetError {
     }
 }
 
-/// Opens the websocket to `server` (see [`urls`]), first URL that works.
-async fn connect(server: &str) -> Result<Ws, NetError> {
+/// Opens the websocket to `server` (see [`urls`]), first URL that works within `timeout`.
+async fn connect(server: &str, secure_only: bool, timeout: Duration) -> Result<Ws, NetError> {
+    let config = tungstenite::protocol::WebSocketConfig::default()
+        .max_message_size(Some(MAX_MESSAGE))
+        .max_frame_size(Some(MAX_MESSAGE));
     let mut errors = Vec::new();
-    for url in urls(server)? {
-        match tokio_tungstenite::connect_async(url.as_str()).await {
-            Ok((ws, _)) => return Ok(ws),
-            Err(e) => errors.push(format!("{url}: {e}")),
+    for url in urls(server, secure_only)? {
+        let attempt =
+            tokio_tungstenite::connect_async_with_config(url.as_str(), Some(config), false);
+        match tokio::time::timeout(timeout, attempt).await {
+            Ok(Ok((ws, _))) => return Ok(ws),
+            Ok(Err(e)) => errors.push(format!("{url}: {e}")),
+            Err(_) => errors.push(format!("{url}: connect timed out")),
         }
     }
     Err(NetError::Io(errors.join("; ")))
 }
 
-/// The URLs to try for `server`, in order.
-fn urls(server: &str) -> Result<Vec<String>, NetError> {
+/// The URLs to try for `server`, in order. `secure_only` (a password room): a bare host gets
+/// `wss://` only.
+fn urls(server: &str, secure_only: bool) -> Result<Vec<String>, NetError> {
     let host = server
         .strip_prefix("wss://")
         .or_else(|| server.strip_prefix("ws://"))
@@ -173,7 +188,9 @@ fn urls(server: &str) -> Result<Vec<String>, NetError> {
     // AP's default port, as its clients use for a host without one.
     let port = if host.contains(':') { "" } else { ":38281" };
     Ok(if host.len() == server.len() {
-        vec![format!("wss://{host}{port}"), format!("ws://{host}{port}")]
+        let mut v = vec![format!("wss://{host}{port}"), format!("ws://{host}{port}")];
+        v.truncate(if secure_only { 1 } else { 2 });
+        v
     } else {
         vec![format!("{server}{port}")]
     })
@@ -282,11 +299,11 @@ mod tests {
         .await;
         let mut session = Session::new("Test_Slot", "", "0123", temp_dir("ok"));
         let mut events = Vec::new();
-        let res = run_with_idle(
+        let res = run_with_timeouts(
             &format!("ws://{addr}"),
             &mut session,
             None,
-            Duration::from_millis(300),
+            (Duration::from_millis(300), CONNECT_TIMEOUT),
             |s, e| {
                 assert!(s.slot().is_some() || matches!(e, HandlerEvent::Clear(_)));
                 events.push(e.clone());
@@ -391,11 +408,11 @@ mod tests {
     async fn idle_is_retryable() {
         let (addr, _server) = mock_server(|_| Some(vec![]), room_info()).await;
         let mut session = Session::status_only("Test_Slot", "", "0123");
-        let err = run_with_idle(
+        let err = run_with_timeouts(
             &format!("ws://{addr}"),
             &mut session,
             None,
-            Duration::from_millis(100),
+            (Duration::from_millis(100), CONNECT_TIMEOUT),
             |_, _| {},
             std::future::pending(),
         )
@@ -436,6 +453,7 @@ mod tests {
 
     #[test]
     fn resolves_addresses() {
+        let urls = |s| urls(s, false);
         assert_eq!(
             urls("example.test:38281").unwrap(),
             ["wss://example.test:38281", "ws://example.test:38281"]
@@ -453,10 +471,52 @@ mod tests {
         }
     }
 
+    #[test]
+    fn password_rooms_never_fall_back_to_cleartext() {
+        assert_eq!(super::urls("h:1", true).unwrap(), ["wss://h:1"]);
+        assert_eq!(super::urls("h", true).unwrap(), ["wss://h:38281"]);
+        // An explicit ws:// is the user's choice.
+        assert_eq!(super::urls("ws://h:1", true).unwrap(), ["ws://h:1"]);
+    }
+
+    #[tokio::test]
+    async fn stalled_connect_times_out_as_retryable() {
+        // Accepts and never answers the upgrade.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((s, _)) = listener.accept().await {
+                held.push(s);
+            }
+        });
+        let mut session = Session::status_only("Test_Slot", "", "0123");
+        let server = format!("ws://{addr}");
+        let run = run_with_timeouts(
+            &server,
+            &mut session,
+            None,
+            (IDLE_TIMEOUT, Duration::from_millis(200)),
+            |_, _| {},
+            std::future::pending(),
+        );
+        let err = tokio::time::timeout(Duration::from_secs(5), run)
+            .await
+            .expect("connect must time out")
+            .unwrap_err();
+        assert!(
+            matches!(&err, NetError::Io(m) if m.contains("timed out")),
+            "{err:?}"
+        );
+        assert!(err.is_retryable());
+    }
+
     /// Contacts a public host: run by hand with `cargo test --lib ap::net -- --ignored`.
     #[tokio::test]
     #[ignore]
     async fn live_wss_handshake() {
-        connect("wss://archipelago.gg:38281").await.unwrap();
+        connect("wss://archipelago.gg:38281", true, CONNECT_TIMEOUT)
+            .await
+            .unwrap();
     }
 }
