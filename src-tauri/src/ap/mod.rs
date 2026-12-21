@@ -2,6 +2,7 @@
 
 pub mod datapackage;
 pub mod net;
+pub mod print;
 pub mod protocol;
 pub mod session;
 pub mod slot;

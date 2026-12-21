@@ -146,7 +146,7 @@ pub fn take_outgoing(lua: &Lua) -> Vec<ClientMessage> {
 }
 
 /// Runs every handler registered for `event`, in registration order.
-/// `HandlerEvent::Error` has no Lua handler and is ignored.
+/// `HandlerEvent::Error` and `HandlerEvent::Print` have no Lua handler and are ignored.
 pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
     let kind = match event {
         HandlerEvent::Clear(_) => Kind::Clear,
@@ -155,7 +155,7 @@ pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
         HandlerEvent::Retrieved { .. } => Kind::Retrieved,
         HandlerEvent::SetReply { .. } => Kind::SetReply,
         HandlerEvent::Bounced(_) => Kind::Bounced,
-        HandlerEvent::Error(_) => return,
+        HandlerEvent::Error(_) | HandlerEvent::Print(_) => return,
     };
     let handlers: Vec<(String, Function)> = state(lua)
         .handlers
@@ -203,7 +203,7 @@ fn args(lua: &Lua, event: &HandlerEvent) -> Result<MultiValue> {
             json_to_lua(lua, value)?,
             json_to_lua(lua, original_value)?,
         ],
-        HandlerEvent::Error(_) => Vec::new(),
+        HandlerEvent::Error(_) | HandlerEvent::Print(_) => Vec::new(),
     }))
 }
 

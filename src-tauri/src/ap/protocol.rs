@@ -174,8 +174,51 @@ pub struct Bounced {
     pub data: Option<Value>,
 }
 
-/// Server → client packet. Commands we don't model (PrintJSON, LocationInfo, InvalidPacket, …)
-/// are kept whole in `Other`.
+/// One `JSONMessagePart`. `type` absent means plain text; ids arrive as strings in `text`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JsonPart {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// `NetworkItem` flags, on `item_id`/`item_name` parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
+    /// Item or location owner on `item_id`/`location_id` parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hint_status: Option<i64>,
+}
+
+/// `PrintJSON`. Which optional fields are set depends on `type` (ItemSend, Hint, Join, Chat, …).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PrintJson {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    pub data: Vec<JsonPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receiving: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<NetworkItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slot: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub countdown: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<Vec<String>>,
+}
+
+/// Server → client packet. Commands we don't model (LocationInfo, InvalidPacket, …) and
+/// PrintJSON packets that don't parse are kept whole in `Other`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "cmd")]
 pub enum ServerMessage {
@@ -188,13 +231,15 @@ pub enum ServerMessage {
     Retrieved(Retrieved),
     SetReply(SetReply),
     Bounced(Bounced),
+    #[serde(rename = "PrintJSON")]
+    PrintJson(PrintJson),
     #[serde(untagged)]
     Other(Value),
 }
 
 impl ServerMessage {
-    /// Parses one inbound frame. An unknown `cmd` becomes [`ServerMessage::Other`]; a known
-    /// command with malformed arguments fails the frame.
+    /// Parses one inbound frame. An unknown `cmd` or a malformed PrintJSON becomes
+    /// [`ServerMessage::Other`]; any other known command with malformed arguments fails the frame.
     pub fn parse_frame(text: &str) -> serde_json::Result<Vec<ServerMessage>> {
         let packets: Vec<Value> = serde_json::from_str(text)?;
         packets.into_iter().map(Self::from_packet).collect()
@@ -213,6 +258,11 @@ impl ServerMessage {
             "Retrieved" => Self::Retrieved(f(v)?),
             "SetReply" => Self::SetReply(f(v)?),
             "Bounced" => Self::Bounced(f(v)?),
+            // Chat is cosmetic: a PrintJSON we can't read must not drop the frame's state.
+            "PrintJSON" => match PrintJson::deserialize(&v) {
+                Ok(p) => Self::PrintJson(p),
+                Err(_) => Self::Other(v),
+            },
             _ => Self::Other(v),
         })
     }
@@ -296,6 +346,7 @@ pub enum ClientMessage {
     Get(Get),
     SetNotify(SetNotify),
     Set(Set),
+    Say { text: String },
 }
 
 /// Serialises packets as one frame (a JSON array).
@@ -506,11 +557,121 @@ mod tests {
         ]"#;
         let msgs = ServerMessage::parse_frame(frame).unwrap();
         assert_eq!(msgs.len(), 3);
-        assert!(matches!(&msgs[0], ServerMessage::Other(v) if v["cmd"] == "PrintJSON"));
+        assert!(
+            matches!(&msgs[0], ServerMessage::PrintJson(p) if p.kind.as_deref() == Some("Join"))
+        );
         assert!(matches!(&msgs[1], ServerMessage::ReceivedItems(r) if r.index == 1));
         assert!(matches!(&msgs[2], ServerMessage::Other(v) if v["cmd"] == "LocationInfo"));
         // Other serialises back to the packet as received.
-        assert_eq!(json!(msgs[0])["type"], "Join");
+        assert_eq!(json!(msgs[2])["locations"], json!([]));
+    }
+
+    /// PrintJSON shapes as MultiServer.py 0.6.8 sends them.
+    #[test]
+    fn print_json_shapes() {
+        let item = json!({"item": 13, "location": 3860000, "player": 4, "flags": 1, "class": "NetworkItem"});
+        let send = round_trip(json!({
+            "cmd": "PrintJSON", "type": "ItemSend", "receiving": 1, "item": item,
+            "data": [
+                {"text": "4", "type": "player_id"}, {"text": " sent "},
+                {"text": "13", "type": "item_id", "player": 1, "flags": 1},
+                {"text": " to "}, {"text": "1", "type": "player_id"}, {"text": " ("},
+                {"text": "3860000", "type": "location_id", "player": 4}, {"text": ")"}
+            ]
+        }));
+        let ServerMessage::PrintJson(p) = send else {
+            panic!("{send:?}")
+        };
+        assert_eq!(p.kind.as_deref(), Some("ItemSend"));
+        assert_eq!(p.receiving, Some(1));
+        assert_eq!(p.item.as_ref().unwrap().player, 4);
+        assert_eq!(p.data.len(), 8);
+        assert_eq!(
+            p.data[2],
+            JsonPart {
+                kind: Some("item_id".into()),
+                text: Some("13".into()),
+                flags: Some(1),
+                player: Some(1),
+                ..Default::default()
+            }
+        );
+        assert_eq!(p.data[1].kind, None);
+
+        let self_find = round_trip(json!({
+            "cmd": "PrintJSON", "type": "ItemSend", "receiving": 4, "item": item,
+            "data": [
+                {"text": "4", "type": "player_id"}, {"text": " found their "},
+                {"text": "13", "type": "item_id", "player": 4, "flags": 1}, {"text": " ("},
+                {"text": "3860000", "type": "location_id", "player": 4}, {"text": ")"}
+            ]
+        }));
+        assert!(matches!(self_find, ServerMessage::PrintJson(p) if p.receiving == Some(4)));
+
+        let hint = round_trip(json!({
+            "cmd": "PrintJSON", "type": "Hint", "receiving": 4, "found": false, "item": item,
+            "data": [
+                {"text": "[Hint]: "}, {"text": "4", "type": "player_id"}, {"text": "'s "},
+                {"text": "13", "type": "item_id", "player": 4, "flags": 1},
+                {"text": " is at "}, {"text": "1", "type": "location_id", "player": 1},
+                {"text": " in "}, {"text": "1", "type": "player_id"}, {"text": "'s World"},
+                {"text": ". "}, {"text": "(not found)", "type": "hint_status", "hint_status": 0}
+            ]
+        }));
+        let ServerMessage::PrintJson(p) = hint else {
+            panic!("{hint:?}")
+        };
+        assert_eq!(p.found, Some(false));
+        assert_eq!(p.data[10].hint_status, Some(0));
+
+        let simple = [
+            json!({"cmd": "PrintJSON", "type": "Join", "team": 0, "slot": 4,
+                   "tags": ["Tracker"],
+                   "data": [{"text": "G (Team #1) tracking Pokemon Emerald has joined. Client(0.6.8), ['Tracker']."}]}),
+            json!({"cmd": "PrintJSON", "type": "Part", "team": 0, "slot": 4,
+                   "data": [{"text": "G (Team #1) has left the game."}]}),
+            json!({"cmd": "PrintJSON", "type": "Chat", "team": 0, "slot": 1, "message": "hello",
+                   "data": [{"text": "C: hello"}]}),
+            json!({"cmd": "PrintJSON", "type": "ServerChat", "message": "hi",
+                   "data": [{"text": "(Server): hi"}]}),
+            json!({"cmd": "PrintJSON", "type": "Countdown", "countdown": 3,
+                   "data": [{"text": "[Server]: Starting countdown of 3s"}]}),
+            json!({"cmd": "PrintJSON", "type": "CommandResult",
+                   "data": [{"text": "x", "type": "color", "color": "red"}]}),
+            json!({"cmd": "PrintJSON", "type": "Goal", "team": 0, "slot": 4,
+                   "data": [{"text": "G (Team #1) has completed their goal."}]}),
+        ];
+        for packet in simple {
+            let msg = round_trip(packet.clone());
+            let ServerMessage::PrintJson(p) = msg else {
+                panic!("{msg:?}")
+            };
+            assert_eq!(p.kind.as_deref(), packet["type"].as_str());
+            assert_eq!(p.slot, packet["slot"].as_i64());
+            assert_eq!(p.message.as_deref(), packet["message"].as_str());
+            assert_eq!(p.countdown, packet["countdown"].as_i64());
+        }
+    }
+
+    #[test]
+    fn malformed_print_json_is_other_and_rest_of_frame_parses() {
+        let frame = r#"[
+            {"cmd": "PrintJSON", "type": "ItemSend", "data": "not a list"},
+            {"cmd": "ReceivedItems", "index": 1, "items": []}
+        ]"#;
+        let msgs = ServerMessage::parse_frame(frame).unwrap();
+        assert!(matches!(&msgs[0], ServerMessage::Other(v) if v["data"] == "not a list"));
+        assert!(matches!(&msgs[1], ServerMessage::ReceivedItems(r) if r.index == 1));
+    }
+
+    #[test]
+    fn say_serialises() {
+        assert_eq!(
+            encode_frame(&[ClientMessage::Say {
+                text: "hello".into()
+            }]),
+            r#"[{"cmd":"Say","text":"hello"}]"#
+        );
     }
 
     #[test]

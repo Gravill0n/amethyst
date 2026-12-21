@@ -20,6 +20,9 @@
 //! A full session built with [`Session::watch_client_status`] also answers `Connected` with
 //! `SetNotify` + `Get` for `_read_client_status_{team}_{slot}` of every player slot of its team
 //! (see `ap::slot` for the sources).
+//!
+//! A full session built with [`Session::with_text`] connects without `NoText` and turns every
+//! `PrintJSON` into [`HandlerEvent::Print`]; other sessions ignore PrintJSON.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -27,6 +30,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 
 use super::datapackage::DataPackageCache;
+use super::print::{self, ChatLine};
 use super::protocol::{
     ClientMessage, Connect, GameData, Get, GetDataPackage, NetworkPlayer, NetworkSlot,
     ServerMessage, SetNotify,
@@ -55,6 +59,7 @@ pub enum HandlerEvent {
         original_value: Value,
     },
     Bounced(Value),
+    Print(ChatLine),
     Error(String),
 }
 
@@ -79,6 +84,8 @@ pub struct Session {
     names: DataPackageCache,
     status_only: bool,
     watch_status: bool,
+    /// Set by [`Session::with_text`]: the user's slots, for [`ChatLine`] `mine` marks.
+    text: Option<BTreeSet<i64>>,
     awaiting_datapackage: bool,
     slot: Option<SlotState>,
     next_item: i64,
@@ -94,6 +101,7 @@ impl Session {
             names: DataPackageCache::new(cache_dir),
             status_only: false,
             watch_status: false,
+            text: None,
             awaiting_datapackage: false,
             slot: None,
             next_item: 0,
@@ -114,6 +122,15 @@ impl Session {
     pub fn watch_client_status(self) -> Self {
         Session {
             watch_status: !self.status_only,
+            ..self
+        }
+    }
+
+    /// Full sessions only: connect with tags `["Tracker"]` (no `NoText`) and emit
+    /// [`HandlerEvent::Print`] for every PrintJSON. `mine` holds the user's slot numbers.
+    pub fn with_text(self, mine: BTreeSet<i64>) -> Self {
+        Session {
+            text: (!self.status_only).then_some(mine),
             ..self
         }
     }
@@ -295,6 +312,16 @@ impl Session {
             ServerMessage::Bounced(_) => ev.push(HandlerEvent::Bounced(
                 serde_json::to_value(msg).expect("server packets always serialise"),
             )),
+            ServerMessage::PrintJson(p) => {
+                if let (Some(mine), Some(slot)) = (&self.text, &self.slot) {
+                    ev.push(HandlerEvent::Print(print::render(
+                        p,
+                        &self.names,
+                        slot,
+                        mine,
+                    )));
+                }
+            }
             ServerMessage::Other(_) => {}
         }
         (out, ev)
@@ -306,7 +333,11 @@ impl Session {
         } else {
             Connect::tracker
         };
-        ClientMessage::Connect(connect(&self.name, &self.password, &self.uuid))
+        let mut c = connect(&self.name, &self.password, &self.uuid);
+        if self.text.is_some() {
+            c.tags = vec!["Tracker".into()];
+        }
+        ClientMessage::Connect(c)
     }
 
     fn game(&self) -> String {
@@ -656,6 +687,54 @@ mod tests {
         );
         let mut s = Session::status_only("G", "pw", "u1").watch_client_status();
         assert!(s.handle(&packet(c)).0.is_empty());
+    }
+
+    #[test]
+    fn text_session_connects_without_notext_and_prints() {
+        let mut s = Session::new("G", "pw", "u1", temp_dir("text")).with_text(BTreeSet::from([4]));
+        s.handle(&room_info());
+        let (out, _) = s.handle(&data_package());
+        assert_eq!(
+            out,
+            vec![ClientMessage::Connect(Connect {
+                tags: vec!["Tracker".into()],
+                ..Connect::tracker("G", "pw", "u1")
+            })]
+        );
+        let chat = packet(
+            json!({"cmd": "PrintJSON", "type": "ItemSend", "receiving": 1,
+            "item": {"item": 13, "location": 101, "player": 4, "flags": 0},
+            "data": [{"text": "4", "type": "player_id"}, {"text": " sent "},
+                     {"text": "13", "type": "item_id", "player": 1, "flags": 0}]}),
+        );
+        // Before Connected there is no roster to name players from.
+        assert!(s.handle(&chat).1.is_empty());
+        s.handle(&connected());
+        let (out, ev) = s.handle(&chat);
+        assert!(out.is_empty());
+        let [HandlerEvent::Print(line)] = ev.as_slice() else {
+            panic!("{ev:?}")
+        };
+        assert_eq!(line.item_send, Some((4, 1)));
+        let texts: Vec<_> = line.parts.iter().map(|p| p.text.as_str()).collect();
+        assert_eq!(texts, ["G", " sent ", "Button"]);
+        assert!(line.parts[0].mine);
+    }
+
+    #[test]
+    fn sessions_without_text_ignore_print_json() {
+        let chat = packet(json!({"cmd": "PrintJSON", "type": "Chat", "data": [{"text": "hi"}]}));
+        let mut s = Session::new("G", "pw", "u1", temp_dir("notext"));
+        s.handle(&connected());
+        assert_eq!(s.handle(&chat), (vec![], vec![]));
+        // with_text has no effect on a status-only session.
+        let mut s = Session::status_only("G", "pw", "u1").with_text(BTreeSet::from([4]));
+        assert_eq!(
+            s.handle(&room_info()).0,
+            vec![ClientMessage::Connect(Connect::status("G", "pw", "u1"))]
+        );
+        s.handle(&connected());
+        assert_eq!(s.handle(&chat), (vec![], vec![]));
     }
 
     #[test]
