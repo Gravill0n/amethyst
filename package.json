@@ -10,7 +10,7 @@
 		"build": "pnpm typecheck && vite build && pnpm check:no-mock",
 		"check:no-mock": "! grep -lE 'shouldMockEvents|mock ipc' dist/assets/*.js",
 		"preview": "vite preview",
-		"paraglide": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale",
+		"paraglide": "paraglide-js compile --project ./project.inlang --outdir ./src/paraglide --strategy localStorage preferredLanguage baseLocale --output-structure message-modules",
 		"pretypecheck": "pnpm paraglide",
 		"typecheck": "tsc",
 		"lint": "biome check .",

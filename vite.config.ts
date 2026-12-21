@@ -15,6 +15,7 @@ export default defineConfig({
 			outdir: "./src/paraglide",
 			// Keep in sync with the `paraglide` script in package.json.
 			strategy: ["localStorage", "preferredLanguage", "baseLocale"],
+			outputStructure: "message-modules",
 		}),
 	],
 	clearScreen: false,
