@@ -4,12 +4,17 @@
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
 import type {
+	ChatEntry,
+	ChatLine,
+	ChatPart,
 	Overview,
 	ProbeSlot,
+	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	SaveRoomInput,
 	SlotRow,
+	WebTracker,
 } from "../ipc.ts";
 
 const NAMES = [
@@ -35,7 +40,11 @@ const SLOTS: ProbeSlot[] = NAMES.map((name, i) => ({
 const PROBE: RoomProbe = { seed_name: "MOCKSEED", team: 0, slots: SLOTS };
 const MY_SLOTS = ["Gravi_Emerald", "Gravi_Zelda"];
 
-type MockRoom = RoomSummary & { slots: ProbeSlot[] };
+type MockRoom = RoomSummary & {
+	slots: ProbeSlot[];
+	web_tracker: WebTracker | null;
+	team: number;
+};
 
 export type MockState = {
 	rooms: MockRoom[];
@@ -44,19 +53,113 @@ export type MockState = {
 	banner: Overview["banner"];
 	ticks: number;
 	nextId: number;
+	/** Other players' rows come from the web tracker. */
+	webTracker: boolean;
+	/** The chat slot is reconnecting: send_chat fails. */
+	chatDown: boolean;
+	chat: ChatEntry[];
+	chatNextId: number;
+	/** Unix ms of each slot's last item send. */
+	lastSent: Record<string, number>;
 };
 
 const BANNERS: Overview["banner"][] = [
 	"PasswordRejected",
 	"PasswordUnavailable",
+	"WebTrackerUnavailable",
+];
+
+const MOCK_TRACKER: WebTracker = {
+	base: "https://archipelago.gg",
+	room_id: "MOCKROOM",
+	tracker_id: "MOCKTRACKER",
+};
+
+// Chat parts, as ap/print.rs renders them.
+const text = (t: string): ChatPart => ({ kind: "text", text: t });
+const player = (name: string): ChatPart =>
+	MY_SLOTS.includes(name)
+		? { kind: "player", text: name, mine: true }
+		: { kind: "player", text: name };
+const item = (name: string, flags: number): ChatPart => ({
+	kind: "item",
+	text: name,
+	flags,
+});
+const loc = (name: string): ChatPart => ({ kind: "location", text: name });
+const slotNo = (name: string) => NAMES.indexOf(name) + 1;
+const plain = (kind: string, t: string): ChatLine => ({
+	kind,
+	parts: [text(t)],
+});
+
+function itemSend(
+	from: string,
+	to: string,
+	name: string,
+	flags: number,
+	at: string,
+): ChatLine {
+	const what =
+		from === to
+			? [player(from), text(" found their "), item(name, flags)]
+			: [
+					player(from),
+					text(" sent "),
+					item(name, flags),
+					text(" to "),
+					player(to),
+				];
+	return {
+		kind: "ItemSend",
+		parts: [...what, text(" ("), loc(at), text(")")],
+		item_send: [slotNo(from), slotNo(to)],
+	};
+}
+
+/** One line of every kind the chat panel renders. */
+const SEED_CHAT: ChatLine[] = [
+	plain(
+		"Join",
+		"Ash (Team #1) playing Pokemon Emerald has joined. Client(0.6.2), ['AP'].",
+	),
+	itemSend("Ash", "Gravi_Emerald", "Surf", 1, "Route 110"),
+	itemSend("Gravi_Zelda", "Gravi_Zelda", "Bow", 2, "Eastern Palace"),
+	itemSend("Link", "Misty", "Ice Trap", 4, "Kakariko Well"),
+	{
+		kind: "Hint",
+		parts: [
+			text("[Hint]: "),
+			player("Gravi_Emerald"),
+			text("'s "),
+			item("Hookshot", 1),
+			text(" is at "),
+			loc("Swamp Palace"),
+			text(" in "),
+			player("Zelda"),
+			text("'s World ("),
+			{ kind: "entrance", text: "Misery Mire" },
+			text("). "),
+			{ kind: "hint_status", text: "(priority)", flags: 30 },
+		],
+	},
+	plain("Chat", "Misty: anyone has my Surf?"),
+	plain("ServerChat", "[Server]: The room closes in 2 hours."),
+	plain("Countdown", "[Server]: Starting countdown of 3s"),
+	plain("CommandResult", "Unknown command: !foo"),
+	plain("Goal", "Brock (Team #1) has completed their goal."),
+	plain("Part", "Ash (Team #1) has left the game."),
 ];
 
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
  * `mockNoKeyring=1` makes deleting a password room report an unavailable keyring.
- * `mockBanner=PasswordRejected|PasswordUnavailable` sets the active room's banner.
+ * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
+ * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
+ * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
  */
 export function seedMock(params: URLSearchParams): MockState {
+	const webTracker = params.get("mockWebTracker") === "1";
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
 		(_, i) => ({
@@ -67,9 +170,12 @@ export function seedMock(params: URLSearchParams): MockState {
 			seed_name: `SEED${i + 1}`,
 			my_slots: MY_SLOTS,
 			slots: SLOTS,
+			web_tracker: webTracker ? MOCK_TRACKER : null,
+			team: 0,
 		}),
 	);
 	const banner = params.get("mockBanner") as Overview["banner"];
+	const now = Date.now();
 	return {
 		rooms,
 		active: params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null,
@@ -77,6 +183,15 @@ export function seedMock(params: URLSearchParams): MockState {
 		banner: BANNERS.includes(banner) ? banner : null,
 		ticks: 0,
 		nextId: rooms.length + 1,
+		webTracker,
+		chatDown: params.get("mockChatDown") === "1",
+		chat: SEED_CHAT.map((line, i) => ({
+			id: i,
+			time: now - (SEED_CHAT.length - i) * 60_000,
+			line,
+		})),
+		chatNextId: SEED_CHAT.length,
+		lastSent: {},
 	};
 }
 
@@ -88,15 +203,32 @@ export function createMock(
 	const s = state;
 	/** Every command received, in order, for tests to inspect. */
 	const calls: { cmd: string; args: unknown }[] = [];
+	/** Chat ids below this were already emitted (or loaded with get_chat). */
+	let emittedId = s.chatNextId;
+
+	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
+
+	/** Like Rust: your first slot in room order; none when nothing connects. */
+	function chatSlot(room: MockRoom): string | null {
+		if (s.banner === "PasswordUnavailable") return null;
+		return room.slots.find((x) => room.my_slots.includes(x.name))?.name ?? null;
+	}
+
+	function addChat(line: ChatLine) {
+		s.chat.push({ id: s.chatNextId++, time: Date.now(), line });
+		if (s.chat.length > 500) s.chat.shift();
+	}
 
 	function overview(): Overview | null {
-		const room = s.rooms.find((r) => r.id === s.active);
+		const room = activeRoom();
 		if (!room) return null;
 		const now = Date.now();
+		const chat = chatSlot(room);
 		return {
 			room_id: room.id,
 			seed_name: room.seed_name,
 			banner: s.banner,
+			chat_slot: chat,
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
 			slots: (s.banner === "PasswordUnavailable" ? [] : room.slots).map(
 				(slot, i): SlotRow => {
@@ -108,20 +240,28 @@ export function createMock(
 						game: slot.game,
 						mine,
 						state:
-							i === 3
+							s.chatDown && slot.name === chat
 								? {
 										kind: "Reconnecting",
-										detail: { attempt: 2, retry_at: now + 5000 },
+										detail: { attempt: 1, retry_at: now + 3000 },
 									}
-								: i === 7
-									? { kind: "Refused", detail: ["InvalidSlot"] }
-									: { kind: "Connected" },
+								: s.webTracker && !mine
+									? { kind: "WebTracker", detail: { updated_at: now - 10_000 } }
+									: i === 3
+										? {
+												kind: "Reconnecting",
+												detail: { attempt: 2, retry_at: now + 5000 },
+											}
+										: i === 7
+											? { kind: "Refused", detail: ["InvalidSlot"] }
+											: { kind: "Connected" },
 						checked,
 						total,
 						goal_status: i === 7 ? null : i === 5 ? 30 : 20,
 						last_activity: checked > 0 ? now - i * 60_000 : null,
 						items_received: mine ? 40 + s.ticks : null,
 						last_item: mine ? { name: "Surf", sender: "Ash" } : null,
+						last_sent: s.lastSent[slot.name] ?? null,
 					};
 				},
 			),
@@ -134,7 +274,9 @@ export function createMock(
 		switch (cmd) {
 			case "list_rooms":
 				return {
-					rooms: s.rooms.map(({ slots: _, ...summary }) => summary),
+					rooms: s.rooms.map(
+						({ slots: _, web_tracker: _w, team: _t, ...summary }) => summary,
+					),
 					active: s.active,
 				};
 			case "delete_room": {
@@ -161,6 +303,8 @@ export function createMock(
 					seed_name: input.seed_name,
 					my_slots: input.my_slots,
 					slots: input.slots,
+					web_tracker: input.web_tracker ?? null,
+					team: input.team ?? 0,
 				});
 				s.active = id;
 				return id;
@@ -176,6 +320,33 @@ export function createMock(
 				return null;
 			case "get_overview":
 				return overview();
+			case "get_chat":
+				emittedId = s.chatNextId;
+				return s.active ? s.chat : [];
+			case "send_chat": {
+				// Errors are plain strings, as Rust serialises SayError.
+				const room = activeRoom();
+				if (!room) throw "NotConnected";
+				const t = String(a.text ?? "").trim();
+				// `\p{Cc}` is what Rust `char::is_control` tests.
+				if (!t || /\p{Cc}/u.test(t) || [...t].length > 2000) throw "Invalid";
+				const slot = chatSlot(room);
+				if (!slot || s.chatDown) throw "NotConnected";
+				addChat(plain("Chat", `${slot}: ${t}`));
+				if (t.startsWith("!"))
+					addChat(plain("CommandResult", `Mock reply to ${t}`));
+				return null;
+			}
+			case "resolve_room_page": {
+				const url = String(a.url ?? "");
+				if (!url.startsWith("https://")) throw "InvalidUrl";
+				if (url.includes("notfound")) throw "NotFound";
+				if (url.includes("offline")) throw "Unreachable";
+				const page: RoomPage = url.includes("/tracker/")
+					? { web_tracker: { ...MOCK_TRACKER, room_id: null }, server: null }
+					: { web_tracker: MOCK_TRACKER, server: "archipelago.gg:38282" };
+				return page;
+			}
 			default:
 				throw new Error(`mock ipc: unknown command ${cmd}`);
 		}
@@ -184,14 +355,32 @@ export function createMock(
 	return {
 		calls,
 		handle,
-		/** Advances the counts and returns the active room's overview. */
+		/** Advances the counts, adds one ItemSend and returns the active room's overview. */
 		tick() {
 			s.ticks++;
+			const room = activeRoom();
+			if (room && s.banner !== "PasswordUnavailable") {
+				// Every third send is a self-find.
+				const from = room.slots[s.ticks % room.slots.length].name;
+				const to =
+					s.ticks % 3 === 0
+						? from
+						: room.slots[(s.ticks + 1) % room.slots.length].name;
+				addChat(itemSend(from, to, "Rupee", 0, `Check ${s.ticks}`));
+				s.lastSent[from] = Date.now();
+			}
 			return overview();
+		},
+		/** Emits the chat lines added since the last emit, like Rust's `chat` event. */
+		async emitChat() {
+			const lines = s.active ? s.chat.filter((e) => e.id >= emittedId) : [];
+			emittedId = s.chatNextId;
+			if (lines.length) await emit("chat", lines);
 		},
 		async emitTick() {
 			const o = this.tick();
 			if (o) await emit("overview", o);
+			await this.emitChat();
 		},
 	};
 }
@@ -217,7 +406,9 @@ export function installMockIpc() {
 	mockIPC(
 		async (cmd, args) => {
 			try {
-				return await mock.handle(cmd, args);
+				const res = await mock.handle(cmd, args);
+				if (cmd === "send_chat") void mock.emitChat();
+				return res;
 			} finally {
 				try {
 					sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));

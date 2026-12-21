@@ -76,6 +76,8 @@ export const SlotRow = z.object({
 	last_activity: z.int().nullable(),
 	items_received: z.int().nullable(),
 	last_item: z.object({ name: z.string(), sender: z.string() }).nullable(),
+	/** Unix ms of the slot's last item send (self-finds included), null until seen. */
+	last_sent: z.int().nullable(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
 
@@ -85,9 +87,69 @@ export const Overview = z.object({
 	banner: z
 		.enum(["PasswordRejected", "PasswordUnavailable", "WebTrackerUnavailable"])
 		.nullable(),
+	/** The slot whose connection carries the room's chat; null with none of yours. */
+	chat_slot: z.string().nullable(),
 	slots: z.array(SlotRow),
 });
 export type Overview = z.infer<typeof Overview>;
+
+// ap/print.rs: `flags` and `mine` are omitted when unset.
+export const ChatPart = z.object({
+	kind: z.enum([
+		"text",
+		"player",
+		"item",
+		"location",
+		"entrance",
+		"hint_status",
+	]),
+	text: z.string(),
+	/** Item flags on items, the HintStatus value on hint statuses. */
+	flags: z.int().optional(),
+	/** A player part naming one of the user's slots. */
+	mine: z.boolean().optional(),
+});
+export type ChatPart = z.infer<typeof ChatPart>;
+
+export const ChatLine = z.object({
+	/** The PrintJSON `type` (ItemSend, Chat, …); empty when absent. */
+	kind: z.string(),
+	parts: z.array(ChatPart),
+	/** [sender, receiver] slots of an ItemSend. */
+	item_send: z.tuple([z.int(), z.int()]).optional(),
+});
+export type ChatLine = z.infer<typeof ChatLine>;
+
+/** `id` is monotonic per runner (restarts when a room is activated); `time` is unix ms. */
+export const ChatEntry = z.object({
+	id: z.int(),
+	time: z.int(),
+	line: ChatLine,
+});
+export type ChatEntry = z.infer<typeof ChatEntry>;
+
+export const SayError = z.enum(["NotConnected", "Invalid"]);
+export type SayError = z.infer<typeof SayError>;
+
+export const WebTracker = z.object({
+	base: z.string(),
+	room_id: z.string().nullable(),
+	tracker_id: z.string(),
+});
+export type WebTracker = z.infer<typeof WebTracker>;
+
+export const RoomPage = z.object({
+	web_tracker: WebTracker,
+	server: z.string().nullable(),
+});
+export type RoomPage = z.infer<typeof RoomPage>;
+
+export const WebTrackerError = z.enum([
+	"InvalidUrl",
+	"NotFound",
+	"Unreachable",
+]);
+export type WebTrackerError = z.infer<typeof WebTrackerError>;
 
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
 export type DeleteResult = z.infer<typeof DeleteResult>;
@@ -101,6 +163,10 @@ export type SaveRoomInput = {
 	seed_name: string;
 	my_slots: string[];
 	slots: ProbeSlot[];
+	/** Hosted rooms only; absent means none. */
+	web_tracker?: WebTracker | null;
+	/** Absent means 0. */
+	team?: number;
 };
 
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
@@ -159,4 +225,27 @@ export async function getOverview(): Promise<Overview | null> {
 
 export function onOverview(cb: (o: Overview) => void): Promise<UnlistenFn> {
 	return listen("overview", (e) => cb(Overview.parse(e.payload)));
+}
+
+/** The active room's chat buffer, oldest first; empty with no active room. */
+export async function getChat(): Promise<ChatEntry[]> {
+	return z.array(ChatEntry).parse(await invoke("get_chat"));
+}
+
+export function sendChat(text: string): Promise<Result<null, SayError>> {
+	return call("send_chat", { text }, z.null(), SayError);
+}
+
+export function resolveRoomPage(
+	url: string,
+): Promise<Result<RoomPage, WebTrackerError>> {
+	return call("resolve_room_page", { url }, RoomPage, WebTrackerError);
+}
+
+/**
+ * New chat lines, batched (≤ 4/s). Ids restart when another room is activated: reload with
+ * `getChat` then, and drop entries whose id is already shown.
+ */
+export function onChat(cb: (lines: ChatEntry[]) => void): Promise<UnlistenFn> {
+	return listen("chat", (e) => cb(z.array(ChatEntry).parse(e.payload)));
 }

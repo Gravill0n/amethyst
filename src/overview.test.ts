@@ -14,6 +14,7 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		last_activity: null,
 		items_received: null,
 		last_item: null,
+		last_sent: null,
 		...over,
 	};
 }

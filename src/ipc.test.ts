@@ -2,20 +2,29 @@ import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
 	activateRoom,
+	ChatEntry,
+	ChatPart,
 	deleteRoom,
 	disconnectRoom,
+	getChat,
 	getOverview,
 	listRooms,
 	Overview,
+	onChat,
 	onOverview,
 	ProbeError,
 	probeRoom,
+	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	RoomsState,
+	resolveRoomPage,
 	SaveError,
+	SayError,
 	SlotRow,
 	saveRoom,
+	sendChat,
+	WebTrackerError,
 } from "./ipc.ts";
 import { createMock, seedMock } from "./mock/ipc.ts";
 
@@ -36,6 +45,7 @@ const row = {
 	last_activity: null,
 	items_received: 3,
 	last_item: { name: "Surf", sender: "Bob" },
+	last_sent: 7,
 };
 
 test("schemas accept the Rust serde shapes", () => {
@@ -45,6 +55,7 @@ test("schemas accept the Rust serde shapes", () => {
 			room_id: "r",
 			seed_name: "s",
 			banner: "PasswordUnavailable",
+			chat_slot: "P1",
 			slots: [row],
 		}).slots[0],
 	).toEqual(row);
@@ -64,6 +75,142 @@ test("schemas accept the Rust serde shapes", () => {
 		"WebTrackerUnavailable",
 	);
 	expect(ProbeError.parse({ kind: "Other", detail: "x" })).toBeTruthy();
+	// Same JSON as ap/print.rs and ap/slot.rs: `flags`, `mine`, `item_send` omitted when unset.
+	expect(
+		ChatEntry.parse({
+			id: 0,
+			time: 5,
+			line: {
+				kind: "ItemSend",
+				parts: [
+					{ kind: "player", text: "G", mine: true },
+					{ kind: "item", text: "Surf", flags: 1 },
+					{ kind: "text", text: " (" },
+				],
+				item_send: [1, 2],
+			},
+		}).line.item_send,
+	).toEqual([1, 2]);
+	expect(SayError.parse("NotConnected")).toBe("NotConnected");
+	expect(WebTrackerError.parse("InvalidUrl")).toBe("InvalidUrl");
+	expect(
+		RoomPage.parse({
+			web_tracker: { base: "https://h", room_id: null, tracker_id: "t" },
+			server: null,
+		}),
+	).toBeTruthy();
+});
+
+test("ChatPart rejects a part without text", () => {
+	expect(ChatPart.safeParse({ kind: "text", text: "x" }).success).toBe(true);
+	expect(ChatPart.safeParse({ kind: "text" }).success).toBe(false);
+});
+
+test("mock chat covers every kind and parses", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const chat = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+	expect(new Set(chat.map((e) => e.line.kind))).toEqual(
+		new Set([
+			"ItemSend",
+			"Hint",
+			"Join",
+			"Part",
+			"Chat",
+			"ServerChat",
+			"Countdown",
+			"CommandResult",
+			"Goal",
+		]),
+	);
+	expect(new Set(chat.flatMap((e) => e.line.parts.map((p) => p.kind)))).toEqual(
+		new Set(["text", "player", "item", "location", "entrance", "hint_status"]),
+	);
+	// A self-find is in the seed.
+	expect(
+		chat.some(
+			(e) => e.line.item_send && e.line.item_send[0] === e.line.item_send[1],
+		),
+	).toBe(true);
+
+	// Each tick adds one ItemSend and sets its sender's last_sent; self-finds count.
+	for (let i = 0; i < 3; i++) {
+		const o = Overview.parse(mock.tick());
+		const after = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+		const last = after[after.length - 1].line;
+		expect(after).toHaveLength(chat.length + i + 1);
+		expect(last.kind).toBe("ItemSend");
+		const sender = o.slots[(last.item_send?.[0] ?? 0) - 1];
+		expect(sender.last_sent).not.toBeNull();
+	}
+	expect(Overview.parse(mock.tick()).chat_slot).toBe("Gravi_Emerald");
+});
+
+test("mock send_chat echoes, answers commands and validates like Rust", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const before = ChatEntry.array().parse(await mock.handle("get_chat", {}));
+	expect(await mock.handle("send_chat", { text: "  !hint Surf " })).toBeNull();
+	const added = ChatEntry.array()
+		.parse(await mock.handle("get_chat", {}))
+		.slice(before.length);
+	expect(added.map((e) => [e.line.kind, e.line.parts[0].text])).toEqual([
+		["Chat", "Gravi_Emerald: !hint Surf"],
+		["CommandResult", "Mock reply to !hint Surf"],
+	]);
+	for (const bad of ["", "   ", "a\nb", "x".repeat(2001)]) {
+		expect(await mock.handle("send_chat", { text: bad }).catch((e) => e)).toBe(
+			"Invalid",
+		);
+	}
+	expect(await mock.handle("send_chat", { text: "x".repeat(2000) })).toBeNull();
+
+	const down = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockChatDown=1"),
+	);
+	expect(await down.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
+		"NotConnected",
+	);
+	const o = Overview.parse(await down.handle("get_overview", {}));
+	expect(o.slots.find((r) => r.name === o.chat_slot)?.state.kind).toBe(
+		"Reconnecting",
+	);
+	const none = createMock(new URLSearchParams("mockRooms=1"));
+	expect(await none.handle("get_chat", {})).toEqual([]);
+	expect(await none.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
+		"NotConnected",
+	);
+});
+
+test("mock web tracker rows, banner and room pages", async () => {
+	const mock = createMock(
+		new URLSearchParams(
+			"mockRooms=1&mockActive=1&mockWebTracker=1&mockBanner=WebTrackerUnavailable",
+		),
+	);
+	const o = Overview.parse(await mock.handle("get_overview", {}));
+	expect(o.banner).toBe("WebTrackerUnavailable");
+	for (const r of o.slots) expect(r.state.kind === "WebTracker").toBe(!r.mine);
+
+	const page = (url: string) =>
+		mock.handle("resolve_room_page", { url }).catch((e) => e);
+	expect(RoomPage.parse(await page("https://h/room/abc"))).toEqual({
+		web_tracker: {
+			base: "https://archipelago.gg",
+			room_id: "MOCKROOM",
+			tracker_id: "MOCKTRACKER",
+		},
+		server: "archipelago.gg:38282",
+	});
+	expect(RoomPage.parse(await page("https://h/tracker/abc"))).toEqual({
+		web_tracker: {
+			base: "https://archipelago.gg",
+			room_id: null,
+			tracker_id: "MOCKTRACKER",
+		},
+		server: null,
+	});
+	expect(await page("https://h/room/notfound")).toBe("NotFound");
+	expect(await page("https://offline/room/x")).toBe("Unreachable");
+	expect(await page("http://h/room/x")).toBe("InvalidUrl");
 });
 
 test("schemas accept the mock fixtures", async () => {
@@ -153,6 +300,14 @@ test("wrappers call the documented commands", async () => {
 	});
 	expect(saved.ok).toBe(true);
 	await deleteRoom("room-1");
+	expect((await getChat()).length).toBeGreaterThan(0); // the saved room is active
+	// It was saved with no slots, so it has no chat slot.
+	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
+	expect(await resolveRoomPage("https://h/room/x")).toMatchObject({ ok: true });
+	expect(await resolveRoomPage("http://h")).toEqual({
+		ok: false,
+		error: "InvalidUrl",
+	});
 
 	expect(calls.map(([cmd]) => cmd)).toEqual([
 		"list_rooms",
@@ -162,6 +317,10 @@ test("wrappers call the documented commands", async () => {
 		"probe_room",
 		"save_room",
 		"delete_room",
+		"get_chat",
+		"send_chat",
+		"resolve_room_page",
+		"resolve_room_page",
 	]);
 	expect(calls[2][1]).toEqual({ id: "room-1" });
 	expect(calls[4][1]).toEqual({
@@ -171,6 +330,23 @@ test("wrappers call the documented commands", async () => {
 	});
 	expect(calls[5][1]).toMatchObject({ input: { known_slot: "Gravi_Emerald" } });
 	expect(calls[6][1]).toEqual({ id: "room-1" });
+	expect(calls[8][1]).toEqual({ text: "hi" });
+	expect(calls[9][1]).toEqual({ url: "https://h/room/x" });
+});
+
+test("sendChat resolves null when sent", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(await sendChat("hello")).toEqual({ ok: true, value: null });
+	const chat = await getChat();
+	expect(chat[chat.length - 1].line.parts[0].text).toBe("Gravi_Emerald: hello");
+});
+
+test("sendChat errors come back as typed results", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(await getChat()).toEqual([]); // no active room
+	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
 });
 
 test("probe and save errors come back as typed results", async () => {
@@ -204,6 +380,19 @@ test("onOverview delivers parsed overview events", async () => {
 	unlisten();
 	expect(got).toHaveLength(1);
 	expect(got[0].slots).toHaveLength(12);
+});
+
+test("onChat delivers only new lines", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const seed = await getChat();
+	const got: ChatEntry[][] = [];
+	const unlisten = await onChat((lines) => got.push(lines));
+	await mock.emitTick();
+	await mock.emitChat(); // nothing new
+	unlisten();
+	expect(got).toHaveLength(1);
+	expect(got[0].map((e) => e.id)).toEqual([seed[seed.length - 1].id + 1]);
 });
 
 test("mock delete records the call and can report an unavailable keyring", async () => {

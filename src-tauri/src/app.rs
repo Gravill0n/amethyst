@@ -10,9 +10,11 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
-use crate::room::{self, Overview, ProbeError, RoomBanner, RoomProbe, RoomRunner};
+use crate::ap::slot::{ChatBuffer, ChatEntry};
+use crate::room::{self, Overview, ProbeError, RoomBanner, RoomProbe, RoomRunner, SayError};
 use crate::rooms::{self, ProbeSlot, Room, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
+use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
 
 /// Shared app state. `secrets` must only be used from blocking threads (sync commands or
 /// `spawn_blocking`), never inside an async task: see `KeyringStore`.
@@ -90,6 +92,12 @@ pub struct SaveRoomInput {
     pub seed_name: String,
     pub my_slots: Vec<String>,
     pub slots: Vec<ProbeSlot>,
+    /// Hosted rooms: the tracker resolved from the room page. Absent: none.
+    #[serde(default)]
+    pub web_tracker: Option<WebTracker>,
+    /// The team of `slots`. Absent: 0.
+    #[serde(default)]
+    pub team: i64,
 }
 
 /// Serialised as `{"kind": "SecretStoreUnavailable"}` or `{"kind": "Other", "detail": "…"}`.
@@ -128,8 +136,8 @@ pub fn add_room(
         seed_name: input.seed_name,
         my_slots: input.my_slots,
         slots: input.slots,
-        web_tracker: None,
-        team: 0,
+        web_tracker: input.web_tracker,
+        team: input.team,
     });
     next.active = Some(id.clone());
     if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
@@ -207,6 +215,11 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
     })
 }
 
+/// Sends `text` on the active room's chat slot. No active room (or no runner): `NotConnected`.
+pub fn say(runner: Option<&RoomRunner>, text: &str) -> Result<(), SayError> {
+    runner.map_or(Err(SayError::NotConnected), |r| r.say(text))
+}
+
 #[tauri::command]
 fn list_rooms(state: tauri::State<AppState>) -> RoomsState {
     rooms_state(&state.rooms.lock().unwrap())
@@ -272,6 +285,7 @@ fn start_room(
     })?;
     if let Some(r) = &next {
         emit_overviews(app.clone(), r.subscribe());
+        emit_chat(app.clone(), r.subscribe_chat());
     }
     *runner = next;
     Ok(())
@@ -299,6 +313,39 @@ fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
     });
 }
 
+/// Emits the chat lines added since the last emit (ids above the last one sent), at most 4
+/// times a second. Ids restart at 0 per runner: the frontend reloads with `get_chat` when the
+/// active room changes. Ends once the runner's slot tasks are gone (the watch channel closes).
+fn emit_chat(app: AppHandle, mut chat: watch::Receiver<ChatBuffer>) {
+    tauri::async_runtime::spawn(async move {
+        let mut next_id = 0;
+        while chat.changed().await.is_ok() {
+            let new: Vec<ChatEntry> = chat
+                .borrow_and_update()
+                .lines
+                .iter()
+                .filter(|e| e.id >= next_id)
+                .cloned()
+                .collect();
+            // A replaced runner may still wake once: only emit for the current one.
+            let current = app
+                .state::<AppState>()
+                .runner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(|r| r.subscribe_chat().same_channel(&chat));
+            if let Some(last) = new.last() {
+                next_id = last.id + 1;
+                if current && let Err(e) = app.emit("chat", &new) {
+                    eprintln!("could not emit chat: {e}");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+    });
+}
+
 /// Sync command: runs on a blocking thread, as the keyring needs.
 #[tauri::command]
 fn activate_room(app: AppHandle, state: tauri::State<AppState>, id: String) -> Result<(), String> {
@@ -318,6 +365,29 @@ fn disconnect_room(state: tauri::State<AppState>) -> Result<(), String> {
 fn get_overview(state: tauri::State<AppState>) -> Option<Overview> {
     let file = state.rooms.lock().unwrap();
     current_overview(&file, state.runner.lock().unwrap().as_ref())
+}
+
+/// The active room's chat buffer, oldest first; empty with no active room.
+#[tauri::command]
+fn get_chat(state: tauri::State<AppState>) -> Vec<ChatEntry> {
+    state
+        .runner
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(RoomRunner::chat)
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+fn send_chat(state: tauri::State<AppState>, text: String) -> Result<(), SayError> {
+    say(state.runner.lock().unwrap().as_ref(), &text)
+}
+
+/// Async: network I/O only, never the keyring.
+#[tauri::command]
+async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
+    webtracker::resolve_room_page(&url).await
 }
 
 pub fn run() {
@@ -350,7 +420,10 @@ pub fn run() {
             save_room,
             activate_room,
             disconnect_room,
-            get_overview
+            get_overview,
+            get_chat,
+            send_chat,
+            resolve_room_page
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -469,6 +542,8 @@ mod tests {
                 name: "Alice".into(),
                 game: "G".into(),
             }],
+            web_tracker: None,
+            team: 0,
         }
     }
 
@@ -507,6 +582,37 @@ mod tests {
         }
         secrets.unavailable = false;
         assert_eq!(secrets.get("x").unwrap(), None);
+    }
+
+    #[test]
+    fn save_persists_web_tracker_and_team() {
+        let dir = temp_dir("save-webtracker");
+        let secrets = MemoryStore::default();
+        let mut file = RoomsFile::default();
+        let wt = WebTracker {
+            base: "https://tracker.example".into(),
+            room_id: Some("ROOM".into()),
+            tracker_id: "TRACKER".into(),
+        };
+        let mut i = input(None);
+        i.web_tracker = Some(wt.clone());
+        i.team = 1;
+        add_room(&dir, &mut file, &secrets, i, "new".into()).unwrap();
+        let saved = rooms::load(&rooms_path(&dir)).rooms.pop().unwrap();
+        assert_eq!((saved.web_tracker, saved.team), (Some(wt), 1));
+
+        // Absent from the JSON input: none and team 0.
+        let old: SaveRoomInput = serde_json::from_value(serde_json::json!({
+            "name": "n", "server": "h:1", "known_slot": "A", "seed_name": "s",
+            "my_slots": ["A"], "slots": []
+        }))
+        .unwrap();
+        assert_eq!((old.web_tracker, old.team), (None, 0));
+    }
+
+    #[test]
+    fn send_chat_without_an_active_room_is_not_connected() {
+        assert_eq!(say(None, "hello"), Err(SayError::NotConnected));
     }
 
     #[test]
