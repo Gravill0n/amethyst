@@ -1056,4 +1056,61 @@ pub(crate) mod tests {
             json!("NotConnected")
         );
     }
+
+    /// By hand, against a local AP server only (never a live room): `AMETHYST_LOCAL_SERVER=127.0.0.1:38281
+    /// AMETHYST_LOCAL_SLOT=<one slot> cargo test --lib room::tests::local_say -- --ignored --nocapture`.
+    /// Sends one chat message and `!hint`, and waits for both to come back as chat lines.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn local_say_and_hint_round_trip() {
+        let server = std::env::var("AMETHYST_LOCAL_SERVER").expect("set AMETHYST_LOCAL_SERVER");
+        assert!(server.starts_with("127.0.0.1:") || server.starts_with("localhost:"));
+        let slot = std::env::var("AMETHYST_LOCAL_SLOT").expect("set AMETHYST_LOCAL_SLOT");
+        let p = probe(&server, "", &slot).await.unwrap();
+        let room = Room {
+            server: server.clone(),
+            known_slot: slot.clone(),
+            seed_name: p.seed_name,
+            my_slots: vec![slot.clone()],
+            slots: p.slots,
+            team: p.team,
+            ..room(&server, &[])
+        };
+        let runner = RoomRunner::start(&room, "", &cache_dir("local-say"));
+        let text = |e: &ChatEntry| {
+            e.line
+                .parts
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<String>()
+        };
+        let wait = |what: &'static str, ok: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !ok() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(60),
+                    "timed out: {what}"
+                );
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        let r = &runner;
+        tokio::task::block_in_place(|| {
+            wait("chat slot connected", &|| {
+                r.say("amethyst local test").is_ok()
+            });
+            wait("echo", &|| {
+                r.chat()
+                    .iter()
+                    .any(|e| text(e).contains("amethyst local test"))
+            });
+            r.say("!hint").unwrap();
+            wait("hint reply", &|| {
+                r.chat().iter().any(|e| e.line.kind == "CommandResult")
+            });
+        });
+        for e in runner.chat() {
+            println!("{:>14} | {}", e.line.kind, text(&e));
+        }
+    }
 }
