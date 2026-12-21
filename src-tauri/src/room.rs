@@ -1,8 +1,11 @@
 //! A room: probe it once at setup, then run one connection per player slot (yours full, the others
-//! status-only). Passwords come in as parameters; this module never touches the keyring.
+//! status-only). Hosted rooms connect your slots only and read the others from the WebHost tracker
+//! API. Passwords come in as parameters; this module never touches the keyring.
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde::Serialize;
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
@@ -12,16 +15,32 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, LastItem, Shared, SlotConfig, SlotStatus, TextLink,
+    ChatBuffer, ChatEntry, ConnState, LastItem, Shared, SlotConfig, SlotStatus, TextLink, now_ms,
     spawn_slot,
 };
 use crate::rooms::{ProbeSlot, Room, RoomId};
+use crate::webtracker::{self, WebTracker};
 
 /// Concurrent handshakes per room.
 const HANDSHAKES: usize = 4;
 
 /// `Say` text limit, as `MultiServer.py` checks it.
 const SAY_MAX_CHARS: usize = 2000;
+
+/// Delay before the next tracker API poll: after a success, after a failure.
+#[derive(Debug, Clone, Copy)]
+pub struct PollEvery {
+    pub ok: Duration,
+    pub err: Duration,
+}
+
+const POLL: PollEvery = PollEvery {
+    ok: Duration::from_secs(30),
+    err: Duration::from_secs(60),
+};
+
+/// Failed polls in a row that raise [`RoomBanner::WebTrackerUnavailable`].
+const POLL_FAILURES: u32 = 3;
 
 /// Serialised as a plain string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -57,6 +76,8 @@ pub enum RoomBanner {
     PasswordRejected,
     /// The room has a password that couldn't be read. Set by the caller.
     PasswordUnavailable,
+    /// The last 3 tracker API polls failed; other players' rows show their last values.
+    WebTrackerUnavailable,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -148,6 +169,8 @@ pub struct RoomRunner {
     /// Name of the slot with the text connection, and its outbound queue.
     chat_slot: Option<(String, mpsc::Sender<ClientMessage>)>,
     chat: watch::Receiver<ChatBuffer>,
+    /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
+    tracker_down: Arc<AtomicBool>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -155,7 +178,14 @@ impl RoomRunner {
     /// Spawns one connection per slot of `room` (call inside a tokio runtime). Your slots are
     /// spawned first; the handshake gate is fair, so they connect first. The chat slot (the
     /// room's `known_slot` if it is yours, else your first slot) is the only text connection.
+    ///
+    /// With `room.web_tracker`, only your slots connect; one task polls the tracker API for the
+    /// others. Their rows stay `Connecting` until the first successful poll.
     pub fn start(room: &Room, password: &str, cache_dir: &Path) -> Self {
+        Self::start_with(room, password, cache_dir, POLL)
+    }
+
+    fn start_with(room: &Room, password: &str, cache_dir: &Path, every: PollEvery) -> Self {
         let slots: Vec<(ProbeSlot, bool)> = room
             .slots
             .iter()
@@ -181,9 +211,12 @@ impl RoomRunner {
             .collect();
         let (chat_tx, chat) = watch::channel(ChatBuffer::default());
         let mut chat_slot = None;
-        let mut order: Vec<_> = slots.iter().collect();
+        let mut order: Vec<_> = slots
+            .iter()
+            .filter(|(_, mine)| *mine || room.web_tracker.is_none())
+            .collect();
         order.sort_by_key(|(_, mine)| !mine);
-        let tasks = order
+        let mut tasks: Vec<_> = order
             .into_iter()
             .map(|(s, mine)| {
                 let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
@@ -212,6 +245,23 @@ impl RoomRunner {
                 )
             })
             .collect();
+        let tracker_down = Arc::new(AtomicBool::new(false));
+        if let Some(t) = &room.web_tracker {
+            let others = slots
+                .iter()
+                .filter(|(_, mine)| !mine)
+                .map(|(s, _)| (s.slot, s.name.clone()))
+                .collect();
+            tasks.push(tokio::spawn(poll_tracker(
+                t.clone(),
+                room.team,
+                others,
+                shared.clone(),
+                tx,
+                tracker_down.clone(),
+                every,
+            )));
+        }
         RoomRunner {
             room_id: room.id.clone(),
             seed_name: room.seed_name.clone(),
@@ -220,6 +270,7 @@ impl RoomRunner {
             changed,
             chat_slot,
             chat,
+            tracker_down,
             tasks,
         }
     }
@@ -296,13 +347,78 @@ impl RoomRunner {
         let rejected = slots.iter().any(
             |r| matches!(&r.state, ConnState::Refused(e) if e.iter().any(|e| e == "InvalidPassword")),
         );
+        let banner = if rejected {
+            Some(RoomBanner::PasswordRejected)
+        } else {
+            self.tracker_down
+                .load(Ordering::Relaxed)
+                .then_some(RoomBanner::WebTrackerUnavailable)
+        };
         Overview {
             room_id: self.room_id.clone(),
             seed_name: self.seed_name.clone(),
-            banner: rejected.then_some(RoomBanner::PasswordRejected),
+            banner,
             chat_slot: self.chat_slot.as_ref().map(|(n, _)| n.clone()),
             slots,
         }
+    }
+}
+
+/// Reads totals once (retrying until they come), then checked counts every `every.ok` (`every.err`
+/// after a failure), into the rows of `others` (`(slot number, name)`, of `team`). Goal status is
+/// left to the full connections' data storage reads.
+async fn poll_tracker(
+    t: WebTracker,
+    team: i64,
+    others: Vec<(i64, String)>,
+    shared: Shared,
+    changed: watch::Sender<()>,
+    down: Arc<AtomicBool>,
+    every: PollEvery,
+) {
+    let mut totals = None;
+    let mut failures = 0;
+    loop {
+        if totals.is_none() {
+            totals = webtracker::fetch_totals(&t).await.ok();
+        }
+        let checked = match &totals {
+            Some(_) => webtracker::fetch_checked(&t).await.ok(),
+            None => None,
+        };
+        let ok = if let (Some(totals), Some(checked)) = (&totals, checked) {
+            let now = now_ms();
+            let mut map = shared.lock().unwrap();
+            for (n, name) in &others {
+                let Some(row) = map.get_mut(name) else {
+                    continue;
+                };
+                let first = !matches!(row.state, ConnState::WebTracker { .. });
+                if let Some(&c) = checked.get(&(team, *n)) {
+                    if !first && c > row.checked {
+                        row.last_activity = Some(now);
+                    }
+                    row.checked = c;
+                }
+                if let Some(&total) = totals.get(&(team, *n)) {
+                    row.total = total;
+                }
+                row.state = ConnState::WebTracker { updated_at: now };
+            }
+            drop(map);
+            failures = 0;
+            down.store(false, Ordering::Relaxed);
+            changed.send_replace(());
+            true
+        } else {
+            failures += 1;
+            if failures == POLL_FAILURES {
+                down.store(true, Ordering::Relaxed);
+                changed.send_replace(());
+            }
+            false
+        };
+        tokio::time::sleep(if ok { every.ok } else { every.err }).await;
     }
 }
 
@@ -451,7 +567,56 @@ mod tests {
                     game: "Pokemon Emerald".into(),
                 })
                 .collect(),
+            web_tracker: None,
+            team: 0,
         }
+    }
+
+    const STATIC: &str = "/api/static_tracker/FakeTracker";
+    const LIVE: &str = "/api/tracker/FakeTracker";
+
+    /// Hosted variant of [`room`], reading the tracker API at `base`.
+    fn hosted(server: &str, base: &str, mine: &[&str]) -> Room {
+        Room {
+            web_tracker: Some(WebTracker {
+                base: base.into(),
+                room_id: None,
+                tracker_id: "FakeTracker".into(),
+            }),
+            ..room(server, mine)
+        }
+    }
+
+    /// Team 0 slot n has 100·n locations; team 1 is there to be ignored.
+    fn totals_body() -> String {
+        let mut v: Vec<Value> = (1..=5)
+            .map(|n| json!({"team": 0, "player": n, "total_locations": 100 * n}))
+            .collect();
+        v.push(json!({"team": 1, "player": 2, "total_locations": 7}));
+        json!({"player_locations_total": v}).to_string()
+    }
+
+    /// Team 0 slot n has checked k·n locations; every player_status says goal (ignored).
+    fn checked_body(k: usize) -> String {
+        let mut v: Vec<Value> = (1..=5usize)
+            .map(|n| json!({"team": 0, "player": n, "locations": vec![0; k * n]}))
+            .collect();
+        v.push(json!({"team": 1, "player": 2, "locations": [1, 2, 3]}));
+        let status: Vec<Value> = (1..=5)
+            .map(|n| json!({"team": 0, "player": n, "status": 30}))
+            .collect();
+        json!({"player_checks_done": v, "player_status": status}).to_string()
+    }
+
+    fn updated_at(r: &SlotRow) -> Option<u64> {
+        match r.state {
+            ConnState::WebTracker { updated_at } => Some(updated_at),
+            _ => None,
+        }
+    }
+
+    fn requests(http: &crate::webtracker::tests::Mock, path: &str) -> usize {
+        http.seen().iter().filter(|p| *p == path).count()
     }
 
     fn cache_dir(name: &str) -> std::path::PathBuf {
@@ -672,6 +837,145 @@ mod tests {
         assert_eq!(none.say("hello"), Err(SayError::NotConnected));
     }
 
+    #[tokio::test]
+    async fn hosted_room_connects_your_slots_and_reads_the_others_from_the_api() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let http = crate::webtracker::tests::mock(
+            &[(STATIC, &totals_body()), (LIVE, &checked_body(1))],
+            false,
+        )
+        .await;
+        let every = PollEvery {
+            ok: Duration::from_millis(100),
+            err: Duration::from_millis(100),
+        };
+        let runner = RoomRunner::start_with(
+            &hosted(&addr, &http.base, &["P1", "P3"]),
+            "",
+            &cache_dir("hosted"),
+            every,
+        );
+        let changed = runner.subscribe();
+        wait_until("settled", || {
+            runner.snapshot().slots.iter().all(|r| {
+                if r.mine {
+                    r.state == ConnState::Connected && r.checked == 2
+                } else {
+                    updated_at(r).is_some()
+                }
+            })
+        })
+        .await;
+        assert!(changed.has_changed().unwrap());
+        let o = runner.snapshot();
+        let counts: Vec<_> = o
+            .slots
+            .iter()
+            .map(|r| (r.name.as_str(), r.checked, r.total, r.goal_status))
+            .collect();
+        // Yours from the connections, the others from the API (team 0 only, no player_status).
+        assert_eq!(
+            counts,
+            [
+                ("P1", 2, 4, None),
+                ("P2", 2, 200, None),
+                ("P3", 2, 4, None),
+                ("P4", 4, 400, None),
+                ("P5", 5, 500, None),
+            ]
+        );
+        assert_eq!(o.banner, None);
+        assert_eq!(
+            o.slots[1].last_activity, None,
+            "the first poll is a baseline"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        {
+            let s = stats.lock().unwrap();
+            let mut connects = s.connects.clone();
+            connects.sort();
+            assert_eq!(connects, [("P1".to_owned(), 7), ("P3".to_owned(), 7)]);
+        }
+
+        // The next poll refreshes the other rows; totals are read once per start.
+        let first = updated_at(&o.slots[1]).unwrap();
+        http.route(LIVE, Some(&checked_body(2)));
+        wait_until("refreshed", || runner.snapshot().slots[1].checked == 4).await;
+        let o = runner.snapshot();
+        assert!(updated_at(&o.slots[1]).unwrap() >= first);
+        assert!(o.slots[1].last_activity.is_some());
+        assert_eq!(
+            (o.slots[0].checked, o.slots[0].state.clone()),
+            (2, ConnState::Connected)
+        );
+        assert_eq!(requests(&http, STATIC), 1);
+
+        drop(runner);
+        wait_until("closed", || stats.lock().unwrap().open == 0).await;
+        let polls = requests(&http, LIVE);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            requests(&http, LIVE),
+            polls,
+            "the poll task stops with the runner"
+        );
+    }
+
+    #[tokio::test]
+    async fn three_failed_polls_raise_the_banner_and_a_success_clears_it() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        // No totals yet: they are retried until they come.
+        let http = crate::webtracker::tests::mock(&[(LIVE, &checked_body(1))], false).await;
+        let every = PollEvery {
+            ok: Duration::from_millis(50),
+            err: Duration::from_millis(200),
+        };
+        let runner = RoomRunner::start_with(
+            &hosted(&addr, &http.base, &["P1"]),
+            "",
+            &cache_dir("hosted-fail"),
+            every,
+        );
+        wait_until("totals retried", || requests(&http, STATIC) == 2).await;
+        assert_eq!(runner.snapshot().slots[1].state, ConnState::Connecting);
+        http.route(STATIC, Some(&totals_body()));
+        wait_until("first poll", || {
+            updated_at(&runner.snapshot().slots[1]).is_some()
+        })
+        .await;
+        let good = runner.snapshot().slots[1].clone();
+        assert_eq!((good.checked, good.total), (2, 200));
+
+        http.route(LIVE, None);
+        let before = requests(&http, LIVE);
+        wait_until("two failures", || requests(&http, LIVE) == before + 2).await;
+        assert_eq!(runner.snapshot().banner, None);
+        wait_until("banner", || {
+            runner.snapshot().banner == Some(RoomBanner::WebTrackerUnavailable)
+        })
+        .await;
+        let o = runner.snapshot();
+        assert_eq!(requests(&http, LIVE), before + 3);
+        let kept = &o.slots[1];
+        assert_eq!(
+            (kept.checked, kept.total, &kept.state),
+            (
+                2,
+                200,
+                &ConnState::WebTracker {
+                    updated_at: updated_at(&good).unwrap()
+                }
+            )
+        );
+
+        http.route(LIVE, Some(&checked_body(3)));
+        wait_until("recovered", || {
+            let o = runner.snapshot();
+            o.banner.is_none() && o.slots[1].checked == 6
+        })
+        .await;
+    }
+
     #[test]
     fn ipc_shapes_are_snake_case_with_tagged_enums() {
         let row = SlotRow {
@@ -718,6 +1022,14 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ConnState::Connected).unwrap(),
             json!({"kind": "Connected"})
+        );
+        assert_eq!(
+            serde_json::to_value(ConnState::WebTracker { updated_at: 9 }).unwrap(),
+            json!({"kind": "WebTracker", "detail": {"updated_at": 9}})
+        );
+        assert_eq!(
+            serde_json::to_value(RoomBanner::WebTrackerUnavailable).unwrap(),
+            json!("WebTrackerUnavailable")
         );
         assert_eq!(
             serde_json::to_value(ProbeError::WrongPassword).unwrap(),

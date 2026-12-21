@@ -63,6 +63,8 @@ export function stateText(state: ConnState, now: number): string {
 			});
 		case "Refused":
 			return m.overview_state_refused({ reason: state.detail.join(", ") });
+		case "WebTracker":
+			return m.overview_state_web_tracker();
 	}
 }
 
@@ -138,11 +140,13 @@ const BADGE: Record<ConnState["kind"], string> = {
 	Connecting: "bg-amber-100 text-amber-800",
 	Reconnecting: "bg-amber-100 text-amber-800",
 	Refused: "bg-red-100 text-red-800",
+	WebTracker: "bg-slate-100 text-slate-800",
 };
 
 const BANNER: Record<NonNullable<Overview["banner"]>, () => string> = {
 	PasswordRejected: m.overview_banner_password_rejected,
 	PasswordUnavailable: m.overview_banner_password_unavailable,
+	WebTrackerUnavailable: m.overview_banner_web_tracker_unavailable,
 };
 
 export function RoomOverview() {

@@ -377,6 +377,7 @@ fn table(ov: &Overview) -> String {
             ConnState::Connected => "connected".to_owned(),
             ConnState::Reconnecting { attempt, .. } => format!("reconnecting #{attempt}"),
             ConnState::Refused(why) => format!("refused: {}", why.join(",")),
+            ConnState::WebTracker { .. } => "web tracker".to_owned(),
         };
         // ClientStatus values.
         let goal = match r.goal_status {
@@ -490,6 +491,8 @@ fn overview(conn: &Conn, mine: &[String], secs: Option<u64>) -> Result<(), Strin
             seed_name: p.seed_name,
             my_slots: mine.to_vec(),
             slots: p.slots,
+            web_tracker: None,
+            team: p.team,
         };
         let mut stats = Stats::new(now_ms());
         let runner = RoomRunner::start(&room, &conn.password, &cache_dir(&conn.cache_dir)?);

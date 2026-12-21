@@ -54,6 +54,15 @@ test("schemas accept the Rust serde shapes", () => {
 			detail: { attempt: 1, retry_at: 5 },
 		}),
 	).toBeTruthy();
+	expect(
+		SlotRow.shape.state.parse({
+			kind: "WebTracker",
+			detail: { updated_at: 9 },
+		}),
+	).toBeTruthy();
+	expect(Overview.shape.banner.parse("WebTrackerUnavailable")).toBe(
+		"WebTrackerUnavailable",
+	);
 	expect(ProbeError.parse({ kind: "Other", detail: "x" })).toBeTruthy();
 });
 

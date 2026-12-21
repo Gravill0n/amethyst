@@ -32,7 +32,7 @@ use super::session::{HandlerEvent, Session};
 
 /// Connection state of one slot. Serialised as `{"kind": "Connecting"}`,
 /// `{"kind": "Reconnecting", "detail": {"attempt", "retry_at"}}`,
-/// `{"kind": "Refused", "detail": [reasons]}`.
+/// `{"kind": "Refused", "detail": [reasons]}`, `{"kind": "WebTracker", "detail": {"updated_at"}}`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize)]
 #[serde(tag = "kind", content = "detail")]
 pub enum ConnState {
@@ -47,6 +47,11 @@ pub enum ConnState {
     },
     /// Terminal: the server refused the slot (or the address is malformed).
     Refused(Vec<String>),
+    /// No connection: the row comes from the WebHost tracker API, last read at `updated_at` (unix
+    /// ms).
+    WebTracker {
+        updated_at: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -149,7 +154,7 @@ fn next_attempt(attempt: u32, connected_for: Option<Duration>) -> u32 {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .unwrap_or_default()

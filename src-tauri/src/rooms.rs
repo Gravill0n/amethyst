@@ -9,6 +9,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
+use crate::webtracker::WebTracker;
+
 pub type RoomId = String;
 
 const VERSION: u32 = 1;
@@ -42,6 +44,12 @@ pub struct Room {
     pub my_slots: Vec<String>,
     /// Every player slot of the room's team, from the setup probe.
     pub slots: Vec<ProbeSlot>,
+    /// Hosted rooms: the WebHost tracker other players' rows are read from. Absent in M1 files.
+    #[serde(default)]
+    pub web_tracker: Option<WebTracker>,
+    /// The team of `slots`. Absent (0) in M1 files.
+    #[serde(default)]
+    pub team: i64,
 }
 
 /// One player slot of a room.
@@ -152,6 +160,8 @@ mod tests {
                     game: "A Link to the Past".into(),
                 },
             ],
+            web_tracker: None,
+            team: 0,
         }
     }
 
@@ -181,6 +191,36 @@ mod tests {
             active: Some(a.id.clone()),
             rooms: vec![a, room("Async", false)],
         };
+        save(&path, &file).unwrap();
+        assert_eq!(load(&path), file);
+    }
+
+    #[test]
+    fn m1_file_loads_without_tracker_and_round_trips_with_the_new_keys() {
+        let dir = temp_dir("m1");
+        let path = dir.join("rooms.json");
+        let m1 = r#"{"version": 1, "active": "a", "rooms": [{"id": "a", "name": "Weekly",
+            "server": "localhost:38281", "has_password": false, "known_slot": "Alice",
+            "seed_name": "1", "my_slots": ["Alice"],
+            "slots": [{"slot": 1, "name": "Alice", "game": "Pokemon Emerald"}]}]}"#;
+        fs::write(&path, m1).unwrap();
+        let mut file = load(&path);
+        assert_eq!(file.rooms.len(), 1);
+        assert_eq!((&file.rooms[0].web_tracker, file.rooms[0].team), (&None, 0));
+        save(&path, &file).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("\"web_tracker\": null") && text.contains("\"team\": 0"),
+            "{text}"
+        );
+        assert_eq!(load(&path), file);
+
+        file.rooms[0].web_tracker = Some(WebTracker {
+            base: "https://webhost.invalid".into(),
+            room_id: None,
+            tracker_id: "FakeTracker".into(),
+        });
+        file.rooms[0].team = 1;
         save(&path, &file).unwrap();
         assert_eq!(load(&path), file);
     }

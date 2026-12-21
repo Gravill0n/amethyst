@@ -217,7 +217,7 @@ fn is_loopback(host: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
@@ -225,21 +225,24 @@ mod tests {
     use tokio::net::TcpListener;
 
     /// In-process HTTP/1.1 mock on 127.0.0.1. Unknown paths get 404; `hang` accepts and never
-    /// answers. Every request path is recorded.
-    struct Mock {
-        base: String,
+    /// answers. Every request path is recorded; routes can change while it runs.
+    pub(crate) struct Mock {
+        pub(crate) base: String,
         seen: Arc<Mutex<Vec<String>>>,
+        routes: Arc<Mutex<HashMap<String, String>>>,
     }
 
-    async fn mock(routes: &[(&str, &str)], hang: bool) -> Mock {
+    pub(crate) async fn mock(routes: &[(&str, &str)], hang: bool) -> Mock {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let routes: HashMap<String, String> = routes
-            .iter()
-            .map(|(p, b)| (p.to_string(), b.to_string()))
-            .collect();
-        let log = seen.clone();
+        let routes = Arc::new(Mutex::new(
+            routes
+                .iter()
+                .map(|(p, b)| (p.to_string(), b.to_string()))
+                .collect::<HashMap<_, _>>(),
+        ));
+        let (log, table) = (seen.clone(), routes.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((mut sock, _)) = listener.accept().await else {
@@ -263,7 +266,7 @@ mod tests {
                     });
                     continue;
                 }
-                let (status, body) = match routes.get(&path) {
+                let (status, body) = match table.lock().unwrap().get(&path) {
                     Some(b) => ("200 OK", b.clone()),
                     None => ("404 NOT FOUND", "{}".to_owned()),
                 };
@@ -274,12 +277,21 @@ mod tests {
                 let _ = sock.write_all(resp.as_bytes()).await;
             }
         });
-        Mock { base, seen }
+        Mock { base, seen, routes }
     }
 
     impl Mock {
-        fn seen(&self) -> Vec<String> {
+        pub(crate) fn seen(&self) -> Vec<String> {
             self.seen.lock().unwrap().clone()
+        }
+
+        /// `Some(body)` serves `path`, `None` makes it 404.
+        pub(crate) fn route(&self, path: &str, body: Option<&str>) {
+            let mut r = self.routes.lock().unwrap();
+            match body {
+                Some(b) => r.insert(path.to_owned(), b.to_owned()),
+                None => r.remove(path),
+            };
         }
     }
 

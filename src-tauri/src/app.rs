@@ -128,6 +128,8 @@ pub fn add_room(
         seed_name: input.seed_name,
         my_slots: input.my_slots,
         slots: input.slots,
+        web_tracker: None,
+        team: 0,
     });
     next.active = Some(id.clone());
     if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
@@ -376,6 +378,8 @@ mod tests {
             seed_name: "SEED".into(),
             my_slots: vec!["Alice".into()],
             slots: vec![],
+            web_tracker: None,
+            team: 0,
         }
     }
 

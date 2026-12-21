@@ -58,6 +58,10 @@ export const ConnState = z.discriminatedUnion("kind", [
 		detail: z.object({ attempt: z.int(), retry_at: z.int() }),
 	}),
 	z.object({ kind: z.literal("Refused"), detail: z.array(z.string()) }),
+	z.object({
+		kind: z.literal("WebTracker"),
+		detail: z.object({ updated_at: z.int() }),
+	}),
 ]);
 export type ConnState = z.infer<typeof ConnState>;
 
@@ -78,7 +82,9 @@ export type SlotRow = z.infer<typeof SlotRow>;
 export const Overview = z.object({
 	room_id: z.string(),
 	seed_name: z.string(),
-	banner: z.enum(["PasswordRejected", "PasswordUnavailable"]).nullable(),
+	banner: z
+		.enum(["PasswordRejected", "PasswordUnavailable", "WebTrackerUnavailable"])
+		.nullable(),
 	slots: z.array(SlotRow),
 });
 export type Overview = z.infer<typeof Overview>;
