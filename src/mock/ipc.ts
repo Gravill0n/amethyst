@@ -9,11 +9,13 @@ import type {
 	ChatPart,
 	Overview,
 	ProbeSlot,
+	RoomEdit,
 	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	SaveRoomInput,
 	SlotRow,
+	UpdateRoomInput,
 	WebTracker,
 } from "../ipc.ts";
 
@@ -40,7 +42,9 @@ const SLOTS: ProbeSlot[] = NAMES.map((name, i) => ({
 const PROBE: RoomProbe = { seed_name: "MOCKSEED", team: 0, slots: SLOTS };
 const MY_SLOTS = ["Gravi_Emerald", "Gravi_Zelda"];
 
+// Like rooms.json: no password, only `has_password`.
 type MockRoom = RoomSummary & {
+	known_slot: string;
 	slots: ProbeSlot[];
 	web_tracker: WebTracker | null;
 	team: number;
@@ -151,7 +155,9 @@ const SEED_CHAT: ChatLine[] = [
 
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
- * `mockNoKeyring=1` makes deleting a password room report an unavailable keyring.
+ * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
+ * unavailable keyring. update_room with password Set "nokeyring" gives SecretStoreUnavailable.
+ * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
@@ -165,6 +171,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			name: `Room ${i + 1}`,
 			server: `archipelago.gg:3828${i}`,
 			has_password: i % 2 === 0,
+			known_slot: MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
 			my_slots: MY_SLOTS,
 			slots: SLOTS,
@@ -269,7 +276,13 @@ export function createMock(
 			case "list_rooms":
 				return {
 					rooms: s.rooms.map(
-						({ slots: _, web_tracker: _w, team: _t, ...summary }) => summary,
+						({
+							slots: _,
+							web_tracker: _w,
+							team: _t,
+							known_slot: _k,
+							...summary
+						}) => summary,
 					),
 					active: s.active,
 				};
@@ -280,10 +293,54 @@ export function createMock(
 				if (s.active === a.id) s.active = null;
 				return { keyring_unavailable: s.noKeyring && hadPassword };
 			}
-			case "probe_room":
+			case "probe_room": {
 				if (a.password === "wrong") throw { kind: "WrongPassword" };
 				if (a.slot === "nobody") throw { kind: "UnknownSlot" };
-				return PROBE;
+				// Re-probing a saved room finds its own seed; slot `othseed` finds another one.
+				// (Rust would probe with the saved password when none is typed; the mock keeps none.)
+				const room = s.rooms.find((r) => r.id === a.room_id);
+				const seed_name =
+					a.slot === "othseed" ? "OTHER" : (room?.seed_name ?? PROBE.seed_name);
+				return { ...PROBE, seed_name };
+			}
+			case "get_room": {
+				const room = s.rooms.find((r) => r.id === a.id);
+				if (!room) throw `unknown room ${a.id}`;
+				const edit: RoomEdit = { ...room };
+				return edit;
+			}
+			case "update_room": {
+				// Same checks and order as Rust's edit_room; any rejection changes nothing.
+				const input = a.input as UpdateRoomInput;
+				const room = s.rooms.find((r) => r.id === a.id);
+				if (!room) throw { kind: "Other", detail: `unknown room ${a.id}` };
+				if (!input.my_slots.length)
+					throw { kind: "Other", detail: "no slot ticked" };
+				if (!input.my_slots.every((m) => input.slots.some((x) => x.name === m)))
+					throw { kind: "Other", detail: "ticked slot is not in the room" };
+				if (input.seed_name !== room.seed_name) throw { kind: "SeedChanged" };
+				const pw = input.password;
+				if (pw.kind === "Set" && !pw.detail)
+					throw { kind: "Other", detail: "empty password" };
+				if (pw.kind === "Set" && pw.detail === "nokeyring")
+					throw { kind: "SecretStoreUnavailable" };
+				const hadPassword = room.has_password;
+				Object.assign(room, {
+					name: input.name,
+					server: input.server,
+					has_password: pw.kind === "Keep" ? hadPassword : pw.kind === "Set",
+					known_slot: input.known_slot,
+					seed_name: input.seed_name,
+					my_slots: input.my_slots,
+					slots: input.slots,
+					web_tracker: input.web_tracker ?? null,
+					team: input.team ?? 0,
+				});
+				return {
+					keyring_unavailable:
+						pw.kind === "Clear" && hadPassword && s.noKeyring,
+				};
+			}
 			case "save_room": {
 				const input = a.input as SaveRoomInput;
 				if (input.password === "nokeyring")
@@ -294,6 +351,7 @@ export function createMock(
 					name: input.name,
 					server: input.server,
 					has_password: !!input.password,
+					known_slot: input.known_slot,
 					seed_name: input.seed_name,
 					my_slots: input.my_slots,
 					slots: input.slots,

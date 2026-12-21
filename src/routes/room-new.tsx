@@ -56,6 +56,8 @@ function errorText(e: ProbeError | SaveError): string {
 			return m.setup_error_unreachable();
 		case "SecretStoreUnavailable":
 			return m.setup_error_keyring();
+		case "SeedChanged":
+			return m.setup_error_seed_changed();
 		case "Other":
 			return m.setup_error_other({ detail: e.detail });
 	}

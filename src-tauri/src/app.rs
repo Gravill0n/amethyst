@@ -12,7 +12,7 @@ use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::room::{self, Overview, ProbeError, RoomBanner, RoomProbe, RoomRunner, SayError};
-use crate::rooms::{self, ProbeSlot, Room, RoomId, RoomSummary, RoomsFile};
+use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
 use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
 
@@ -38,7 +38,7 @@ pub struct RoomsState {
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct DeleteResult {
-    /// The room is gone but its keyring entry couldn't be removed.
+    /// `delete_room` / `update_room` with `Clear`: saved, but the keyring entry couldn't be removed.
     pub keyring_unavailable: bool,
 }
 
@@ -105,6 +105,8 @@ pub struct SaveRoomInput {
 #[serde(tag = "kind", content = "detail")]
 pub enum SaveError {
     SecretStoreUnavailable,
+    /// `update_room`: the edit's seed differs from the saved one (the server now hosts another game).
+    SeedChanged,
     Other(String),
 }
 
@@ -150,6 +152,143 @@ pub fn add_room(
     }
     *file = next;
     Ok(id)
+}
+
+/// How `update_room` changes the password. No `Debug`: `Set` holds it.
+/// Serialised as `{"kind": "Keep"}`, `{"kind": "Set", "detail": "…"}` or `{"kind": "Clear"}`.
+#[derive(Deserialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum PasswordChange {
+    Keep,
+    Set(String),
+    Clear,
+}
+
+/// `update_room` input: `SaveRoomInput` with a `PasswordChange`. No `Debug`: it may hold the password.
+#[derive(Deserialize)]
+pub struct UpdateRoomInput {
+    pub name: String,
+    pub server: String,
+    pub password: PasswordChange,
+    pub known_slot: String,
+    pub seed_name: String,
+    pub my_slots: Vec<String>,
+    pub slots: Vec<ProbeSlot>,
+    #[serde(default)]
+    pub web_tracker: Option<WebTracker>,
+    #[serde(default)]
+    pub team: i64,
+}
+
+/// Room `id` for the edit screen, without its password.
+pub fn room_edit(file: &RoomsFile, id: &str) -> Result<RoomEdit, String> {
+    file.rooms
+        .iter()
+        .find(|r| r.id == id)
+        .map(RoomEdit::from)
+        .ok_or_else(|| format!("unknown room {id}"))
+}
+
+/// Saves an edit of room `id`; `active` is left as it is. Rejections (unknown room, no ticked
+/// slot, a ticked slot not in `slots`, `SeedChanged`, an empty `Set`) change nothing.
+/// - `Keep`: the keyring is not touched.
+/// - `Set`: the old secret is read first (unreadable: `SecretStoreUnavailable`, nothing changes),
+///   the new one is written, then `rooms.json`. If `rooms.json` fails the old secret is put back,
+///   or the entry deleted if there was none.
+/// - `Clear`: `rooms.json` is written with `has_password: false`, then the entry deleted. A failed
+///   delete still saves and reports `keyring_unavailable`; the stale entry is never read again.
+///
+/// `file` only changes once `rooms.json` is written.
+pub fn edit_room(
+    config_dir: &Path,
+    file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+    input: UpdateRoomInput,
+) -> Result<DeleteResult, SaveError> {
+    let i = file
+        .rooms
+        .iter()
+        .position(|r| r.id == id)
+        .ok_or_else(|| SaveError::Other(format!("unknown room {id}")))?;
+    let old = &file.rooms[i];
+    if input.my_slots.is_empty() {
+        return Err(SaveError::Other("no slot ticked".into()));
+    }
+    if !input
+        .my_slots
+        .iter()
+        .all(|m| input.slots.iter().any(|s| &s.name == m))
+    {
+        return Err(SaveError::Other("ticked slot is not in the room".into()));
+    }
+    if input.seed_name != old.seed_name {
+        return Err(SaveError::SeedChanged);
+    }
+    let has_password = match &input.password {
+        PasswordChange::Keep => old.has_password,
+        PasswordChange::Set(pw) if pw.is_empty() => {
+            return Err(SaveError::Other("empty password".into()));
+        }
+        PasswordChange::Set(_) => true,
+        PasswordChange::Clear => false,
+    };
+    let had_password = old.has_password;
+    let mut next = file.clone();
+    next.rooms[i] = Room {
+        id: id.to_owned(),
+        name: input.name,
+        server: input.server,
+        has_password,
+        known_slot: input.known_slot,
+        seed_name: input.seed_name,
+        my_slots: input.my_slots,
+        slots: input.slots,
+        web_tracker: input.web_tracker,
+        team: input.team,
+    };
+    let save = || {
+        rooms::save(&rooms_path(config_dir), &next).map_err(|e| {
+            eprintln!("could not save room {id}: {e}");
+            SaveError::Other("could not save rooms.json".into())
+        })
+    };
+    let mut keyring_unavailable = false;
+    match input.password {
+        PasswordChange::Keep => save()?,
+        PasswordChange::Set(pw) => {
+            let unavailable = |_| SaveError::SecretStoreUnavailable;
+            let previous = secrets.get(id).map_err(unavailable)?;
+            secrets.set(id, &pw).map_err(unavailable)?;
+            if let Err(e) = save() {
+                // Leave the keyring as rooms.json still describes it.
+                let _ = match previous {
+                    Some(old) => secrets.set(id, &old),
+                    None => secrets.delete(id),
+                };
+                return Err(e);
+            }
+        }
+        PasswordChange::Clear => {
+            save()?;
+            // Passwordless rooms never had an entry.
+            keyring_unavailable = had_password && secrets.delete(id).is_err();
+        }
+    }
+    *file = next;
+    Ok(DeleteResult {
+        keyring_unavailable,
+    })
+}
+
+/// The password to probe room `room_id` with when none was typed: its saved one, if it has one
+/// and the keyring can read it (else empty, which the server refuses as a wrong password).
+pub fn saved_password(file: &RoomsFile, secrets: &dyn SecretStore, room_id: &str) -> String {
+    let has_password = file.rooms.iter().any(|r| r.id == room_id && r.has_password);
+    if !has_password {
+        return String::new();
+    }
+    secrets.get(room_id).ok().flatten().unwrap_or_default()
 }
 
 /// Makes room `id` active (persisted) and starts it with `start(room, password)`. Returns `None`
@@ -239,14 +378,51 @@ fn delete_room(state: tauri::State<AppState>, id: String) -> Result<DeleteResult
     })
 }
 
-/// Async: the probe is network I/O and never touches the keyring.
-#[tauri::command]
+/// Async: the probe is network I/O. With no typed password and a `room_id`, that room's saved
+/// password is read on a blocking thread (the keyring can't run inside an async task) and only
+/// used for the probe. Args are snake_case (`room_id`), like the rest of the IPC contract.
+#[tauri::command(rename_all = "snake_case")]
 async fn probe_room(
+    app: AppHandle,
     server: String,
     password: String,
     slot: String,
+    room_id: Option<String>,
 ) -> Result<RoomProbe, ProbeError> {
+    let password = match room_id {
+        Some(id) if password.is_empty() => tauri::async_runtime::spawn_blocking(move || {
+            let state = app.state::<AppState>();
+            let file = state.rooms.lock().unwrap();
+            saved_password(&file, &state.secrets, &id)
+        })
+        .await
+        .unwrap_or_default(),
+        _ => password,
+    };
     room::probe(&server, &password, &slot).await
+}
+
+/// Sync command (no keyring access, but no reason to be async).
+#[tauri::command]
+fn get_room(state: tauri::State<AppState>, id: String) -> Result<RoomEdit, String> {
+    room_edit(&state.rooms.lock().unwrap(), &id)
+}
+
+/// Sync command: runs on a blocking thread, as the keyring needs. The active room is restarted
+/// through `start_room` (new server, slots or password); an inactive room stays inactive.
+#[tauri::command]
+fn update_room(
+    app: AppHandle,
+    state: tauri::State<AppState>,
+    id: String,
+    input: UpdateRoomInput,
+) -> Result<DeleteResult, SaveError> {
+    let mut file = state.rooms.lock().unwrap();
+    let res = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
+    if file.active.as_deref() == Some(id.as_str()) {
+        start_room(&app, &state, &mut file, &id).map_err(SaveError::Other)?;
+    }
+    Ok(res)
 }
 
 /// Sync command: runs on a blocking thread, as the keyring needs. The new room becomes active, so
@@ -418,6 +594,8 @@ pub fn run() {
             delete_room,
             probe_room,
             save_room,
+            get_room,
+            update_room,
             activate_room,
             disconnect_room,
             get_overview,
@@ -734,5 +912,352 @@ mod tests {
         let mut file = two_rooms();
         assert!(remove_room(&dir, &mut file, &MemoryStore::default(), "b").is_err());
         assert_eq!(file, two_rooms());
+    }
+
+    fn edit(password: PasswordChange) -> UpdateRoomInput {
+        UpdateRoomInput {
+            name: "Edited".into(),
+            server: "otherhost:1".into(),
+            password,
+            known_slot: "Alice".into(),
+            seed_name: "SEED".into(),
+            my_slots: vec!["Alice".into()],
+            slots: vec![ProbeSlot {
+                slot: 1,
+                name: "Alice".into(),
+                game: "G".into(),
+            }],
+            web_tracker: None,
+            team: 2,
+        }
+    }
+
+    /// Records each keyring call with the room's name in `rooms.json` at that moment.
+    struct Spy {
+        inner: MemoryStore,
+        path: PathBuf,
+        log: Mutex<Vec<String>>,
+    }
+
+    impl Spy {
+        fn record(&self, op: &str) {
+            let on_disk = rooms::load(&self.path);
+            let name = on_disk
+                .rooms
+                .first()
+                .map_or("-", |r| r.name.as_str())
+                .to_owned();
+            self.log.lock().unwrap().push(format!("{op}:{name}"));
+        }
+    }
+
+    impl SecretStore for Spy {
+        fn set(&self, room: &str, pw: &str) -> Result<(), crate::secrets::SecretError> {
+            self.record("set");
+            self.inner.set(room, pw)
+        }
+        fn get(&self, room: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            self.record("get");
+            self.inner.get(room)
+        }
+        fn delete(&self, room: &str) -> Result<(), crate::secrets::SecretError> {
+            self.record("delete");
+            self.inner.delete(room)
+        }
+    }
+
+    /// `Keep` must never reach the keyring.
+    struct Untouchable;
+
+    impl SecretStore for Untouchable {
+        fn set(&self, _: &str, _: &str) -> Result<(), crate::secrets::SecretError> {
+            panic!("keyring touched")
+        }
+        fn get(&self, _: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            panic!("keyring touched")
+        }
+        fn delete(&self, _: &str) -> Result<(), crate::secrets::SecretError> {
+            panic!("keyring touched")
+        }
+    }
+
+    #[test]
+    fn get_room_has_everything_but_the_password() {
+        let mut file = two_rooms();
+        file.rooms[0].team = 3;
+        let json = serde_json::to_value(room_edit(&file, "a").unwrap()).unwrap();
+        assert!(json.get("password").is_none(), "{json}");
+        assert_eq!(json["has_password"], true);
+        assert_eq!(json["known_slot"], "Alice");
+        assert_eq!(json["team"], 3);
+        assert!(room_edit(&file, "zzz").is_err());
+    }
+
+    #[test]
+    fn update_set_writes_the_keyring_before_rooms_json() {
+        let dir = temp_dir("edit-set");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let spy = Spy {
+            inner: MemoryStore::default(),
+            path: path.clone(),
+            log: Mutex::default(),
+        };
+        spy.inner.set("a", "old-pw").unwrap();
+        let pw = "s3ntinel-hunter2-pw";
+
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &spy,
+            "a",
+            edit(PasswordChange::Set(pw.into())),
+        );
+
+        assert_eq!(
+            res,
+            Ok(DeleteResult {
+                keyring_unavailable: false
+            })
+        );
+        // Both keyring calls happen while rooms.json still holds the old room.
+        assert_eq!(*spy.log.lock().unwrap(), ["get:Room a", "set:Room a"]);
+        assert_eq!(spy.inner.get("a").unwrap().as_deref(), Some(pw));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains(pw), "{text}");
+        let on_disk = rooms::load(&path);
+        assert_eq!(on_disk, file);
+        let saved = &on_disk.rooms[0];
+        assert_eq!(
+            (saved.name.as_str(), saved.server.as_str()),
+            ("Edited", "otherhost:1")
+        );
+        assert_eq!((saved.has_password, saved.team), (true, 2));
+        assert_eq!(on_disk.active.as_deref(), Some("a"));
+    }
+
+    #[test]
+    fn update_set_with_failed_rooms_json_restores_the_old_secret() {
+        let dir = temp_dir("edit-set-blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let secrets = MemoryStore::default();
+        secrets.set("a", "old-pw").unwrap();
+        let mut file = two_rooms();
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set("new".into())),
+        );
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(file, two_rooms());
+        assert_eq!(secrets.get("a").unwrap().as_deref(), Some("old-pw"));
+
+        // No old secret (room b had no password): the new entry is deleted again.
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "b",
+            edit(PasswordChange::Set("new".into())),
+        );
+        assert!(matches!(res, Err(SaveError::Other(_))));
+        assert_eq!(secrets.get("b").unwrap(), None);
+        assert_eq!(file, two_rooms());
+    }
+
+    #[test]
+    fn update_set_with_unavailable_keyring_changes_nothing() {
+        let dir = temp_dir("edit-set-nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set("new".into())),
+        );
+        assert_eq!(res, Err(SaveError::SecretStoreUnavailable));
+        assert_eq!(file, two_rooms());
+        assert!(!rooms_path(&dir).exists());
+    }
+
+    #[test]
+    fn update_clear_removes_the_entry_after_rooms_json() {
+        let dir = temp_dir("edit-clear");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let spy = Spy {
+            inner: MemoryStore::default(),
+            path: path.clone(),
+            log: Mutex::default(),
+        };
+        spy.inner.set("a", "old-pw").unwrap();
+
+        let res = edit_room(&dir, &mut file, &spy, "a", edit(PasswordChange::Clear)).unwrap();
+
+        assert!(!res.keyring_unavailable);
+        assert_eq!(*spy.log.lock().unwrap(), ["delete:Edited"]);
+        assert_eq!(spy.inner.get("a").unwrap(), None);
+        assert!(!rooms::load(&path).rooms[0].has_password);
+    }
+
+    #[test]
+    fn update_clear_with_unavailable_keyring_still_saves_and_warns() {
+        let dir = temp_dir("edit-clear-nokeyring");
+        let mut secrets = MemoryStore::default();
+        secrets.unavailable = true;
+        let mut file = two_rooms();
+        let res = edit_room(&dir, &mut file, &secrets, "a", edit(PasswordChange::Clear)).unwrap();
+        assert!(res.keyring_unavailable);
+        assert!(!rooms::load(&rooms_path(&dir)).rooms[0].has_password);
+        assert!(!file.rooms[0].has_password);
+
+        // A passwordless room has no entry to lose: no warning.
+        let res = edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Clear)).unwrap();
+        assert!(!res.keyring_unavailable);
+    }
+
+    #[test]
+    fn update_keep_never_touches_the_keyring() {
+        let dir = temp_dir("edit-keep");
+        let mut file = two_rooms();
+        for id in ["a", "b"] {
+            edit_room(
+                &dir,
+                &mut file,
+                &Untouchable,
+                id,
+                edit(PasswordChange::Keep),
+            )
+            .unwrap();
+        }
+        let on_disk = rooms::load(&rooms_path(&dir));
+        assert_eq!(on_disk, file);
+        assert_eq!(
+            on_disk
+                .rooms
+                .iter()
+                .map(|r| r.has_password)
+                .collect::<Vec<_>>(),
+            [true, false]
+        );
+        assert!(on_disk.rooms.iter().all(|r| r.name == "Edited"));
+    }
+
+    #[test]
+    fn update_rejections_leave_the_file_unchanged() {
+        let dir = temp_dir("edit-reject");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let mut seed = edit(PasswordChange::Keep);
+        seed.seed_name = "OTHER".into();
+        let mut empty = edit(PasswordChange::Keep);
+        empty.my_slots.clear();
+        let mut stranger = edit(PasswordChange::Keep);
+        stranger.my_slots = vec!["Mallory".into()];
+        let cases = [
+            ("a", seed, Some(SaveError::SeedChanged)),
+            ("a", empty, None),
+            ("a", stranger, None),
+            ("a", edit(PasswordChange::Set(String::new())), None),
+            ("zzz", edit(PasswordChange::Keep), None),
+        ];
+        for (id, input, want) in cases {
+            let err = edit_room(&dir, &mut file, &Untouchable, id, input).unwrap_err();
+            match want {
+                Some(want) => assert_eq!(err, want),
+                None => assert!(matches!(err, SaveError::Other(_)), "{err:?}"),
+            }
+            assert_eq!(file, two_rooms());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn update_keeps_active_and_the_active_room_restarts_with_the_edit() {
+        let dir = temp_dir("edit-active");
+        let secrets = MemoryStore::default();
+        let cache = temp_dir("edit-active-cache");
+        // Inactive room b: editing it leaves a active (update_room only restarts the active room).
+        let mut file = two_rooms();
+        edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Keep)).unwrap();
+        assert_eq!(file.active.as_deref(), Some("a"));
+        file.active = None;
+        edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Keep)).unwrap();
+        assert_eq!(rooms::load(&rooms_path(&dir)).active, None);
+
+        // Active room a: the restart (`start_room` → `activate`) sees the new server and password.
+        let mut file = two_rooms();
+        edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set("new".into())),
+        )
+        .unwrap();
+        let mut got = None;
+        activate(&dir, &mut file, &secrets, "a", |room, pw| {
+            got = Some((room.server.clone(), pw.to_owned()));
+            // Without slots nothing is spawned or dialled.
+            let idle = Room {
+                my_slots: vec![],
+                slots: vec![],
+                ..room.clone()
+            };
+            RoomRunner::start(&idle, pw, &cache)
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
+    }
+
+    #[test]
+    fn probe_uses_the_saved_password_only_for_password_rooms() {
+        let secrets = MemoryStore::default();
+        secrets.set("a", "pw-a").unwrap();
+        secrets.set("b", "stale").unwrap(); // b has no password: a stale entry is ignored
+        let file = two_rooms();
+        assert_eq!(saved_password(&file, &secrets, "a"), "pw-a");
+        assert_eq!(saved_password(&file, &secrets, "b"), "");
+        assert_eq!(saved_password(&file, &secrets, "zzz"), "");
+        let mut secrets = secrets;
+        secrets.unavailable = true;
+        assert_eq!(saved_password(&file, &secrets, "a"), "");
+    }
+
+    #[test]
+    fn update_input_parses_password_changes() {
+        let parse = |pw: serde_json::Value| {
+            serde_json::from_value::<UpdateRoomInput>(serde_json::json!({
+                "name": "n", "server": "h:1", "password": pw, "known_slot": "A",
+                "seed_name": "s", "my_slots": ["A"], "slots": []
+            }))
+            .unwrap()
+            .password
+        };
+        assert!(matches!(
+            parse(serde_json::json!({"kind": "Keep"})),
+            PasswordChange::Keep
+        ));
+        assert!(matches!(
+            parse(serde_json::json!({"kind": "Clear"})),
+            PasswordChange::Clear
+        ));
+        assert!(
+            matches!(parse(serde_json::json!({"kind": "Set", "detail": "x"})), PasswordChange::Set(p) if p == "x")
+        );
+        assert_eq!(
+            serde_json::to_string(&SaveError::SeedChanged).unwrap(),
+            r#"{"kind":"SeedChanged"}"#
+        );
     }
 }

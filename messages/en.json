@@ -37,6 +37,7 @@
 	"setup_error_other": "The server refused the connection: {detail}",
 	"setup_error_unexpected": "Something went wrong. Try again.",
 	"setup_error_keyring": "No system keyring available: the password can't be saved. Unlock or install a keyring, or save the room without a password.",
+	"setup_error_seed_changed": "This server now hosts a different seed. Set up a new room for it instead.",
 	"setup_slots_legend": "Tick your slots",
 	"setup_slots_hint": "{count} player slots in seed {seed}.",
 	"setup_name": "Room name (optional)",

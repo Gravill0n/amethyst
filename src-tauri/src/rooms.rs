@@ -84,6 +84,38 @@ impl From<&Room> for RoomSummary {
     }
 }
 
+/// A room as the edit screen sees it: everything but the password, which never leaves the keyring.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RoomEdit {
+    pub id: RoomId,
+    pub name: String,
+    pub server: String,
+    pub has_password: bool,
+    pub known_slot: String,
+    pub seed_name: String,
+    pub team: i64,
+    pub my_slots: Vec<String>,
+    pub slots: Vec<ProbeSlot>,
+    pub web_tracker: Option<WebTracker>,
+}
+
+impl From<&Room> for RoomEdit {
+    fn from(r: &Room) -> Self {
+        RoomEdit {
+            id: r.id.clone(),
+            name: r.name.clone(),
+            server: r.server.clone(),
+            has_password: r.has_password,
+            known_slot: r.known_slot.clone(),
+            seed_name: r.seed_name.clone(),
+            team: r.team,
+            my_slots: r.my_slots.clone(),
+            slots: r.slots.clone(),
+            web_tracker: r.web_tracker.clone(),
+        }
+    }
+}
+
 /// Reads `path`. A missing or unreadable file gives no rooms. A corrupt or unknown-version file is
 /// set aside as `<path>.bad-<unix secs>` (so the next save can't destroy it) and gives no rooms.
 pub fn load(path: &Path) -> RoomsFile {
@@ -309,5 +341,24 @@ mod tests {
         let keys: Vec<_> = summary.as_object().unwrap().keys().cloned().collect();
         assert!(!keys.iter().any(|k| k == "password"), "{keys:?}");
         assert_eq!(summary["has_password"], true);
+
+        let edit = serde_json::to_value(RoomEdit::from(&r)).unwrap();
+        let mut keys: Vec<_> = edit.as_object().unwrap().keys().cloned().collect();
+        keys.sort();
+        assert_eq!(
+            keys,
+            [
+                "has_password",
+                "id",
+                "known_slot",
+                "my_slots",
+                "name",
+                "seed_name",
+                "server",
+                "slots",
+                "team",
+                "web_tracker"
+            ]
+        );
     }
 }

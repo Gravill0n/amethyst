@@ -46,6 +46,8 @@ export type ProbeError = z.infer<typeof ProbeError>;
 
 export const SaveError = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("SecretStoreUnavailable") }),
+	/** update_room: the re-probed seed differs from the saved one. */
+	z.object({ kind: z.literal("SeedChanged") }),
 	z.object({ kind: z.literal("Other"), detail: z.string() }),
 ]);
 export type SaveError = z.infer<typeof SaveError>;
@@ -151,6 +153,25 @@ export type WebTrackerError = z.infer<typeof WebTrackerError>;
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
 export type DeleteResult = z.infer<typeof DeleteResult>;
 
+/** update_room's result: `keyring_unavailable` after a Clear whose keyring entry stayed behind. */
+export const UpdateResult = DeleteResult;
+export type UpdateResult = DeleteResult;
+
+// Strict: the UI must never receive a password.
+export const RoomEdit = z.strictObject({
+	id: z.string(),
+	name: z.string(),
+	server: z.string(),
+	has_password: z.boolean(),
+	known_slot: z.string(),
+	seed_name: z.string(),
+	team: z.int(),
+	my_slots: z.array(z.string()),
+	slots: z.array(ProbeSlot),
+	web_tracker: WebTracker.nullable(),
+});
+export type RoomEdit = z.infer<typeof RoomEdit>;
+
 /** The password goes in here only; it never comes back. Empty or absent means no password. */
 export type SaveRoomInput = {
 	name: string;
@@ -164,6 +185,16 @@ export type SaveRoomInput = {
 	web_tracker?: WebTracker | null;
 	/** Absent means 0. */
 	team?: number;
+};
+
+/** Keep: keyring untouched. Set: a new non-empty password. Clear: the room has no password. */
+export type PasswordChange =
+	| { kind: "Keep" }
+	| { kind: "Set"; detail: string }
+	| { kind: "Clear" };
+
+export type UpdateRoomInput = Omit<SaveRoomInput, "password"> & {
+	password: PasswordChange;
 };
 
 export type Result<T, E> = { ok: true; value: T } | { ok: false; error: E };
@@ -192,10 +223,12 @@ export async function deleteRoom(id: string): Promise<DeleteResult> {
 	return DeleteResult.parse(await invoke("delete_room", { id }));
 }
 
+/** With an empty password and `room_id`, Rust probes with that room's saved password. */
 export function probeRoom(args: {
 	server: string;
 	password: string;
 	slot: string;
+	room_id?: string;
 }): Promise<Result<RoomProbe, ProbeError>> {
 	return call("probe_room", args, RoomProbe, ProbeError);
 }
@@ -205,6 +238,19 @@ export function saveRoom(
 	input: SaveRoomInput,
 ): Promise<Result<string, SaveError>> {
 	return call("save_room", { input }, z.string(), SaveError);
+}
+
+/** A saved room for the edit screen; it never carries the password. */
+export async function getRoom(id: string): Promise<RoomEdit> {
+	return RoomEdit.parse(await invoke("get_room", { id }));
+}
+
+/** Restarts the room if it is the active one; an inactive room stays inactive. */
+export function updateRoom(
+	id: string,
+	input: UpdateRoomInput,
+): Promise<Result<UpdateResult, SaveError>> {
+	return call("update_room", { id, input }, UpdateResult, SaveError);
 }
 
 export async function activateRoom(id: string): Promise<void> {

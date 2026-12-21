@@ -8,12 +8,14 @@ import {
 	disconnectRoom,
 	getChat,
 	getOverview,
+	getRoom,
 	listRooms,
 	Overview,
 	onChat,
 	onOverview,
 	ProbeError,
 	probeRoom,
+	RoomEdit,
 	RoomPage,
 	RoomProbe,
 	RoomSummary,
@@ -24,6 +26,8 @@ import {
 	SlotRow,
 	saveRoom,
 	sendChat,
+	type UpdateRoomInput,
+	updateRoom,
 	WebTrackerError,
 } from "./ipc.ts";
 import { createMock, seedMock } from "./mock/ipc.ts";
@@ -454,4 +458,103 @@ test("mock banner param and state round trip", async () => {
 	expect(await restored.handle("list_rooms", {})).toMatchObject({
 		active: null,
 	});
+});
+
+test("RoomEdit rejects a password key", () => {
+	const room = {
+		id: "r",
+		name: "n",
+		server: "h:1",
+		has_password: true,
+		known_slot: "A",
+		seed_name: "s",
+		team: 0,
+		my_slots: ["A"],
+		slots: [{ slot: 1, name: "A", game: "G" }],
+		web_tracker: null,
+	};
+	expect(RoomEdit.safeParse(room).success).toBe(true);
+	expect(RoomEdit.safeParse({ ...room, password: "pw" }).success).toBe(false);
+	expect(SaveError.parse({ kind: "SeedChanged" })).toEqual({
+		kind: "SeedChanged",
+	});
+});
+
+test("room edit wrappers call get_room, update_room and probe with room_id", async () => {
+	const mock = createMock(
+		new URLSearchParams("mockRooms=2&mockActive=1&mockNoKeyring=1"),
+	);
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+
+	const room = await getRoom("room-1");
+	expect(room).toMatchObject({
+		id: "room-1",
+		has_password: true,
+		known_slot: "Gravi_Emerald",
+		seed_name: "SEED1",
+	});
+	const probe = await probeRoom({
+		server: room.server,
+		password: "",
+		slot: room.known_slot,
+		room_id: room.id,
+	});
+	expect(probe).toMatchObject({ ok: true, value: { seed_name: "SEED1" } });
+	expect(
+		await probeRoom({
+			server: "h:1",
+			password: "",
+			slot: "othseed",
+			room_id: room.id,
+		}),
+	).toMatchObject({ ok: true, value: { seed_name: "OTHER" } });
+
+	const input = (patch: Partial<UpdateRoomInput>): UpdateRoomInput => ({
+		...room,
+		name: "Renamed",
+		password: { kind: "Keep" },
+		...patch,
+	});
+	expect(await updateRoom("room-1", input({ seed_name: "OTHER" }))).toEqual({
+		ok: false,
+		error: { kind: "SeedChanged" },
+	});
+	expect(
+		await updateRoom(
+			"room-1",
+			input({ password: { kind: "Set", detail: "nokeyring" } }),
+		),
+	).toEqual({ ok: false, error: { kind: "SecretStoreUnavailable" } });
+	expect(await updateRoom("room-1", input({ my_slots: [] }))).toMatchObject({
+		ok: false,
+		error: { kind: "Other" },
+	});
+	expect((await getRoom("room-1")).name).toBe("Room 1"); // rejections change nothing
+
+	expect(await updateRoom("room-1", input({}))).toEqual({
+		ok: true,
+		value: { keyring_unavailable: false },
+	});
+	expect(
+		await updateRoom("room-1", input({ password: { kind: "Clear" } })),
+	).toEqual({ ok: true, value: { keyring_unavailable: true } });
+	expect(await getRoom("room-1")).toMatchObject({
+		name: "Renamed",
+		has_password: false,
+	});
+	// Editing room-2 doesn't activate it.
+	await updateRoom("room-2", {
+		...(await getRoom("room-2")),
+		password: { kind: "Keep" },
+	});
+	expect((await listRooms()).active).toBe("room-1");
+
+	expect(mock.calls[1].args).toEqual({
+		server: room.server,
+		password: "",
+		slot: "Gravi_Emerald",
+		room_id: "room-1",
+	});
+	for (const c of mock.calls.filter((c) => c.cmd === "get_room"))
+		expect(JSON.stringify(c)).not.toContain("password");
 });
