@@ -66,7 +66,7 @@ export function errorText(e: ProbeError | SaveError): string {
 	}
 }
 
-const PAGE_ERROR: Record<WebTrackerError, () => string> = {
+export const PAGE_ERROR: Record<WebTrackerError, () => string> = {
 	InvalidUrl: m.setup_room_url_invalid,
 	NotFound: m.setup_room_url_not_found,
 	Unreachable: m.setup_room_url_unreachable,
@@ -144,8 +144,14 @@ export function useRoomPage(
 		return filled;
 	}
 
+	/** Fills `server` on request, overwriting it, with the room page note. */
+	function fill(value: string) {
+		autoServer.current = value;
+		setServer(value);
+	}
+
 	const autoFilled = !!server && server === autoServer.current;
-	return { roomUrl, setRoomUrl, page, pageError, resolve, autoFilled };
+	return { roomUrl, setRoomUrl, page, pageError, resolve, fill, autoFilled };
 }
 
 export type RoomPageState = ReturnType<typeof useRoomPage>;

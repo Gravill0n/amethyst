@@ -161,10 +161,17 @@ const SEED_CHAT: ChatLine[] = [
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
+ * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
+ * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
+	const roomId = params.get("mockRoomId") ?? MOCK_TRACKER.room_id;
+	const tracker = {
+		...MOCK_TRACKER,
+		room_id: roomId === "none" ? null : roomId,
+	};
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
 		(_, i) => ({
@@ -176,7 +183,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			seed_name: `SEED${i + 1}`,
 			my_slots: MY_SLOTS,
 			slots: SLOTS,
-			web_tracker: webTracker ? MOCK_TRACKER : null,
+			web_tracker: webTracker ? tracker : null,
 			team: 0,
 		}),
 	);
@@ -395,6 +402,8 @@ export function createMock(
 				if (!url.startsWith("https://")) throw "InvalidUrl";
 				if (url.includes("notfound")) throw "NotFound";
 				if (url.includes("offline")) throw "Unreachable";
+				if (url.includes("noport"))
+					return { web_tracker: MOCK_TRACKER, server: null };
 				const page: RoomPage = url.includes("/tracker/")
 					? { web_tracker: { ...MOCK_TRACKER, room_id: null }, server: null }
 					: { web_tracker: MOCK_TRACKER, server: "archipelago.gg:38282" };

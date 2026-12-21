@@ -248,3 +248,81 @@ test("the room page URL replaces the saved server and sets the tracker", async (
 	});
 	expect(errors).toEqual([]);
 });
+
+test("refresh the port from the room page, check, save", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(
+		"/room/room-1/edit?from=room&mockRooms=1&mockActive=1&mockWebTracker=1",
+	);
+	const server = page.getByLabel("Server (host:port)");
+	const save = page.getByRole("button", { name: "Save changes" });
+	await expect(server).toHaveValue("archipelago.gg:38280");
+	await page
+		.getByRole("button", { name: "Refresh port from room page" })
+		.click();
+	await expect(server).toHaveValue("archipelago.gg:38282");
+	await expect(page.getByText("Filled from the room page.")).toBeVisible();
+	await expect(save).toBeDisabled();
+	await page.getByRole("button", { name: "Check server" }).click();
+	await expect(save).toBeEnabled();
+	await save.click();
+
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(page.getByRole("heading", { name: /SEED1/ })).toBeVisible();
+	const [call] = await updateCalls(page);
+	expect(call.input.server).toBe("archipelago.gg:38282");
+	expect(errors).toEqual([]);
+});
+
+test("refresh port: errors, no button without room_id, French", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	const refresh = page.getByRole("button", {
+		name: "Refresh port from room page",
+	});
+	for (const [id, text] of [
+		["notfound", "No room or tracker at this address."],
+		["offline", "Could not reach the room page."],
+		["noport", "The room page shows no port yet"],
+	]) {
+		await page.goto(
+			`/room/room-1/edit?mockRooms=1&mockWebTracker=1&mockRoomId=${id}`,
+		);
+		await refresh.click();
+		await expect(refresh).toHaveAccessibleDescription(new RegExp(text));
+		await expect(page.getByLabel("Server (host:port)")).toHaveValue(
+			"archipelago.gg:38280",
+		);
+	}
+
+	await page.goto(
+		"/room/room-1/edit?mockRooms=1&mockWebTracker=1&mockRoomId=none",
+	);
+	await expect(
+		page.getByRole("heading", { name: "Edit Room 1" }),
+	).toBeVisible();
+	await expect(refresh).toHaveCount(0);
+	await page.goto("/room/room-1/edit?mockRooms=1");
+	await expect(
+		page.getByRole("heading", { name: "Edit Room 1" }),
+	).toBeVisible();
+	await expect(refresh).toHaveCount(0);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.goto(
+		"/room/room-1/edit?mockRooms=1&mockWebTracker=1&mockRoomId=noport",
+	);
+	const fr = page.getByRole("button", {
+		name: "Mettre à jour le port depuis la page du salon",
+	});
+	await fr.click();
+	await expect(fr).toHaveAccessibleDescription(
+		"La page du salon n'indique pas encore de port : lancez le salon, puis réessayez.",
+	);
+	expect(errors).toEqual([]);
+});

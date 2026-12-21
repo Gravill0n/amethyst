@@ -5,13 +5,16 @@ import {
 	type PasswordChange,
 	probeRoom,
 	type RoomEdit,
+	resolveRoomPage,
 	updateRoom,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import {
 	Alert,
 	errorText,
+	FieldError,
 	input,
+	PAGE_ERROR,
 	PasswordField,
 	primary,
 	RoomUrlField,
@@ -50,6 +53,8 @@ function EditForm({ room }: { room: RoomEdit }) {
 	const [notice, setNotice] = useState<string | null>(null);
 	const [pending, setPending] = useState(false);
 	const [saved, setSaved] = useState(false);
+	const [refreshing, setRefreshing] = useState(false);
+	const [refreshErr, setRefreshErr] = useState<string | null>(null);
 	const page = useRoomPage(server, setServer, room.server);
 
 	const back = () =>
@@ -97,6 +102,26 @@ function EditForm({ room }: { room: RoomEdit }) {
 			setError(m.setup_error_unexpected());
 		} finally {
 			setPending(false);
+		}
+	}
+
+	/** Hosted rooms only: a restarted room gets a new port, read it again from the room page. */
+	const roomPage =
+		room.web_tracker?.room_id &&
+		`${room.web_tracker.base}/room/${room.web_tracker.room_id}`;
+
+	async function onRefresh(url: string) {
+		setRefreshErr(null);
+		setRefreshing(true);
+		try {
+			const res = await resolveRoomPage(url);
+			if (!res.ok) setRefreshErr(PAGE_ERROR[res.error]());
+			else if (!res.value.server) setRefreshErr(m.edit_refresh_no_port());
+			else page.fill(res.value.server);
+		} catch {
+			setRefreshErr(PAGE_ERROR.Unreachable());
+		} finally {
+			setRefreshing(false);
 		}
 	}
 
@@ -174,6 +199,23 @@ function EditForm({ room }: { room: RoomEdit }) {
 					error={serverErr}
 					autoFilled={page.autoFilled}
 				/>
+				{roomPage && (
+					<div>
+						<button
+							type="button"
+							onClick={() => onRefresh(roomPage)}
+							disabled={refreshing}
+							aria-busy={refreshing}
+							aria-describedby={refreshErr ? "refresh-error" : undefined}
+							className={secondary}
+						>
+							{m.edit_refresh_port()}
+						</button>
+						<div aria-live="polite">
+							<FieldError id="refresh-error" text={refreshErr} />
+						</div>
+					</div>
+				)}
 				<div>
 					<PasswordField
 						value={password}

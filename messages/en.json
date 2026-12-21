@@ -107,5 +107,7 @@
 	"edit_save": "Save changes",
 	"edit_cancel": "Cancel",
 	"edit_keyring_warning": "Changes saved, but the old password could not be removed from the system keyring.",
-	"edit_done": "Continue"
+	"edit_done": "Continue",
+	"edit_refresh_port": "Refresh port from room page",
+	"edit_refresh_no_port": "The room page shows no port yet: start the room, then try again."
 }

@@ -107,5 +107,7 @@
 	"edit_save": "Enregistrer les modifications",
 	"edit_cancel": "Annuler",
 	"edit_keyring_warning": "Modifications enregistrées, mais l'ancien mot de passe n'a pas pu être retiré du trousseau système.",
-	"edit_done": "Continuer"
+	"edit_done": "Continuer",
+	"edit_refresh_port": "Mettre à jour le port depuis la page du salon",
+	"edit_refresh_no_port": "La page du salon n'indique pas encore de port : lancez le salon, puis réessayez."
 }
