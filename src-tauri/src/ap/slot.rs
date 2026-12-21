@@ -54,12 +54,6 @@ pub enum ConnState {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct LastItem {
-    pub name: String,
-    pub sender: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SlotStatus {
     pub state: ConnState,
@@ -67,12 +61,6 @@ pub struct SlotStatus {
     pub total: usize,
     /// `ClientStatus` from data storage, written by any full slot of the room.
     pub goal_status: Option<i64>,
-    /// Unix ms of the last time `checked` grew or (full slots) an item arrived.
-    pub last_activity: Option<u64>,
-    /// Full slots only.
-    pub items_received: usize,
-    /// Full slots only.
-    pub last_item: Option<LastItem>,
     /// Unix ms of the slot's last `ItemSend` (self-finds included), seen by the text connection.
     pub last_sent: Option<u64>,
 }
@@ -202,10 +190,7 @@ async fn run_slot(
         }
         None => (None, None),
     };
-    let mut tracker = Tracker {
-        full: cfg.full,
-        ..Tracker::default()
-    };
+    let mut tracker = Tracker::default();
     let mut attempt = 0;
     loop {
         tracker.connected_at = None;
@@ -272,13 +257,7 @@ async fn run_slot(
 /// Turns session events into status updates.
 #[derive(Default)]
 struct Tracker {
-    /// Items are tracked for full slots only.
-    full: bool,
     connected_at: Option<Instant>,
-    /// Connected at least once before: counts seen then are a baseline, so growth is activity.
-    seen: bool,
-    /// Between `Connected` and the answer to our `Get`: the initial item replay, not activity.
-    syncing: bool,
 }
 
 impl Tracker {
@@ -296,37 +275,8 @@ impl Tracker {
             HandlerEvent::Clear(_) => {
                 self.connected_at = Some(Instant::now());
                 status.state = ConnState::Connected;
-                self.syncing = !self.seen;
-            }
-            HandlerEvent::Item {
-                index,
-                name: item,
-                player,
-                ..
-            } => {
-                let count = *index as usize + 1;
-                if self.full && count > status.items_received {
-                    if !self.syncing {
-                        status.last_activity = Some(now);
-                    }
-                    status.items_received = count;
-                    status.last_item = Some(LastItem {
-                        name: item.clone(),
-                        sender: slot
-                            .slot_info
-                            .get(player)
-                            .map(|p| p.name.clone())
-                            // Slot 0 is the server (e.g. `/send` from its console).
-                            .unwrap_or_else(|| {
-                                if *player == 0 { "Server" } else { "Unknown" }.into()
-                            }),
-                    });
-                }
             }
             HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. } => {
-                if matches!(ev, HandlerEvent::Retrieved { .. }) {
-                    self.syncing = false;
-                }
                 let prefix = format!("_read_client_status_{}_", slot.team);
                 let target = key
                     .strip_prefix(&prefix)
@@ -349,12 +299,8 @@ impl Tracker {
             _ => {}
         }
         let checked = slot.checked.len();
-        if self.seen && checked > status.checked {
-            status.last_activity = Some(now);
-        }
         status.checked = checked;
         status.total = checked + slot.missing.len();
-        self.seen = true;
     }
 }
 
@@ -602,7 +548,7 @@ pub(crate) mod tests {
             |_| Duration::from_millis(1),
         ));
         let s = wait_for(&shared, "Bob", |s| s.checked == 3).await;
-        assert_eq!((s.items_received, s.last_item), (0, None));
+        assert_eq!(s.last_sent, None);
         task.await.unwrap();
         assert_eq!(cmds(&seen), [(0, "Connect".to_owned())]);
     }
@@ -724,7 +670,7 @@ pub(crate) mod tests {
 
     #[test]
     fn item_send_sets_last_sent_of_the_sender() {
-        let (map, _) = track(&[
+        let map = track(&[
             json!([data_package()]),
             json!([connected(1)]),
             json!([item_send(2, 1)]),
@@ -738,28 +684,23 @@ pub(crate) mod tests {
     }
 
     /// Feeds `frames` through a watching full session for Alice and the tracker.
-    fn track(frames: &[Value]) -> (BTreeMap<String, SlotStatus>, Vec<Option<u64>>) {
+    fn track(frames: &[Value]) -> BTreeMap<String, SlotStatus> {
         let mut session = Session::new("Alice", "", "u", cfg("", "track", true).cache_dir)
             .watch_client_status()
             .with_text(BTreeSet::from([1]));
-        let mut tracker = Tracker {
-            full: true,
-            ..Tracker::default()
-        };
+        let mut tracker = Tracker::default();
         let mut map = BTreeMap::from([
             ("Alice".to_owned(), SlotStatus::default()),
             ("Bob".to_owned(), SlotStatus::default()),
         ]);
-        let mut activity = Vec::new();
         for (t, f) in (1u64..).zip(frames) {
             session
                 .handle_frame(&frame(f.clone()), |s, ev| {
                     tracker.apply(&mut map, "Alice", s, ev, t)
                 })
                 .unwrap();
-            activity.push(map["Alice"].last_activity);
         }
-        (map, activity)
+        map
     }
 
     fn items(index: i64, ids: &[(i64, i64)]) -> Value {
@@ -772,63 +713,19 @@ pub(crate) mod tests {
 
     #[test]
     fn counts_follow_connected_and_room_updates_without_double_counting() {
-        let (map, activity) = track(&[
+        let map = track(&[
             json!([data_package()]),
             json!([connected(1), items(0, &[(13, 2)])]),
             json!([{"cmd": "Retrieved", "keys": {}}]),
             json!([{"cmd": "RoomUpdate", "checked_locations": [2]}]),
             json!([{"cmd": "RoomUpdate", "checked_locations": [2, 3]}]),
-            // Reconnect: the fresh Connected recomputes; the item replay is not new.
+            // Reconnect: the fresh Connected recomputes.
             json!([connected(1), items(0, &[(13, 2)])]),
             json!([{"cmd": "Retrieved", "keys": {}}]),
             json!([items(1, &[(20, 1)])]),
         ]);
         let alice = &map["Alice"];
         assert_eq!((alice.checked, alice.total), (2, 4));
-        assert_eq!(alice.items_received, 2);
-        assert_eq!(
-            alice.last_item,
-            Some(LastItem {
-                name: "Badge".into(),
-                sender: "Alice".into()
-            })
-        );
-        // Initial sync: no activity. Duplicate check: none. New check (frame 5) and new item
-        // (frame 8): activity.
-        assert_eq!(
-            activity,
-            [None, None, None, None, Some(5), Some(5), Some(5), Some(8)]
-        );
-    }
-
-    #[test]
-    fn first_item_sync_names_item_and_sender() {
-        let (map, activity) = track(&[
-            json!([data_package()]),
-            json!([connected(1), items(0, &[(20, 1), (13, 2)])]),
-        ]);
-        let alice = &map["Alice"];
-        assert_eq!(alice.items_received, 2);
-        assert_eq!(
-            alice.last_item,
-            Some(LastItem {
-                name: "Potion".into(),
-                sender: "Bob".into()
-            })
-        );
-        assert_eq!(activity, [None, None]);
-    }
-
-    #[test]
-    fn sender_slot_zero_is_the_server_and_other_unknown_slots_are_unknown() {
-        let sender = |player| {
-            let (map, _) = track(&[
-                json!([data_package()]),
-                json!([connected(1), items(0, &[(20, player)])]),
-            ]);
-            map["Alice"].last_item.clone().unwrap().sender
-        };
-        assert_eq!(sender(0), "Server");
-        assert_eq!(sender(99), "Unknown");
+        assert_eq!(alice.last_sent, None);
     }
 }

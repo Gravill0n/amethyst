@@ -352,7 +352,7 @@ fn now_ms() -> u64 {
         .as_millis() as u64
 }
 
-fn table(ov: &Overview) -> String {
+fn table(ov: &Overview, now: u64) -> String {
     let w = ov
         .slots
         .iter()
@@ -368,7 +368,7 @@ fn table(ov: &Overview) -> String {
         .unwrap_or(4)
         .max(4);
     let mut out = format!(
-        "{:<w$}  {:<g$}  {:<16}  {:>9}  {:<9}  items\n",
+        "{:<w$}  {:<g$}  {:<16}  {:>9}  {:<9}  last sent\n",
         "slot", "game", "state", "done", "goal"
     );
     for r in &ov.slots {
@@ -388,14 +388,12 @@ fn table(ov: &Overview) -> String {
             Some(30) => "goal",
             Some(_) => "unknown",
         };
-        let items = match (r.items_received, &r.last_item) {
-            (Some(n), Some(i)) => format!("{n} · {} from {}", i.name, i.sender),
-            (Some(n), None) => n.to_string(),
-            (None, _) => "—".into(),
-        };
+        let sent = r.last_sent.map_or("—".into(), |t| {
+            format!("{}s ago", now.saturating_sub(t) / 1000)
+        });
         let done = format!("{}/{}", r.checked, r.total);
         out += &format!(
-            "{:<w$}  {:<g$}  {state:<16}  {done:>9}  {goal:<9}  {items}\n",
+            "{:<w$}  {:<g$}  {state:<16}  {done:>9}  {goal:<9}  {sent}\n",
             r.name, r.game
         );
     }
@@ -509,7 +507,7 @@ fn overview(conn: &Conn, mine: &[String], secs: Option<u64>) -> Result<(), Strin
         loop {
             tokio::select! {
                 () = end.as_mut() => break,
-                _ = tick.tick() => println!("{}", table(&runner.snapshot())),
+                _ = tick.tick() => println!("{}", table(&runner.snapshot(), now_ms())),
                 r = changed.changed(), if alive => match r {
                     Ok(()) => stats.observe(&runner.snapshot(), now_ms()),
                     // Every slot task ended (all refused).
@@ -520,7 +518,7 @@ fn overview(conn: &Conn, mine: &[String], secs: Option<u64>) -> Result<(), Strin
         let last = runner.snapshot();
         runner.stop();
         stats.observe(&last, now_ms());
-        println!("{}\n{}", table(&last), stats.summary(&last));
+        println!("{}\n{}", table(&last, now_ms()), stats.summary(&last));
         Ok(())
     })
 }
@@ -553,7 +551,6 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use amethyst::ap::slot::LastItem;
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
@@ -684,9 +681,6 @@ mod tests {
             checked: 3,
             total: 10,
             goal_status: None,
-            last_activity: None,
-            items_received: None,
-            last_item: None,
             last_sent: None,
         }
     }
@@ -702,28 +696,27 @@ mod tests {
     }
 
     #[test]
-    fn table_shows_counts_goal_and_items() {
+    fn table_shows_counts_goal_and_last_sent() {
         let mut mine = row("Ann", ConnState::Connected);
         mine.mine = true;
         mine.goal_status = Some(30);
-        mine.items_received = Some(42);
-        mine.last_item = Some(LastItem {
-            name: "Surf".into(),
-            sender: "Bob".into(),
-        });
-        let t = table(&ov(vec![
-            mine,
-            row(
-                "Bob",
-                ConnState::Reconnecting {
-                    attempt: 2,
-                    retry_at: 0,
-                },
-            ),
-        ]));
+        mine.last_sent = Some(1_000);
+        let t = table(
+            &ov(vec![
+                mine,
+                row(
+                    "Bob",
+                    ConnState::Reconnecting {
+                        attempt: 2,
+                        retry_at: 0,
+                    },
+                ),
+            ]),
+            43_000,
+        );
         let lines: Vec<&str> = t.lines().collect();
         assert_eq!(lines.len(), 3, "{t}");
-        for want in ["Ann", "connected", "3/10", "goal", "42 · Surf from Bob"] {
+        for want in ["Ann", "connected", "3/10", "goal", "42s ago"] {
             assert!(lines[1].contains(want), "{want:?} in {t}");
         }
         for want in ["Bob", "reconnecting #2", "3/10"] {

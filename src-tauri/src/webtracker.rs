@@ -299,7 +299,6 @@ pub(crate) mod tests {
         "tracker": "FakeTracker_123",
         "players": [["Alice", "Fake Game"], ["Bob", "Other Game"]],
         "last_port": 38281,
-        "last_activity": "Mon, 01 Jan 2024 00:00:00 GMT",
         "timeout": 7200,
         "downloads": [{"slot": 1, "download": "/slot_file/x/1"}]
     }"#;
@@ -417,7 +416,6 @@ pub(crate) mod tests {
         }"#;
         let live_body = r#"{
             "aliases": [{"team": 0, "player": 1, "alias": null}],
-            "player_items_received": [],
             "player_checks_done": [
                 {"team": 0, "player": 1, "locations": [1001, 1002, 1003]},
                 {"team": 0, "player": 2, "locations": []},

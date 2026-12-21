@@ -15,8 +15,7 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, LastItem, Shared, SlotConfig, SlotStatus, TextLink, now_ms,
-    spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, now_ms, spawn_slot,
 };
 use crate::rooms::{ProbeSlot, Room, RoomId};
 use crate::webtracker::{self, WebTracker};
@@ -100,12 +99,6 @@ pub struct SlotRow {
     pub total: usize,
     /// `ClientStatus` (0/5/10/20/30), null until known.
     pub goal_status: Option<i64>,
-    /// Unix ms, null until seen.
-    pub last_activity: Option<u64>,
-    /// Your slots only (null for the others).
-    pub items_received: Option<usize>,
-    /// Your slots only.
-    pub last_item: Option<LastItem>,
     /// Unix ms of the slot's last item send (self-finds included), null until seen.
     pub last_sent: Option<u64>,
 }
@@ -337,9 +330,6 @@ impl RoomRunner {
                     checked: st.checked,
                     total: st.total,
                     goal_status: st.goal_status,
-                    last_activity: st.last_activity,
-                    items_received: mine.then_some(st.items_received),
-                    last_item: st.last_item.filter(|_| *mine),
                     last_sent: st.last_sent,
                 }
             })
@@ -393,11 +383,7 @@ async fn poll_tracker(
                 let Some(row) = map.get_mut(name) else {
                     continue;
                 };
-                let first = !matches!(row.state, ConnState::WebTracker { .. });
                 if let Some(&c) = checked.get(&(team, *n)) {
-                    if !first && c > row.checked {
-                        row.last_activity = Some(now);
-                    }
                     row.checked = c;
                 }
                 if let Some(&total) = totals.get(&(team, *n)) {
@@ -735,10 +721,7 @@ mod tests {
         let runner = RoomRunner::start(&room(&addr, &["P1"]), "pw", &cache_dir("snapshot"));
         wait_until("settled", || {
             let o = runner.snapshot();
-            o.slots[0].items_received == Some(1)
-                && o.slots[1..4]
-                    .iter()
-                    .all(|r| r.state == ConnState::Connected)
+            o.slots[..4].iter().all(|r| r.state == ConnState::Connected)
                 && matches!(o.slots[4].state, ConnState::Refused(_))
         })
         .await;
@@ -752,18 +735,9 @@ mod tests {
             ("P1", "Pokemon Emerald", true)
         );
         assert_eq!((p1.checked, p1.total, p1.goal_status), (2, 4, None));
-        assert_eq!(
-            p1.last_item,
-            Some(LastItem {
-                name: "Potion".into(),
-                sender: "P2".into()
-            })
-        );
         let p2 = &o.slots[1];
         assert!(!p2.mine);
         assert_eq!((p2.checked, p2.total), (2, 4));
-        assert_eq!((p2.items_received, &p2.last_item), (None, &None));
-        assert_eq!(p2.last_activity, None);
     }
 
     #[tokio::test]
@@ -885,10 +859,6 @@ mod tests {
             ]
         );
         assert_eq!(o.banner, None);
-        assert_eq!(
-            o.slots[1].last_activity, None,
-            "the first poll is a baseline"
-        );
         tokio::time::sleep(Duration::from_millis(100)).await;
         {
             let s = stats.lock().unwrap();
@@ -903,7 +873,6 @@ mod tests {
         wait_until("refreshed", || runner.snapshot().slots[1].checked == 4).await;
         let o = runner.snapshot();
         assert!(updated_at(&o.slots[1]).unwrap() >= first);
-        assert!(o.slots[1].last_activity.is_some());
         assert_eq!(
             (o.slots[0].checked, o.slots[0].state.clone()),
             (2, ConnState::Connected)
@@ -986,12 +955,6 @@ mod tests {
             checked: 1,
             total: 2,
             goal_status: Some(30),
-            last_activity: None,
-            items_received: Some(3),
-            last_item: Some(LastItem {
-                name: "Surf".into(),
-                sender: "Bob".into(),
-            }),
             last_sent: Some(7),
         };
         let o = Overview {
@@ -1007,9 +970,7 @@ mod tests {
                 "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
-                "checked": 1, "total": 2, "goal_status": 30, "last_activity": null,
-                "items_received": 3, "last_item": {"name": "Surf", "sender": "Bob"},
-                "last_sent": 7}]})
+                "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7}]})
         );
         assert_eq!(
             serde_json::to_value(ConnState::Reconnecting {

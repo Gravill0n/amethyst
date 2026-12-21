@@ -53,8 +53,7 @@ test("schemas accept the Rust serde shapes", () => {
 			seed_name: "s",
 			banner: "PasswordUnavailable",
 			chat_slot: "P1",
-			// Fields the UI dropped are stripped, so older Rust shapes still parse.
-			slots: [{ ...row, last_activity: null, items_received: 3 }],
+			slots: [row],
 		}).slots[0],
 	).toEqual(row);
 	expect(
