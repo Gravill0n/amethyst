@@ -40,8 +40,9 @@ fn unavailable(e: keyring::Error) -> SecretError {
     SecretError::Unavailable(e.to_string())
 }
 
-/// keyring's Secret Service backend runs its own tokio runtime: call this from a plain or
-/// blocking thread, never from inside an async task.
+/// keyring's Secret Service backend runs its own tokio runtime and blocks on D-Bus: call this from
+/// a blocking thread (the app uses tokio's blocking pool), never from inside an async task nor on
+/// the UI main thread.
 impl SecretStore for KeyringStore {
     fn set(&self, room: &str, pw: &str) -> Result<(), SecretError> {
         entry(room)?.set_password(pw).map_err(unavailable)

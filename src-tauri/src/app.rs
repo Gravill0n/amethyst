@@ -19,8 +19,8 @@ use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFi
 use crate::secrets::{KeyringStore, SecretStore};
 use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
 
-/// Shared app state. `secrets` must only be used from blocking threads (sync commands or
-/// `spawn_blocking`), never inside an async task: see `KeyringStore`.
+/// Shared app state. `secrets` must only be used on tokio's blocking pool (`blocking` or
+/// `spawn_blocking`): never on the main thread nor inside an async task, see `KeyringStore`.
 pub struct AppState {
     /// Holds `rooms.json`.
     pub config_dir: PathBuf,
@@ -203,7 +203,8 @@ pub fn room_edit(file: &RoomsFile, id: &str) -> Result<RoomEdit, String> {
 /// - `Keep`: the keyring is not touched.
 /// - `Set`: the old secret is read first (unreadable: `SecretStoreUnavailable`, nothing changes),
 ///   the new one is written, then `rooms.json`. If `rooms.json` fails the old secret is put back,
-///   or the entry deleted if there was none.
+///   or the entry deleted if there was none; if that fails too, the error says the keyring may
+///   hold the new password.
 /// - `Clear`: `rooms.json` is written with `has_password: false`, then the entry deleted. A failed
 ///   delete still saves and reports `keyring_unavailable`; the stale entry is never read again.
 ///
@@ -272,10 +273,17 @@ pub fn edit_room(
             secrets.set(id, &pw).map_err(unavailable)?;
             if let Err(e) = save() {
                 // Leave the keyring as rooms.json still describes it.
-                let _ = match previous {
+                let restored = match previous {
                     Some(old) => secrets.set(id, &old),
                     None => secrets.delete(id),
                 };
+                if restored.is_err() {
+                    eprintln!("could not restore room {id}'s keyring entry");
+                    return Err(SaveError::Other(
+                        "could not save rooms.json, and the keyring may now hold the new password"
+                            .into(),
+                    ));
+                }
                 return Err(e);
             }
         }
@@ -332,12 +340,27 @@ pub fn saved_password(
     secrets.get(room_id).ok().flatten().unwrap_or_default()
 }
 
-/// Makes room `id` active (persisted) and starts it with `start(room, password)`. Returns `None`
-/// without calling `start` when the room has a password that can't be read: nothing connects and
-/// `current_overview` reports `PasswordUnavailable`. The caller stops any previous runner first.
+/// Makes room `id` active (persisted), then [`connect`]s it. An unknown room or a failed write
+/// changes nothing and starts nothing, so the caller keeps its current runner until this is `Ok`.
 pub fn activate(
     config_dir: &Path,
     file: &mut RoomsFile,
+    secrets: &dyn SecretStore,
+    id: &str,
+    start: impl FnOnce(&Room, &str) -> RoomRunner,
+) -> Result<Option<RoomRunner>, String> {
+    if !file.rooms.iter().any(|r| r.id == id) {
+        return Err(format!("unknown room {id}"));
+    }
+    set_active(config_dir, file, Some(id.to_owned()))?;
+    connect(file, secrets, id, start)
+}
+
+/// Starts room `id` with `start(room, password)`; writes nothing. Returns `None` without calling
+/// `start` when the room has a password that can't be read: nothing connects and
+/// `current_overview` reports `PasswordUnavailable`.
+pub fn connect(
+    file: &RoomsFile,
     secrets: &dyn SecretStore,
     id: &str,
     start: impl FnOnce(&Room, &str) -> RoomRunner,
@@ -346,9 +369,7 @@ pub fn activate(
         .rooms
         .iter()
         .find(|r| r.id == id)
-        .ok_or_else(|| format!("unknown room {id}"))?
-        .clone();
-    set_active(config_dir, file, Some(id.to_owned()))?;
+        .ok_or_else(|| format!("unknown room {id}"))?;
     let password = if room.has_password {
         // `NoEntry` and `Unavailable` both mean we can't connect.
         match secrets.get(id) {
@@ -358,7 +379,7 @@ pub fn activate(
     } else {
         String::new()
     };
-    Ok(Some(start(&room, &password)))
+    Ok(Some(start(room, &password)))
 }
 
 /// Persists `active`. `file` only changes once `rooms.json` is written.
@@ -396,17 +417,39 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
     })
 }
 
+/// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
+#[derive(Debug, PartialEq)]
+pub enum PortAction {
+    /// The runner is already there.
+    Keep,
+    /// `rooms.json` already has it (an earlier refresh): restart only.
+    Restart,
+    SaveAndRestart,
+}
+
+pub fn port_action(page: &str, running: &str, saved: &str) -> PortAction {
+    if page == running {
+        PortAction::Keep
+    } else if page == saved {
+        PortAction::Restart
+    } else {
+        PortAction::SaveAndRestart
+    }
+}
+
 /// Reads room `id`'s port from its room page (`<base>/room/<room_id>`), at most once per `gap`
-/// (`checked` holds each room's last lookup). A server different from the saved one is written to
-/// `rooms.json` and returned. Everything else returns `None` and changes nothing: no `room_id`, too
-/// soon, a failed lookup, the same server, the room edited meanwhile, or a failed write. `rooms` is
-/// never locked across the lookup.
+/// (`checked` holds each room's last lookup), for a runner on `running`. A server different from
+/// `running` is returned (to restart there), after writing it to `rooms.json` unless it is already
+/// saved. Everything else returns `None` and changes nothing: no `room_id`, too soon, a failed
+/// lookup, the runner's server, the room edited meanwhile, or a failed write. `rooms` is never
+/// locked across the lookup.
 pub async fn refresh_port(
     config_dir: &Path,
     rooms: &Mutex<RoomsFile>,
     checked: &Mutex<HashMap<RoomId, Instant>>,
     id: &str,
     gap: Duration,
+    running: &str,
 ) -> Option<String> {
     let (old, url) = {
         let file = rooms.lock().unwrap();
@@ -424,15 +467,18 @@ pub async fn refresh_port(
         checked.insert(id.to_owned(), Instant::now());
     }
     let server = webtracker::resolve_room_page(&url).await.ok()?.server?;
-    if server == old {
-        return None;
-    }
     let mut file = rooms.lock().unwrap();
     let mut next = file.clone();
-    next.rooms
+    // Edited meanwhile (or deleted): the edit's restart wins.
+    let room = next
+        .rooms
         .iter_mut()
-        .find(|r| r.id == id && r.server == old)?
-        .server = server.clone();
+        .find(|r| r.id == id && r.server == old)?;
+    match port_action(&server, running, &old) {
+        PortAction::Keep => return None,
+        PortAction::Restart => return Some(server),
+        PortAction::SaveAndRestart => room.server = server.clone(),
+    }
     if let Err(e) = rooms::save(&rooms_path(config_dir), &next) {
         eprintln!("could not save room {id}'s new port: {e}");
         return None;
@@ -463,23 +509,42 @@ pub fn say(runner: Option<&RoomRunner>, text: &str) -> Result<(), SayError> {
     runner.map_or(Err(SayError::NotConnected), |r| r.say(text))
 }
 
-#[tauri::command]
-fn list_rooms(state: tauri::State<AppState>) -> RoomsState {
-    rooms_state(&state.rooms.lock().unwrap())
+/// Runs `f` on tokio's blocking pool and awaits it. Every command touching `rooms`, `runner` or
+/// the keyring goes through here: a plain sync `#[tauri::command]` runs on the main (UI) thread,
+/// and `#[tauri::command(async)]` runs its sync body on an async worker, where the blocking
+/// keyring must not run either (see `KeyringStore`). The `rooms`/`runner` locks are taken here too,
+/// since a blocking-pool thread may hold them across keyring calls.
+async fn blocking<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&AppHandle, &AppState) -> T + Send + 'static,
+) -> T {
+    tauri::async_runtime::spawn_blocking(move || f(&app, &app.state::<AppState>()))
+        .await
+        .expect("blocking command panicked")
 }
 
-/// Sync command: runs on a blocking thread, as the keyring needs.
 #[tauri::command]
-fn delete_room(state: tauri::State<AppState>, id: String) -> Result<DeleteResult, String> {
-    let mut file = state.rooms.lock().unwrap();
-    if file.active.as_deref() == Some(id.as_str()) {
-        // Dropping the runner closes its connections.
-        state.runner.lock().unwrap().take();
-    }
-    remove_room(&state.config_dir, &mut file, &state.secrets, &id).map_err(|e| {
-        eprintln!("could not delete room {id}: {e}");
-        "could not save rooms.json".to_owned()
+async fn list_rooms(app: AppHandle) -> RoomsState {
+    blocking(app, |_, state| rooms_state(&state.rooms.lock().unwrap())).await
+}
+
+/// The runner is only dropped once the room is gone from `rooms.json`.
+#[tauri::command]
+async fn delete_room(app: AppHandle, id: String) -> Result<DeleteResult, String> {
+    blocking(app, move |_, state| {
+        let mut file = state.rooms.lock().unwrap();
+        let was_active = file.active.as_deref() == Some(id.as_str());
+        let res = remove_room(&state.config_dir, &mut file, &state.secrets, &id).map_err(|e| {
+            eprintln!("could not delete room {id}: {e}");
+            "could not save rooms.json".to_owned()
+        })?;
+        if was_active {
+            // Dropping the runner closes its connections.
+            state.runner.lock().unwrap().take();
+        }
+        Ok(res)
     })
+    .await
 }
 
 /// Async: the probe is network I/O. With no typed password and a `room_id`, that room's saved
@@ -509,79 +574,113 @@ async fn probe_room(
     room::probe(&server, &password, &slot).await
 }
 
-/// Sync command (no keyring access, but no reason to be async).
 #[tauri::command]
-fn get_room(state: tauri::State<AppState>, id: String) -> Result<RoomEdit, String> {
-    room_edit(&state.rooms.lock().unwrap(), &id)
+async fn get_room(app: AppHandle, id: String) -> Result<RoomEdit, String> {
+    blocking(app, move |_, state| {
+        room_edit(&state.rooms.lock().unwrap(), &id)
+    })
+    .await
 }
 
-/// Sync command: runs on a blocking thread, as the keyring needs. The active room is restarted
-/// through `start_room` (new server, slots or password); an inactive room stays inactive.
+/// The active room is restarted with the edit (new server, slots or password); an inactive room
+/// stays inactive. The edit is saved even if the restart fails (the overview shows it).
 #[tauri::command]
-fn update_room(
+async fn update_room(
     app: AppHandle,
-    state: tauri::State<AppState>,
     id: String,
     input: UpdateRoomInput,
 ) -> Result<DeleteResult, SaveError> {
-    let mut file = state.rooms.lock().unwrap();
-    let res = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
-    if file.active.as_deref() == Some(id.as_str()) {
-        start_room(&app, &state, &mut file, &id).map_err(SaveError::Other)?;
-    }
-    Ok(res)
+    blocking(app, move |app, state| {
+        let mut file = state.rooms.lock().unwrap();
+        let res = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
+        if file.active.as_deref() == Some(id.as_str()) {
+            run_room(app, state, &file, &id);
+        }
+        Ok(res)
+    })
+    .await
 }
 
-/// Sync command: runs on a blocking thread, as the keyring needs. The new room becomes active, so
-/// it is started too.
+/// `add_room` already made the new room active, so it is only started. A failed start still
+/// returns the saved room's id (the overview shows the connection state).
 #[tauri::command]
-fn save_room(
-    app: AppHandle,
-    state: tauri::State<AppState>,
-    input: SaveRoomInput,
-) -> Result<RoomId, SaveError> {
-    let mut file = state.rooms.lock().unwrap();
-    let id = add_room(
-        &state.config_dir,
-        &mut file,
-        &state.secrets,
-        input,
-        crate::ap::run_uuid(),
-    )?;
-    start_room(&app, &state, &mut file, &id).map_err(SaveError::Other)?;
-    Ok(id)
+async fn save_room(app: AppHandle, input: SaveRoomInput) -> Result<RoomId, SaveError> {
+    blocking(app, move |app, state| {
+        let mut file = state.rooms.lock().unwrap();
+        let id = add_room(
+            &state.config_dir,
+            &mut file,
+            &state.secrets,
+            input,
+            crate::ap::run_uuid(),
+        )?;
+        run_room(app, state, &file, &id);
+        Ok(id)
+    })
+    .await
 }
 
-/// Stops any runner, then activates room `id` and streams its overview. Called with `state.rooms`
-/// locked (lock order: rooms, then runner). Must run on a blocking thread: it reads the keyring.
+/// `RoomRunner::start` spawns tokio tasks, so it needs the runtime's context.
+fn spawn_runner(cache_dir: &Path, room: &Room, password: &str) -> RoomRunner {
+    tauri::async_runtime::block_on(async { RoomRunner::start(room, password, cache_dir) })
+}
+
+/// Activates room `id` and streams its overview, replacing the current runner only once
+/// `rooms.json` is written (a failed write keeps the old runner, matching the unchanged `active`).
+/// Called with `state.rooms` locked (lock order: rooms, then runner), on a blocking-pool thread: it
+/// reads the keyring.
 fn start_room(
     app: &AppHandle,
     state: &AppState,
     file: &mut RoomsFile,
     id: &str,
 ) -> Result<(), String> {
-    let mut runner = state.runner.lock().unwrap();
-    runner.take(); // dropping it closes its connections
     let next = activate(&state.config_dir, file, &state.secrets, id, |room, pw| {
-        // `start` spawns tokio tasks, so it needs the runtime's context.
-        tauri::async_runtime::block_on(async { RoomRunner::start(room, pw, &state.cache_dir) })
+        spawn_runner(&state.cache_dir, room, pw)
     })?;
-    if let Some(r) = &next {
-        emit_overviews(app.clone(), r.subscribe());
-        emit_chat(app.clone(), r.subscribe_chat());
-        let refreshable = file.rooms.iter().any(|room| {
-            room.id == id
-                && room
-                    .web_tracker
-                    .as_ref()
-                    .is_some_and(|t| t.room_id.is_some())
-        });
-        if refreshable {
-            spawn_port_watch(app.clone(), id.to_owned(), r.subscribe());
-        }
-    }
-    *runner = next;
+    install_runner(app, state, file, id, next);
     Ok(())
+}
+
+/// [`start_room`] for a room that is already active in `rooms.json`: nothing is written. Errors
+/// (an unknown room) are only logged.
+fn run_room(app: &AppHandle, state: &AppState, file: &RoomsFile, id: &str) {
+    match connect(file, &state.secrets, id, |room, pw| {
+        spawn_runner(&state.cache_dir, room, pw)
+    }) {
+        Ok(next) => install_runner(app, state, file, id, next),
+        Err(e) => eprintln!("could not start room {id}: {e}"),
+    }
+}
+
+/// Makes `next` the current runner (dropping the old one closes its connections), then streams it.
+fn install_runner(
+    app: &AppHandle,
+    state: &AppState,
+    file: &RoomsFile,
+    id: &str,
+    next: Option<RoomRunner>,
+) {
+    let mut runner = state.runner.lock().unwrap();
+    *runner = next;
+    let Some(r) = runner.as_ref() else { return };
+    emit_overviews(app.clone(), r.subscribe());
+    emit_chat(app.clone(), r.subscribe_chat());
+    let refreshable = file.rooms.iter().any(|room| {
+        room.id == id
+            && room
+                .web_tracker
+                .as_ref()
+                .is_some_and(|t| t.room_id.is_some())
+    });
+    if refreshable {
+        spawn_port_watch(
+            app.clone(),
+            id.to_owned(),
+            r.server().to_owned(),
+            r.subscribe(),
+        );
+    }
 }
 
 /// `test` of the current runner, if it is the one behind `changed`.
@@ -597,11 +696,11 @@ fn current_runner(
 }
 
 /// Tauri glue (untested; its parts are `watch_port`, `refresh_port` and `start_room`): while the
-/// runner behind `changed` is current, refreshes room `id`'s port on activation and when it is
-/// stuck. A new port restarts the room through `start_room` on a blocking thread (it reads the
-/// keyring) and sets the `PortChanged` notice on the new runner, whose own watch then starts
-/// rate-limited.
-fn spawn_port_watch(app: AppHandle, id: RoomId, changed: watch::Receiver<()>) {
+/// runner behind `changed` (connected to `running`) is current, refreshes room `id`'s port on
+/// activation and when it is stuck. A new port restarts the room through `start_room` on a
+/// blocking thread (it reads the keyring) and sets the `PortChanged` notice on the new runner,
+/// whose own watch then starts rate-limited.
+fn spawn_port_watch(app: AppHandle, id: RoomId, running: String, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
         let stuck = || current_runner(&state, &changed, RoomRunner::stuck);
@@ -612,6 +711,7 @@ fn spawn_port_watch(app: AppHandle, id: RoomId, changed: watch::Receiver<()>) {
                 &state.port_checked,
                 &id,
                 PORT_CHECK_EVERY,
+                &running,
             )
         };
         let Some(server) = watch_port(changed.clone(), stuck, refresh).await else {
@@ -636,8 +736,8 @@ fn spawn_port_watch(app: AppHandle, id: RoomId, changed: watch::Receiver<()>) {
     });
 }
 
-/// Emits the full overview on every change, at most 4 times a second. Ends once the runner's slot
-/// tasks are gone (the watch channel closes).
+/// Emits the full overview on every change, at most 4 times a second. Ends once the runner and
+/// its slot tasks are gone (the watch channel closes).
 fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         while changed.changed().await.is_ok() {
@@ -691,42 +791,58 @@ fn emit_chat(app: AppHandle, mut chat: watch::Receiver<ChatBuffer>) {
     });
 }
 
-/// Sync command: runs on a blocking thread, as the keyring needs.
 #[tauri::command]
-fn activate_room(app: AppHandle, state: tauri::State<AppState>, id: String) -> Result<(), String> {
-    let mut file = state.rooms.lock().unwrap();
-    start_room(&app, &state, &mut file, &id)
+async fn activate_room(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |app, state| {
+        let mut file = state.rooms.lock().unwrap();
+        start_room(app, state, &mut file, &id)
+    })
+    .await
 }
 
 /// Closes every connection and clears the active room, so the next launch doesn't reconnect.
+/// The runner is only dropped once `rooms.json` is written.
 #[tauri::command]
-fn disconnect_room(state: tauri::State<AppState>) -> Result<(), String> {
-    let mut file = state.rooms.lock().unwrap();
-    state.runner.lock().unwrap().take();
-    set_active(&state.config_dir, &mut file, None)
+async fn disconnect_room(app: AppHandle) -> Result<(), String> {
+    blocking(app, |_, state| {
+        let mut file = state.rooms.lock().unwrap();
+        set_active(&state.config_dir, &mut file, None)?;
+        state.runner.lock().unwrap().take();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
-fn get_overview(state: tauri::State<AppState>) -> Option<Overview> {
-    let file = state.rooms.lock().unwrap();
-    current_overview(&file, state.runner.lock().unwrap().as_ref())
+async fn get_overview(app: AppHandle) -> Option<Overview> {
+    blocking(app, |_, state| {
+        let file = state.rooms.lock().unwrap();
+        current_overview(&file, state.runner.lock().unwrap().as_ref())
+    })
+    .await
 }
 
 /// The active room's chat buffer, oldest first; empty with no active room.
 #[tauri::command]
-fn get_chat(state: tauri::State<AppState>) -> Vec<ChatEntry> {
-    state
-        .runner
-        .lock()
-        .unwrap()
-        .as_ref()
-        .map(RoomRunner::chat)
-        .unwrap_or_default()
+async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
+    blocking(app, |_, state| {
+        state
+            .runner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(RoomRunner::chat)
+            .unwrap_or_default()
+    })
+    .await
 }
 
 #[tauri::command]
-fn send_chat(state: tauri::State<AppState>, text: String) -> Result<(), SayError> {
-    say(state.runner.lock().unwrap().as_ref(), &text)
+async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
+    blocking(app, move |_, state| {
+        say(state.runner.lock().unwrap().as_ref(), &text)
+    })
+    .await
 }
 
 /// Async: network I/O only, never the keyring.
@@ -749,14 +865,15 @@ pub fn run() {
                 runner: Mutex::new(None),
                 port_checked: Mutex::default(),
             });
-            // Auto-connect the persisted active room.
-            let state = app.state::<AppState>();
-            let mut file = state.rooms.lock().unwrap();
-            if let Some(id) = file.active.clone()
-                && let Err(e) = start_room(app.handle(), &state, &mut file, &id)
-            {
-                eprintln!("could not reconnect room {id}: {e}");
-            }
+            // Auto-connect the persisted active room, off the main thread (keyring, fsync).
+            tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
+                let mut file = state.rooms.lock().unwrap();
+                if let Some(id) = file.active.clone()
+                    && let Err(e) = start_room(app, state, &mut file, &id)
+                {
+                    eprintln!("could not reconnect room {id}: {e}");
+                }
+            }));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -1449,7 +1566,7 @@ mod tests {
             || runner.stuck(),
             || {
                 lookups.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                refresh_port(&dir, &rooms, &checked, "a", gap)
+                refresh_port(&dir, &rooms, &checked, "a", gap, runner.server())
             },
         )
         .await;
@@ -1457,7 +1574,10 @@ mod tests {
         let o = runner.snapshot();
         for r in o.slots.iter().filter(|r| r.mine) {
             assert!(
-                matches!(r.state, ConnState::Reconnecting { attempt, .. } if attempt >= 2),
+                matches!(
+                    r.state,
+                    ConnState::Reconnecting { .. } | ConnState::Connecting
+                ),
                 "{r:?}"
             );
         }
@@ -1509,38 +1629,64 @@ mod tests {
         let mut file = hosted_file(&dir, "127.0.0.1:1", &http.base);
         file.rooms[0].web_tracker.as_mut().unwrap().room_id = None;
         let rooms = Mutex::new(file);
-        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
         rooms.lock().unwrap().rooms[0].web_tracker = None;
-        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
         assert!(http.seen().is_empty());
 
         // A failed lookup (404) changes nothing, on disk or in memory.
         let file = hosted_file(&dir, "127.0.0.1:1", &http.base);
         let before = std::fs::read_to_string(rooms_path(&dir)).unwrap();
         let rooms = Mutex::new(file.clone());
-        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
         assert_eq!(http.seen(), [ROOM_STATUS]);
         assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
         assert_eq!(*rooms.lock().unwrap(), file);
 
         // Within the gap: no lookup, even with a new port on the page.
         http.route(ROOM_STATUS, Some(&room_status(2)));
-        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
+        assert_eq!(
+            refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await,
+            None
+        );
         assert_eq!(http.seen().len(), 1);
 
         // After it: saved.
         checked.lock().unwrap().clear();
-        let got = refresh_port(&dir, &rooms, &checked, "a", gap).await;
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await;
         assert_eq!(got.as_deref(), Some("127.0.0.1:2"));
         assert_eq!(rooms.lock().unwrap().rooms[0].server, "127.0.0.1:2");
         assert_eq!(rooms::load(&rooms_path(&dir)), *rooms.lock().unwrap());
 
-        // The same port again: nothing to save.
+        // Saved already, but the runner is still on the old port: restart without a write.
         checked.lock().unwrap().clear();
         let before = std::fs::read_to_string(rooms_path(&dir)).unwrap();
-        assert_eq!(refresh_port(&dir, &rooms, &checked, "a", gap).await, None);
-        assert_eq!(http.seen().len(), 3);
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:1").await;
+        assert_eq!(got.as_deref(), Some("127.0.0.1:2"));
         assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+
+        // The runner's own port: nothing to do.
+        checked.lock().unwrap().clear();
+        let got = refresh_port(&dir, &rooms, &checked, "a", gap, "127.0.0.1:2").await;
+        assert_eq!(got, None);
+        assert_eq!(http.seen().len(), 4);
+        assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+    }
+
+    #[test]
+    fn port_action_compares_the_page_with_the_running_server() {
+        assert_eq!(port_action("h:2", "h:2", "h:1"), PortAction::Keep);
+        assert_eq!(port_action("h:2", "h:1", "h:2"), PortAction::Restart);
+        assert_eq!(port_action("h:2", "h:1", "h:1"), PortAction::SaveAndRestart);
     }
 
     #[tokio::test]
@@ -1662,5 +1808,117 @@ mod tests {
             serde_json::to_string(&SaveError::SeedChanged).unwrap(),
             r#"{"kind":"SeedChanged"}"#
         );
+    }
+
+    #[test]
+    fn activate_with_a_failed_write_starts_nothing() {
+        let dir = temp_dir("activate-blocked");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let mut file = two_rooms();
+        let res = activate(&dir, &mut file, &MemoryStore::default(), "b", no_runner);
+        assert!(res.is_err());
+        assert_eq!(file, two_rooms());
+    }
+
+    #[test]
+    fn connect_starts_a_saved_room_without_writing() {
+        let dir = temp_dir("connect-nowrite");
+        let cache = temp_dir("connect-nowrite-cache");
+        let secrets = MemoryStore::default();
+        let mut file = RoomsFile::default();
+        let mut i = input(None);
+        i.slots.clear(); // nothing to dial
+        add_room(&dir, &mut file, &secrets, i, "new".into()).unwrap();
+        std::fs::remove_file(rooms_path(&dir)).unwrap();
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // any write would now fail
+        let runner = connect(&file, &secrets, "new", |room, pw| {
+            RoomRunner::start(room, pw, &cache)
+        })
+        .unwrap();
+        assert!(runner.is_some());
+        assert!(connect(&file, &secrets, "zzz", no_runner).is_err());
+    }
+
+    /// `MemoryStore` whose `fail_on`-th `set` (1-based) fails.
+    struct FailOn {
+        inner: MemoryStore,
+        fail_on: usize,
+        sets: Mutex<usize>,
+    }
+
+    impl FailOn {
+        fn new(fail_on: usize) -> Self {
+            let inner = MemoryStore::default();
+            inner.set("a", "old-pw").unwrap();
+            FailOn {
+                inner,
+                fail_on,
+                sets: Mutex::default(),
+            }
+        }
+    }
+
+    impl SecretStore for FailOn {
+        fn set(&self, room: &str, pw: &str) -> Result<(), crate::secrets::SecretError> {
+            let mut n = self.sets.lock().unwrap();
+            *n += 1;
+            if *n == self.fail_on {
+                return Err(crate::secrets::SecretError::Unavailable("simulated".into()));
+            }
+            self.inner.set(room, pw)
+        }
+        fn get(&self, room: &str) -> Result<Option<String>, crate::secrets::SecretError> {
+            self.inner.get(room)
+        }
+        fn delete(&self, room: &str) -> Result<(), crate::secrets::SecretError> {
+            self.inner.delete(room)
+        }
+    }
+
+    #[test]
+    fn update_set_with_a_failed_keyring_write_changes_nothing() {
+        let dir = temp_dir("edit-set-failon");
+        let path = rooms_path(&dir);
+        let mut file = two_rooms();
+        rooms::save(&path, &file).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        let secrets = FailOn::new(1);
+        let pw = "s3ntinel-hunter2-pw";
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set(pw.into())),
+        );
+        assert_eq!(res, Err(SaveError::SecretStoreUnavailable));
+        assert_eq!(file, two_rooms());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+        assert_eq!(secrets.inner.get("a").unwrap().as_deref(), Some("old-pw"));
+    }
+
+    #[test]
+    fn update_set_reports_a_failed_restore() {
+        let dir = temp_dir("edit-set-norestore");
+        std::fs::create_dir_all(rooms_path(&dir)).unwrap(); // rooms.json is a directory
+        let secrets = FailOn::new(2); // the new password is set, putting the old one back fails
+        let mut file = two_rooms();
+        let pw = "s3ntinel-hunter2-pw";
+        let res = edit_room(
+            &dir,
+            &mut file,
+            &secrets,
+            "a",
+            edit(PasswordChange::Set(pw.into())),
+        );
+        let Err(SaveError::Other(msg)) = res else {
+            panic!("{res:?}")
+        };
+        assert!(
+            msg.contains("keyring may now hold the new password"),
+            "{msg}"
+        );
+        assert!(!msg.contains(pw));
+        assert_eq!(file, two_rooms());
     }
 }

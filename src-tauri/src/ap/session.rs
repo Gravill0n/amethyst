@@ -92,6 +92,8 @@ pub struct Session {
     slot: Option<SlotState>,
     next_item: i64,
     seed_name: String,
+    /// Set by [`Session::expect_seed`].
+    expected_seed: Option<String>,
 }
 
 impl Session {
@@ -109,6 +111,7 @@ impl Session {
             slot: None,
             next_item: 0,
             seed_name: String::new(),
+            expected_seed: None,
         }
     }
 
@@ -136,6 +139,20 @@ impl Session {
             text: (!self.status_only).then_some(mine),
             ..self
         }
+    }
+
+    /// Only `seed` is the right room: a `RoomInfo` with another seed fails the connection before
+    /// anything (the password included) is sent (see `net::run`).
+    pub fn expect_seed(self, seed: &str) -> Self {
+        Session {
+            expected_seed: Some(seed.to_owned()),
+            ..self
+        }
+    }
+
+    /// False when [`Self::expect_seed`] was given a seed other than `seed`.
+    pub fn seed_matches(&self, seed: &str) -> bool {
+        self.expected_seed.as_deref().is_none_or(|s| s == seed)
     }
 
     pub fn has_password(&self) -> bool {

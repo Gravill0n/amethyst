@@ -44,11 +44,17 @@ pub enum NetError {
     Closed,
     /// No frame within the idle timeout. Retryable.
     Idle,
+    /// `RoomInfo` names another seed than the session expects (another room on a reused port).
+    /// Nothing was sent. Retryable.
+    WrongSeed(String),
 }
 
 impl NetError {
     pub fn is_retryable(&self) -> bool {
-        matches!(self, NetError::Io(_) | NetError::Closed | NetError::Idle)
+        matches!(
+            self,
+            NetError::Io(_) | NetError::Closed | NetError::Idle | NetError::WrongSeed(_)
+        )
     }
 }
 
@@ -134,8 +140,12 @@ fn handle_frame(
         .map_err(|e| NetError::Io(format!("bad server frame: {e}")))?;
     let mut out = Vec::new();
     for msg in &msgs {
-        if let ServerMessage::ConnectionRefused(r) = msg {
-            return Err(NetError::Refused(r.errors.clone()));
+        match msg {
+            ServerMessage::ConnectionRefused(r) => return Err(NetError::Refused(r.errors.clone())),
+            ServerMessage::RoomInfo(r) if !session.seed_matches(&r.seed_name) => {
+                return Err(NetError::WrongSeed(r.seed_name.clone()));
+            }
+            _ => {}
         }
         let (o, events) = session.handle(msg);
         for ev in &events {
@@ -383,6 +393,24 @@ mod tests {
         assert_eq!(err, NetError::Refused(vec!["InvalidSlot".into()]));
         assert!(!err.is_retryable());
         server.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn wrong_seed_fails_before_connect_as_retryable() {
+        let (addr, server) = mock_server(|_| Some(vec![]), room_info()).await;
+        let mut session = Session::status_only("Test_Slot", "pw", "0123").expect_seed("2");
+        let err = run(
+            &format!("ws://{addr}"),
+            &mut session,
+            None,
+            |_, _| {},
+            std::future::pending(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, NetError::WrongSeed("1".into()));
+        assert!(err.is_retryable());
+        assert!(server.await.unwrap().is_empty(), "nothing sent");
     }
 
     #[tokio::test]

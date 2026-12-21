@@ -169,12 +169,16 @@ pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe
 pub struct RoomRunner {
     room_id: RoomId,
     seed_name: String,
+    /// The server this runner connects to (`rooms.json` may hold a newer one).
+    server: String,
     /// Each slot and whether it is yours, in the room's order.
     slots: Vec<(ProbeSlot, bool)>,
     /// Hosted: only your slots connect.
     hosted: bool,
     shared: Shared,
     changed: watch::Receiver<()>,
+    /// Pings `changed` for runner-level changes ([`Self::set_notice`]).
+    ping: watch::Sender<()>,
     /// Name of the slot with the text connection, and its outbound queue.
     chat_slot: Option<(String, mpsc::Sender<ClientMessage>)>,
     chat: watch::Receiver<ChatBuffer>,
@@ -215,6 +219,11 @@ impl RoomRunner {
                 .collect(),
         ));
         let (tx, changed) = watch::channel(());
+        // Hosted rooms with a room page: their port can be refreshed (see `app::refresh_port`).
+        let refreshable = room
+            .web_tracker
+            .as_ref()
+            .is_some_and(|t| t.room_id.is_some());
         let gate = Arc::new(Semaphore::new(HANDSHAKES));
         let chat_name = slots
             .iter()
@@ -251,6 +260,8 @@ impl RoomRunner {
                     password: password.to_owned(),
                     full: *mine,
                     cache_dir: cache_dir.to_owned(),
+                    seed_name: room.seed_name.clone(),
+                    retry_invalid_slot: refreshable,
                     text,
                 };
                 spawn_slot(
@@ -275,7 +286,7 @@ impl RoomRunner {
                 room.team,
                 others,
                 shared.clone(),
-                tx,
+                tx.clone(),
                 tracker_down.clone(),
                 every,
             )));
@@ -283,10 +294,12 @@ impl RoomRunner {
         RoomRunner {
             room_id: room.id.clone(),
             seed_name: room.seed_name.clone(),
+            server: room.server.clone(),
             slots,
             hosted: room.web_tracker.is_some(),
             shared,
             changed,
+            ping: tx,
             chat_slot,
             chat,
             tracker_down,
@@ -295,24 +308,33 @@ impl RoomRunner {
         }
     }
 
-    /// Shown in every later [`Self::snapshot`].
+    /// Shown in every later [`Self::snapshot`]; pings [`Self::subscribe`] so it is emitted at once.
     pub fn set_notice(&self, notice: RoomNotice) {
         *self.notice.lock().unwrap() = Some(notice);
+        self.ping.send_replace(());
     }
 
-    /// True when every slot this runner connects (yours only, for a hosted room) is reconnecting
-    /// after [`STUCK_AFTER`] failures in a row. False with no connection at all.
+    /// The server this runner was started with.
+    pub fn server(&self) -> &str {
+        &self.server
+    }
+
+    /// True when every slot this runner connects (yours only, for a hosted room) has failed
+    /// [`STUCK_AFTER`] times in a row and is retrying (reconnecting, or connecting again). False
+    /// with no connection at all.
     pub fn stuck(&self) -> bool {
         let map = self.shared.lock().unwrap();
         let states: Vec<_> = self
             .slots
             .iter()
             .filter(|(_, mine)| *mine || !self.hosted)
-            .map(|(s, _)| map.get(&s.name).map(|s| &s.state))
+            .map(|(s, _)| map.get(&s.name))
             .collect();
         !states.is_empty()
             && states.iter().all(|st| {
-                matches!(st, Some(ConnState::Reconnecting { attempt, .. }) if attempt + 1 >= STUCK_AFTER)
+                st.is_some_and(|st| {
+                    st.failures >= STUCK_AFTER && !matches!(st.state, ConnState::Refused(_))
+                })
             })
     }
 
@@ -994,6 +1016,76 @@ pub(crate) mod tests {
             o.banner.is_none() && o.slots[1].checked == 6
         })
         .await;
+    }
+
+    #[tokio::test]
+    async fn wrong_seed_sends_no_connect_and_gets_stuck() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let other = Room {
+            seed_name: "OTHER".into(),
+            ..room(&addr, &["P1"])
+        };
+        let runner = RoomRunner::start_with(&other, "pw", &cache_dir("seed"), POLL, |_| {
+            Duration::from_millis(20)
+        });
+        wait_until("reconnecting", || {
+            matches!(
+                runner.snapshot().slots[0].state,
+                ConnState::Reconnecting { .. }
+            )
+        })
+        .await;
+        assert!(!runner.stuck(), "one failure is not stuck");
+        wait_until("stuck after 3 failures", || runner.stuck()).await;
+        assert!(stats.lock().unwrap().connects.is_empty(), "no Connect sent");
+    }
+
+    #[tokio::test]
+    async fn hosted_invalid_slot_is_retried_and_self_hosted_is_terminal() {
+        let (addr, _) = mock(Duration::ZERO, |_| Some("InvalidSlot")).await;
+        let http = crate::webtracker::tests::mock(&[], false).await;
+        let mut hosted = hosted(&addr, &http.base, &["P1"]);
+        hosted.web_tracker.as_mut().unwrap().room_id = Some("FakeRoom".into());
+        let fast = |_| Duration::from_millis(20);
+        let runner = RoomRunner::start_with(&hosted, "", &cache_dir("hosted-slot"), POLL, fast);
+        wait_until("stuck", || runner.stuck()).await;
+        assert!(!matches!(
+            runner.snapshot().slots[0].state,
+            ConnState::Refused(_)
+        ));
+
+        let own = RoomRunner::start_with(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("own-slot"),
+            POLL,
+            fast,
+        );
+        wait_until("refused", || {
+            own.snapshot()
+                .slots
+                .iter()
+                .all(|r| matches!(r.state, ConnState::Refused(_)))
+        })
+        .await;
+        assert!(!own.stuck());
+    }
+
+    #[test]
+    fn set_notice_pings_subscribers() {
+        let idle = Room {
+            slots: vec![],
+            my_slots: vec![],
+            ..room("h:1", &[])
+        };
+        let runner = RoomRunner::start(&idle, "", &cache_dir("notice"));
+        let mut changed = runner.subscribe();
+        changed.borrow_and_update();
+        runner.set_notice(RoomNotice::PortChanged {
+            server: "h:2".into(),
+        });
+        assert!(changed.has_changed().unwrap());
+        assert_eq!(runner.server(), "h:1");
     }
 
     #[test]

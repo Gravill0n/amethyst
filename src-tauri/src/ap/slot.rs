@@ -63,6 +63,9 @@ pub struct SlotStatus {
     pub goal_status: Option<i64>,
     /// Unix ms of the slot's last `ItemSend` (self-finds included), seen by the text connection.
     pub last_sent: Option<u64>,
+    /// Failed attempts in a row (as `Reconnecting.attempt` + 1), kept while the next attempt is
+    /// `Connecting`; 0 once connected. Read by `RoomRunner::stuck`.
+    pub failures: u32,
 }
 
 /// Every slot's status, keyed by slot name. The caller creates the entries.
@@ -118,6 +121,11 @@ pub struct SlotConfig {
     /// Full Tracker connection (items, data package, goal statuses); else status-only.
     pub full: bool,
     pub cache_dir: PathBuf,
+    /// The room's seed: a server with another one is the wrong room and gets nothing.
+    pub seed_name: String,
+    /// Hosted rooms: `InvalidSlot` may be another room on a reused port, so it is retried with
+    /// backoff (the port refresh can fix it) instead of being terminal.
+    pub retry_invalid_slot: bool,
     /// Some: the text connection (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
 }
@@ -197,7 +205,8 @@ async fn run_slot(
         Session::new(&cfg.name, &cfg.password, &uuid, &cfg.cache_dir).watch_client_status()
     } else {
         Session::status_only(&cfg.name, &cfg.password, &uuid)
-    };
+    }
+    .expect_seed(&cfg.seed_name);
     let (chat, mut outbound) = match cfg.text {
         Some(t) => {
             session = session.with_text(t.mine);
@@ -213,6 +222,14 @@ async fn run_slot(
             p = gate.clone().acquire_owned() => Some(p.expect("the gate is never closed")),
             () = cancel.as_mut() => return,
         };
+        // A new attempt: no stale "reconnecting in 0s" (`failures` is kept for `stuck`).
+        shared
+            .lock()
+            .unwrap()
+            .entry(cfg.name.clone())
+            .or_default()
+            .state = ConnState::Connecting;
+        changed.send_replace(());
         // Never send what was queued for an earlier connection.
         if let Some(rx) = &mut outbound {
             while rx.try_recv().is_ok() {}
@@ -238,6 +255,13 @@ async fn run_slot(
         drop(permit);
         let err = match res {
             Ok(()) => return, // cancelled
+            Err(NetError::Refused(r))
+                if cfg.retry_invalid_slot
+                    && !r.is_empty()
+                    && r.iter().all(|e| e == "InvalidSlot") =>
+            {
+                None
+            }
             Err(NetError::Refused(r)) => Some(r),
             Err(NetError::Address(msg)) => Some(vec![msg]),
             Err(_) => None,
@@ -245,18 +269,20 @@ async fn run_slot(
         attempt = next_attempt(attempt, tracker.connected_at.map(|t| t.elapsed()));
         let wait = delay(attempt);
         let refused = err.is_some();
-        shared
-            .lock()
-            .unwrap()
-            .entry(cfg.name.clone())
-            .or_default()
-            .state = match err {
-            Some(reasons) => ConnState::Refused(reasons),
-            None => ConnState::Reconnecting {
-                attempt,
-                retry_at: now_ms() + wait.as_millis() as u64,
-            },
-        };
+        {
+            let mut map = shared.lock().unwrap();
+            let status = map.entry(cfg.name.clone()).or_default();
+            status.state = match err {
+                Some(reasons) => ConnState::Refused(reasons),
+                None => {
+                    status.failures = attempt + 1;
+                    ConnState::Reconnecting {
+                        attempt,
+                        retry_at: now_ms() + wait.as_millis() as u64,
+                    }
+                }
+            };
+        }
         changed.send_replace(());
         if refused {
             return;
@@ -290,6 +316,7 @@ impl Tracker {
             HandlerEvent::Clear(_) => {
                 self.connected_at = Some(Instant::now());
                 status.state = ConnState::Connected;
+                status.failures = 0;
             }
             HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. } => {
                 let prefix = format!("_read_client_status_{}_", slot.team);
@@ -408,6 +435,8 @@ pub(crate) mod tests {
             password: String::new(),
             full,
             cache_dir,
+            seed_name: "1".into(),
+            retry_invalid_slot: false,
             text: None,
         }
     }
@@ -499,6 +528,62 @@ pub(crate) mod tests {
             cmds(&seen),
             [(0, "Connect".to_owned()), (1, "Connect".to_owned())]
         );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_new_attempt_shows_connecting_and_keeps_failures() {
+        // Connection 0 drops on Connect; connection 1 never answers it.
+        let (addr, _) = mock(|conn, p| match (conn, p["cmd"].as_str().unwrap()) {
+            (0, "Connect") => None,
+            _ => Some(vec![]),
+        })
+        .await;
+        let shared = shared(&["Bob"]);
+        let (tx, mut rx) = watch::channel(());
+        let task = tokio::spawn(run_slot(
+            cfg(&addr, "Bob", false),
+            shared.clone(),
+            tx,
+            Arc::new(Semaphore::new(4)),
+            std::future::pending(),
+            |_| Duration::from_millis(100),
+        ));
+        let s = wait_for(&shared, "Bob", |s| s.state != ConnState::Connecting).await;
+        assert!(matches!(s.state, ConnState::Reconnecting { .. }), "{s:?}");
+        assert_eq!(s.failures, 1);
+        rx.borrow_and_update();
+        tokio::time::timeout(Duration::from_secs(5), rx.changed())
+            .await
+            .unwrap()
+            .unwrap();
+        let s = shared.lock().unwrap()["Bob"].clone();
+        assert_eq!((s.state, s.failures), (ConnState::Connecting, 1));
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn invalid_slot_is_retried_when_asked() {
+        let (addr, seen) = mock(|_, _| {
+            Some(vec![
+                json!({"cmd": "ConnectionRefused", "errors": ["InvalidSlot"]}),
+            ])
+        })
+        .await;
+        let shared = shared(&["Nobody"]);
+        let mut cfg = cfg(&addr, "Nobody", false);
+        cfg.retry_invalid_slot = true;
+        let task = tokio::spawn(run_slot(
+            cfg,
+            shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
+            std::future::pending(),
+            |_| Duration::from_millis(1),
+        ));
+        let s = wait_for(&shared, "Nobody", |s| s.failures >= 2).await;
+        assert!(!matches!(s.state, ConnState::Refused(_)), "{s:?}");
+        assert!(cmds(&seen).len() >= 2);
         task.abort();
     }
 
