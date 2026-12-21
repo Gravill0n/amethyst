@@ -124,3 +124,23 @@ Run on a local archipelago 0.6.8 server (a scratch copy of the same multiworld,
 - A real port change on archipelago.gg (the room did not restart during the session):
   the automatic refresh is covered by tests with mock HTTP and AP servers only.
 - Keyring with a real password: the live room has none.
+
+## Review
+
+A code, test and security review of the whole branch ran after Phase 7. Fixed:
+
+- **Security:** connect attempts time out after 15 s; password rooms never fall back
+  to cleartext `ws`; websocket messages and web tracker bodies are size-capped; the web
+  tracker base must be an https origin; a probe only reuses the saved password on the
+  saved host; only requested data packages with the advertised checksum are cached;
+  password-holding structs redact their `Debug` output.
+- **Correctness:** commands that touch the keyring or `rooms.json` run on the blocking
+  pool, not the UI thread; a server with another seed is refused before `Connect` (a
+  reused archipelago.gg port can no longer show another room's data); the port refresh
+  compares the room page with the running server; the chat stays in order across room
+  restarts; a failed save no longer leads to a duplicate room.
+- **Tests:** waits are bounded, temp dirs are unique per test, the e2e suite ticks the
+  mock on demand and runs on its own port.
+
+Left as follow-ups: a shared JSON golden file for Rust ↔ zod shapes, a Tauri command
+test harness, and websocket compression.

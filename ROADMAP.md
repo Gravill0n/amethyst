@@ -21,6 +21,7 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Platforms | Linux + Windows (macOS later) | No Apple signing cost for v1 |
 | Room editing | Edit screen for saved rooms; a changed server or password needs a re-check; a different seed is refused (add it as a new room); hosted rooms refresh their port from the room page, by button and automatically after 3 failed reconnects | archipelago.gg rooms change port when they restart |
 | Room passwords | OS keyring (`keyring` crate: Secret Service / Credential Manager); `rooms.json` holds no secrets | Passwords never on disk in plain text (decided in M1) |
+| Transport security | A room with a password and a bare `host:port` connects over `wss` only; plain `ws` needs an explicit `ws://` | The password never falls back to cleartext (decided in the M1 review) |
 | Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
 | Hints | Read **and request** (`!hint <item>` / `!hint_location`) from the app | One place to manage hints |
 | Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
