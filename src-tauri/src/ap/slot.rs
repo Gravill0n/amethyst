@@ -25,6 +25,7 @@ use serde::Serialize;
 use tokio::sync::{Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use super::datapackage::GameNames;
 use super::net::{self, NetError};
 use super::print::ChatLine;
 use super::session::{HandlerEvent, Session};
@@ -69,6 +70,10 @@ pub struct SlotStatus {
     pub failures: u32,
     /// The slot's missing locations (full slots), as of the last `Connected` or `RoomUpdate`.
     pub missing: Arc<BTreeSet<i64>>,
+    /// Received item ids in order (full slots), as of the current connection.
+    pub items: Arc<Vec<i64>>,
+    /// The slot game's names, set at each `Connected` (full slots).
+    pub names: GameNames,
     /// The pack engine's latest report; None without an engine.
     pub logic: Option<LogicReport>,
     /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
@@ -384,7 +389,11 @@ impl Tracker {
                 self.connected_at = Some(Instant::now());
                 status.state = ConnState::Connected;
                 status.failures = 0;
+                // `Connected` replays every item from index 0.
+                status.items = Arc::default();
+                status.names = s.names(&slot.game);
             }
+            HandlerEvent::Item { id, .. } => Arc::make_mut(&mut status.items).push(*id),
             HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. } => {
                 let prefix = format!("_read_client_status_{}_", slot.team);
                 let target = key
@@ -487,7 +496,7 @@ pub(crate) mod tests {
         json!({"cmd": "DataPackage", "data": {"games": {
             "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
             "Pokemon Emerald": {"item_name_to_id": {"Potion": 13, "Badge": 20},
-                "location_name_to_id": {}, "checksum": "e1"}}}})
+                "location_name_to_id": {"Route 103": 3, "Cave": 4}, "checksum": "e1"}}}})
     }
 
     /// Alice (slot 1) and Bob (slot 2) play; slot 3 is an item-link group.

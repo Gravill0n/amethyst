@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use super::locations::{Locations, RuleGroup, TokenKind};
 
 /// PopTracker's `AccessibilityLevel` enum, with its Lua values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub enum AccessibilityLevel {
     #[default]
     None = 0,

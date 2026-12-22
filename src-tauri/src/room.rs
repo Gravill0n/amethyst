@@ -23,6 +23,7 @@ use crate::logic::{self, LogicState, Outgoing};
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
 use crate::rooms::{ProbeSlot, Room, RoomId};
+use crate::slots::PackChoice;
 use crate::webtracker::{self, WebTracker};
 
 /// Concurrent handshakes per room.
@@ -140,6 +141,81 @@ pub enum SlotLogic {
     Failed(String),
 }
 
+/// The pack a slot runs.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PackRef {
+    pub uid: String,
+    pub name: String,
+    pub version: String,
+    pub variant: String,
+}
+
+impl PackRef {
+    fn of(p: &Pack) -> PackRef {
+        PackRef {
+            uid: p.manifest.package_uid.clone(),
+            name: p.manifest.name.clone(),
+            version: p.manifest.version.clone(),
+            variant: p.variant.clone(),
+        }
+    }
+}
+
+/// A slot's saved [`PackChoice`], serialised as `{"kind": "Auto"}`, `{"kind": "None"}`,
+/// `{"kind": "Pack", "detail": {"uid", "variant"}}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum SlotChoice {
+    Auto,
+    None,
+    Pack { uid: String, variant: String },
+}
+
+impl From<PackChoice> for SlotChoice {
+    fn from(c: PackChoice) -> SlotChoice {
+        match c {
+            PackChoice::Auto => SlotChoice::Auto,
+            PackChoice::None => SlotChoice::None,
+            PackChoice::Pack { uid, variant } => SlotChoice::Pack { uid, variant },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ItemCount {
+    pub name: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MissingLocation {
+    pub id: i64,
+    pub name: String,
+    /// The location's best section level; null without a pack level for it.
+    pub level: Option<AccessibilityLevel>,
+}
+
+/// Pack errors a [`SlotDetail`] carries at most.
+const DETAIL_ERRORS: usize = 20;
+
+/// One of your slots, for its page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SlotDetail {
+    pub name: String,
+    pub game: String,
+    pub logic: SlotLogic,
+    pub pack: Option<PackRef>,
+    pub choice: SlotChoice,
+    /// The folders searched for packs.
+    pub pack_dirs: Vec<String>,
+    /// The pack's first errors.
+    pub errors: Vec<String>,
+    /// Received items grouped by name, sorted by name.
+    pub items: Vec<ItemCount>,
+    /// Missing locations sorted by name.
+    pub missing: Vec<MissingLocation>,
+}
+
 /// Connects once as `slot` (status-only), stops at `Connected` and closes.
 pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe, ProbeError> {
     let mut session = Session::status_only(slot, password, &crate::ap::run_uuid());
@@ -209,8 +285,8 @@ pub struct RoomRunner {
     ping: watch::Sender<()>,
     /// Name of the slot with the text connection, and its outbound queue.
     chat_slot: Option<(String, mpsc::UnboundedSender<Outgoing>)>,
-    /// Your slots that run a pack, with the pack's name.
-    packs: BTreeMap<String, String>,
+    /// Your slots that run a pack, with the pack.
+    packs: BTreeMap<String, PackRef>,
     chat: watch::Receiver<ChatBuffer>,
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
@@ -288,7 +364,7 @@ impl RoomRunner {
             .map(|(s, mine)| {
                 let (out_tx, outbound) = mpsc::unbounded_channel();
                 let engine = packs.remove(&s.name).filter(|_| *mine).map(|p| {
-                    pack_names.insert(s.name.clone(), p.manifest.name.clone());
+                    pack_names.insert(s.name.clone(), PackRef::of(&p));
                     logic::spawn(p, out_tx.clone())
                 });
                 let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
@@ -360,6 +436,10 @@ impl RoomRunner {
     pub fn set_notice(&self, notice: RoomNotice) {
         *self.notice.lock().unwrap() = Some(notice);
         self.ping.send_replace(());
+    }
+
+    pub fn seed_name(&self) -> &str {
+        &self.seed_name
     }
 
     /// The server this runner was started with.
@@ -502,9 +582,63 @@ impl RoomRunner {
                         report.location_levels.get(id) == Some(&AccessibilityLevel::Normal)
                     })
                     .count(),
-                pack: pack.clone(),
+                pack: pack.name.clone(),
             },
         }
+    }
+
+    /// Your slot `name`'s page; None for the others' slots. `choice` and `pack_dirs` come from
+    /// the caller (saved choice, folders searched).
+    pub fn slot_detail(
+        &self,
+        name: &str,
+        choice: SlotChoice,
+        pack_dirs: Vec<String>,
+    ) -> Option<SlotDetail> {
+        let (slot, _) = self
+            .slots
+            .iter()
+            .find(|(s, mine)| *mine && s.name == name)?;
+        let st = self
+            .shared
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .unwrap_or_default();
+        let mut items = BTreeMap::<String, usize>::new();
+        for &id in st.items.iter() {
+            *items.entry(st.names.item_name(id)).or_default() += 1;
+        }
+        let levels = st.logic.as_ref().map(|r| &r.location_levels);
+        let mut missing: Vec<MissingLocation> = st
+            .missing
+            .iter()
+            .map(|&id| MissingLocation {
+                id,
+                name: st.names.location_name(id),
+                level: levels.and_then(|l| l.get(&id)).copied(),
+            })
+            .collect();
+        missing.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        Some(SlotDetail {
+            name: name.to_owned(),
+            game: slot.game.clone(),
+            logic: self.logic(name, &st),
+            pack: self.packs.get(name).cloned(),
+            choice,
+            pack_dirs,
+            errors: st
+                .logic
+                .iter()
+                .flat_map(|r| r.errors.iter().take(DETAIL_ERRORS).cloned())
+                .collect(),
+            items: items
+                .into_iter()
+                .map(|(name, count)| ItemCount { name, count })
+                .collect(),
+            missing,
+        })
     }
 }
 
@@ -617,7 +751,7 @@ pub(crate) mod tests {
     }
 
     /// Mock AP server: answers GetDataPackage, Get, and Connect (after `delay`, refused with
-    /// `refuse(name)` if some), Connected with one item from P2.
+    /// `refuse(name)` if some), Connected with items Potion, Potion, Badge from P2.
     pub(crate) async fn mock(
         delay: Duration,
         refuse: fn(&str) -> Option<&'static str>,
@@ -687,7 +821,9 @@ pub(crate) mod tests {
             {"cmd": "Connected", "team": 0, "slot": slot, "players": players(),
              "checked_locations": [1, 2], "missing_locations": [3, 4], "slot_info": slot_info()},
             {"cmd": "ReceivedItems", "index": 0,
-             "items": [{"item": 13, "location": 9, "player": 2}]}
+             "items": [{"item": 13, "location": 9, "player": 2},
+                {"item": 13, "location": 10, "player": 2},
+                {"item": 20, "location": 11, "player": 2}]}
         ])
     }
 
@@ -946,7 +1082,15 @@ pub(crate) mod tests {
         // in_logic: missing ids whose level is Normal (SequenceBreak, Inspect don't count).
         runner.stop();
         tokio::time::sleep(Duration::from_millis(50)).await;
-        runner.packs.insert("P3".into(), "Mini".into());
+        runner.packs.insert(
+            "P3".into(),
+            PackRef {
+                uid: "mini".into(),
+                name: "Mini".into(),
+                version: "1".into(),
+                variant: "v".into(),
+            },
+        );
         {
             let mut map = runner.shared.lock().unwrap();
             let p3 = map.get_mut("P3").unwrap();
@@ -976,6 +1120,98 @@ pub(crate) mod tests {
             Some(SlotLogic::Loading),
             "before the first report"
         );
+    }
+
+    #[tokio::test]
+    async fn slot_detail_groups_items_and_names_missing_locations() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let mut runner = RoomRunner::start(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("detail"),
+            Default::default(),
+        );
+        let detail = |r: &RoomRunner| r.slot_detail("P1", SlotChoice::Auto, vec!["/p".into()]);
+        wait_until("items received", || {
+            detail(&runner).is_some_and(|d| d.items.len() == 2)
+        })
+        .await;
+        runner.stop();
+        let d = detail(&runner).unwrap();
+        assert_eq!(
+            (d.name.as_str(), d.game.as_str()),
+            ("P1", "Pokemon Emerald")
+        );
+        let item = |name: &str, count| ItemCount {
+            name: name.into(),
+            count,
+        };
+        assert_eq!(d.items, [item("Badge", 1), item("Potion", 2)]);
+        // No pack: no levels, NoPack, no errors.
+        let loc = |id, name: &str, level| MissingLocation {
+            id,
+            name: name.into(),
+            level,
+        };
+        assert_eq!(d.missing, [loc(4, "Cave", None), loc(3, "Route 103", None)]);
+        assert_eq!(
+            (d.logic, d.pack, d.choice, d.pack_dirs, d.errors),
+            (
+                SlotLogic::NoPack,
+                None,
+                SlotChoice::Auto,
+                vec!["/p".into()],
+                vec![]
+            )
+        );
+        assert_eq!(
+            runner.slot_detail("P2", SlotChoice::Auto, vec![]),
+            None,
+            "status-only"
+        );
+        assert_eq!(runner.slot_detail("Nobody", SlotChoice::Auto, vec![]), None);
+
+        // With a pack: each missing location has its level (Cleared too), errors capped at 20.
+        let mini = PackRef {
+            uid: "mini".into(),
+            name: "Mini".into(),
+            version: "1".into(),
+            variant: "v".into(),
+        };
+        runner.packs.insert("P1".into(), mini.clone());
+        {
+            let mut map = runner.shared.lock().unwrap();
+            let p1 = map.get_mut("P1").unwrap();
+            p1.logic = Some(logic::LogicReport {
+                state: LogicState::Ready,
+                location_levels: Arc::new(
+                    [
+                        (3, AccessibilityLevel::Normal),
+                        (4, AccessibilityLevel::Cleared),
+                    ]
+                    .into(),
+                ),
+                errors: (0..25).map(|n| n.to_string()).collect(),
+            });
+        }
+        let d = detail(&runner).unwrap();
+        assert_eq!(
+            d.missing,
+            [
+                loc(4, "Cave", Some(AccessibilityLevel::Cleared)),
+                loc(3, "Route 103", Some(AccessibilityLevel::Normal))
+            ]
+        );
+        assert_eq!(
+            d.logic,
+            SlotLogic::Ready {
+                in_logic: 1,
+                pack: "Mini".into()
+            }
+        );
+        assert_eq!(d.pack, Some(mini));
+        assert_eq!(d.errors.len(), 20);
+        assert_eq!(d.errors[19], "19");
     }
 
     #[tokio::test]
@@ -1337,6 +1573,74 @@ pub(crate) mod tests {
         ] {
             assert_eq!(serde_json::to_value(logic).unwrap(), want);
         }
+        let detail = SlotDetail {
+            name: "P1".into(),
+            game: "G".into(),
+            logic: SlotLogic::NoPack,
+            pack: Some(PackRef {
+                uid: "u".into(),
+                name: "Mini".into(),
+                version: "1.0".into(),
+                variant: "ap".into(),
+            }),
+            choice: SlotChoice::Pack {
+                uid: "u".into(),
+                variant: "ap".into(),
+            },
+            pack_dirs: vec!["/packs".into()],
+            errors: vec!["e".into()],
+            items: vec![ItemCount {
+                name: "Potion".into(),
+                count: 2,
+            }],
+            missing: vec![
+                MissingLocation {
+                    id: 3,
+                    name: "Cave".into(),
+                    level: Some(AccessibilityLevel::SequenceBreak),
+                },
+                MissingLocation {
+                    id: 4,
+                    name: "Route".into(),
+                    level: None,
+                },
+            ],
+        };
+        assert_eq!(
+            serde_json::to_value(&detail).unwrap(),
+            json!({"name": "P1", "game": "G", "logic": {"kind": "NoPack"},
+                "pack": {"uid": "u", "name": "Mini", "version": "1.0", "variant": "ap"},
+                "choice": {"kind": "Pack", "detail": {"uid": "u", "variant": "ap"}},
+                "pack_dirs": ["/packs"], "errors": ["e"],
+                "items": [{"name": "Potion", "count": 2}],
+                "missing": [{"id": 3, "name": "Cave", "level": "SequenceBreak"},
+                    {"id": 4, "name": "Route", "level": null}]})
+        );
+        for (choice, want) in [
+            (PackChoice::Auto, json!({"kind": "Auto"})),
+            (PackChoice::None, json!({"kind": "None"})),
+        ] {
+            assert_eq!(
+                serde_json::to_value(SlotChoice::from(choice)).unwrap(),
+                want
+            );
+        }
+        let levels: Vec<Value> = AccessibilityLevel::ALL
+            .iter()
+            .map(|(_, l)| serde_json::to_value(l).unwrap())
+            .collect();
+        assert_eq!(
+            levels,
+            [
+                "None",
+                "Partial",
+                "Inspect",
+                "SequenceBreak",
+                "Normal",
+                "Cleared"
+            ]
+            .map(Value::from)
+        );
         assert_eq!(
             serde_json::to_value(ConnState::Reconnecting {
                 attempt: 1,

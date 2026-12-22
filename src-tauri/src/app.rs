@@ -15,7 +15,7 @@ use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
 use crate::room::{
-    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError,
+    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError, SlotDetail,
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
@@ -419,6 +419,23 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
         chat_slot: None,
         slots: vec![],
     })
+}
+
+/// Your slot `name` of the running room, with its saved pack choice and the `pack_dirs` searched;
+/// None with no runner or for a slot that isn't yours.
+pub fn slot_detail(
+    config_dir: &Path,
+    runner: Option<&RoomRunner>,
+    name: &str,
+    pack_dirs: &[PathBuf],
+) -> Option<SlotDetail> {
+    let r = runner?;
+    let choice = slots::load(config_dir, r.seed_name(), name);
+    let dirs = pack_dirs
+        .iter()
+        .map(|d| d.to_string_lossy().into_owned())
+        .collect();
+    r.slot_detail(name, choice.into(), dirs)
 }
 
 /// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
@@ -893,6 +910,20 @@ async fn get_overview(app: AppHandle) -> Option<Overview> {
 
 /// The active room's chat buffer, oldest first; empty with no active room.
 #[tauri::command]
+async fn get_slot(app: AppHandle, name: String) -> Option<SlotDetail> {
+    blocking(app, move |app, state| {
+        let dirs = slots::pack_dirs(app.path().document_dir().ok());
+        slot_detail(
+            &state.config_dir,
+            state.runner.lock().unwrap().as_ref(),
+            &name,
+            &dirs,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
 async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
     blocking(app, |_, state| {
         state
@@ -955,6 +986,7 @@ pub fn run() {
             activate_room,
             disconnect_room,
             get_overview,
+            get_slot,
             get_chat,
             send_chat,
             resolve_room_page
@@ -1602,6 +1634,35 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
+    }
+
+    #[tokio::test]
+    async fn slot_detail_carries_the_saved_choice_and_pack_dirs() {
+        use crate::room::SlotChoice;
+        use crate::room::tests::{cache_dir, mock, room};
+        let dir = temp_dir("slot-detail");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let room = room(&addr, &["P1"]);
+        let choice = PackChoice::Pack {
+            uid: "u".into(),
+            variant: "v".into(),
+        };
+        slots::save(&dir, &room.seed_name, "P1", &choice).unwrap();
+        let runner = RoomRunner::start(&room, "", &cache_dir("app-detail"), Default::default());
+        let dirs = [PathBuf::from("/packs")];
+        let d = slot_detail(&dir, Some(&runner), "P1", &dirs).unwrap();
+        assert_eq!(
+            (d.choice, d.pack_dirs),
+            (
+                SlotChoice::Pack {
+                    uid: "u".into(),
+                    variant: "v".into()
+                },
+                vec!["/packs".to_owned()]
+            )
+        );
+        assert_eq!(slot_detail(&dir, Some(&runner), "P2", &dirs), None);
+        assert_eq!(slot_detail(&dir, None, "P1", &dirs), None);
     }
 
     const ROOM_STATUS: &str = "/api/room_status/FakeRoom";
