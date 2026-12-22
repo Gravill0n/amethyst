@@ -263,7 +263,7 @@ fn invalid(msg: &str) -> Error {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::path::PathBuf;
 
@@ -470,7 +470,7 @@ mod tests {
     }
 
     /// Zips `files` (name, contents) with deflate into a temp `.zip`; removed by the caller.
-    fn temp_zip(name: &str, files: &[(String, Vec<u8>)]) -> PathBuf {
+    pub(crate) fn temp_zip(name: &str, files: &[(String, Vec<u8>)]) -> PathBuf {
         use std::io::Write;
         use zip::write::SimpleFileOptions;
         let path =
@@ -487,7 +487,7 @@ mod tests {
     }
 
     /// Every minipack file as (`<top>/<relative path>`, contents), plus the top dir entry.
-    fn minipack_entries(top: &str) -> Vec<(String, Vec<u8>)> {
+    pub(crate) fn minipack_entries(top: &str) -> Vec<(String, Vec<u8>)> {
         fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) {
             for entry in fs::read_dir(dir).unwrap() {
                 let path = entry.unwrap().path();

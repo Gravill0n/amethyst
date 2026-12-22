@@ -107,18 +107,20 @@ pub fn save(config_dir: &Path, seed: &str, slot: &str, choice: &PackChoice) -> i
 }
 
 /// The packs folders to scan: `AMETHYST_PACKS_DIR` if set, else PopTracker's default user packs
-/// folders that exist.
-pub fn pack_dirs() -> Vec<PathBuf> {
-    // PopTracker reads XDG_DOCUMENTS_DIR on non-Windows only (src/core/fs.h:230-251).
-    let xdg_documents = if cfg!(windows) {
-        None
+/// folders that exist. `windows_documents`: the Documents known folder (Tauri's `document_dir()`),
+/// used on Windows only.
+pub fn pack_dirs(windows_documents: Option<PathBuf>) -> Vec<PathBuf> {
+    // PopTracker reads XDG_DOCUMENTS_DIR on non-Windows only, and the Documents known folder
+    // (CSIDL_PERSONAL, so OneDrive-redirected too) on Windows (src/core/fs.h:230-251).
+    let documents = if cfg!(windows) {
+        windows_documents.map(PathBuf::into_os_string)
     } else {
         std::env::var_os("XDG_DOCUMENTS_DIR")
     };
     pack_dirs_from(
         std::env::var_os("AMETHYST_PACKS_DIR"),
         std::env::home_dir(),
-        xdg_documents,
+        documents,
     )
 }
 
@@ -126,11 +128,12 @@ pub fn pack_dirs() -> Vec<PathBuf> {
 /// dir), `<home>/PopTracker/packs`, `<documents>/PopTracker/packs`, `<documents>/EmoTracker/packs`
 /// (opt-in `add_emo_packs`) and `<app dir>/packs`. Only the two user folders apply to us: our
 /// working dir and app dir are not PopTracker's. `<documents>` (`src/core/fs.h:230-251`) is
-/// `XDG_DOCUMENTS_DIR` if set and not home, else `<home>/Documents` if it is a folder, else home.
+/// `documents` (XDG_DOCUMENTS_DIR, or the Windows known folder) if set and not home, else
+/// `<home>/Documents` if it is a folder, else home.
 fn pack_dirs_from(
     env: Option<OsString>,
     home: Option<PathBuf>,
-    xdg_documents: Option<OsString>,
+    documents: Option<OsString>,
 ) -> Vec<PathBuf> {
     if let Some(dir) = env.filter(|d| !d.is_empty()) {
         return vec![PathBuf::from(dir)];
@@ -138,10 +141,7 @@ fn pack_dirs_from(
     let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
         return Vec::new();
     };
-    // ponytail: on Windows PopTracker asks for the Documents known folder (CSIDL_PERSONAL); we use
-    // <home>/Documents, so a redirected Documents (OneDrive) is missed. Pass Tauri's
-    // `document_dir()` in if that matters.
-    let documents = match xdg_documents.map(PathBuf::from) {
+    let documents = match documents.map(PathBuf::from) {
         Some(d) if !d.as_os_str().is_empty() && d != home => d,
         _ if home.join("Documents").is_dir() => home.join("Documents"),
         _ => home.clone(),

@@ -225,8 +225,16 @@ impl RoomRunner {
     ///
     /// With `room.web_tracker`, only your slots connect; one task polls the tracker API for the
     /// others. Their rows stay `Connecting` until the first successful poll.
-    pub fn start(room: &Room, password: &str, cache_dir: &Path) -> Self {
-        Self::start_with(room, password, cache_dir, BTreeMap::new(), POLL, jittered)
+    ///
+    /// `packs`: your slots' packs by slot name (see `app::slot_packs`); a slot without one is
+    /// `NoPack`.
+    pub fn start(
+        room: &Room,
+        password: &str,
+        cache_dir: &Path,
+        packs: BTreeMap<String, Pack>,
+    ) -> Self {
+        Self::start_with(room, password, cache_dir, packs, POLL, jittered)
     }
 
     /// [`Self::start`] with each of your slots' pack (by slot name; others are ignored), the
@@ -819,7 +827,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn start_opens_one_connection_per_slot_four_handshakes_at_a_time() {
         let (addr, stats) = mock(Duration::from_millis(100), |_| None).await;
-        let runner = RoomRunner::start(&room(&addr, &["P1", "P3"]), "", &cache_dir("start"));
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1", "P3"]),
+            "",
+            &cache_dir("start"),
+            Default::default(),
+        );
         let mut changed = runner.subscribe();
         wait_until("all connected", || {
             runner
@@ -854,7 +867,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn dropping_the_runner_closes_its_connections() {
         let (addr, stats) = mock(Duration::ZERO, |_| None).await;
-        let runner = RoomRunner::start(&room(&addr, &["P1"]), "", &cache_dir("drop"));
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("drop"),
+            Default::default(),
+        );
         wait_until("all open", || stats.lock().unwrap().connects.len() == 5).await;
         drop(runner);
         wait_until("all closed", || stats.lock().unwrap().open == 0).await;
@@ -866,7 +884,12 @@ pub(crate) mod tests {
             (name == "P5").then_some("InvalidPassword")
         })
         .await;
-        let runner = RoomRunner::start(&room(&addr, &["P1"]), "pw", &cache_dir("snapshot"));
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1"]),
+            "pw",
+            &cache_dir("snapshot"),
+            Default::default(),
+        );
         wait_until("settled", || {
             let o = runner.snapshot();
             o.slots[..4].iter().all(|r| r.state == ConnState::Connected)
@@ -959,7 +982,12 @@ pub(crate) mod tests {
     async fn only_the_chat_slot_drops_notext_and_say_reaches_it() {
         let (addr, stats) = mock(Duration::ZERO, |_| None).await;
         // known_slot P1 is not yours: the chat slot is your first slot in room order.
-        let runner = RoomRunner::start(&room(&addr, &["P4", "P2"]), "", &cache_dir("chat"));
+        let runner = RoomRunner::start(
+            &room(&addr, &["P4", "P2"]),
+            "",
+            &cache_dir("chat"),
+            Default::default(),
+        );
         assert_eq!(runner.snapshot().chat_slot.as_deref(), Some("P2"));
         wait_until("all connected", || {
             runner
@@ -990,7 +1018,12 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn say_needs_valid_text_and_a_connected_chat_slot() {
         let (addr, stats) = mock(Duration::from_millis(300), |_| None).await;
-        let runner = RoomRunner::start(&room(&addr, &["P1"]), "", &cache_dir("say"));
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("say"),
+            Default::default(),
+        );
         for bad in [
             String::new(),
             "  ".into(),
@@ -1021,7 +1054,12 @@ pub(crate) mod tests {
             "nothing queued"
         );
 
-        let none = RoomRunner::start(&room(&addr, &[]), "", &cache_dir("say-none"));
+        let none = RoomRunner::start(
+            &room(&addr, &[]),
+            "",
+            &cache_dir("say-none"),
+            Default::default(),
+        );
         assert_eq!(none.snapshot().chat_slot, None);
         assert_eq!(none.say("hello"), Err(SayError::NotConnected));
     }
@@ -1242,7 +1280,7 @@ pub(crate) mod tests {
             my_slots: vec![],
             ..room("h:1", &[])
         };
-        let runner = RoomRunner::start(&idle, "", &cache_dir("notice"));
+        let runner = RoomRunner::start(&idle, "", &cache_dir("notice"), Default::default());
         let mut changed = runner.subscribe();
         changed.borrow_and_update();
         runner.set_notice(RoomNotice::PortChanged {
@@ -1348,7 +1386,7 @@ pub(crate) mod tests {
             team: p.team,
             ..room(&server, &[])
         };
-        let runner = RoomRunner::start(&room, "", &cache_dir("local-say"));
+        let runner = RoomRunner::start(&room, "", &cache_dir("local-say"), Default::default());
         let text = |e: &ChatEntry| {
             e.line
                 .parts
