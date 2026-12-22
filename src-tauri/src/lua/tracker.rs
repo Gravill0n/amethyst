@@ -311,9 +311,14 @@ impl Env for LuaEnv<'_> {
         n
     }
 
-    fn level(&mut self, _: &str, _: &[String]) -> AccessibilityLevel {
-        record_unimplemented(self.lua, "access rule ^$func");
-        AccessibilityLevel::None
+    /// `^$name|args`: the memoised `$name|args` count cast to a level, like PopTracker
+    /// (tracker.cpp:1123-1124). Off-enum values only need to be "met", so read as `Normal`.
+    fn level(&mut self, name: &str, args: &[String]) -> AccessibilityLevel {
+        let n = self.call(name, args);
+        AccessibilityLevel::ALL
+            .iter()
+            .find(|(_, l)| *l as i64 == n)
+            .map_or(AccessibilityLevel::Normal, |&(_, l)| l)
     }
 }
 
@@ -1412,16 +1417,43 @@ mod locations {
     }
 
     #[test]
-    fn level_rules_are_recorded_as_unimplemented() {
+    fn level_rules_map_func_results_to_levels_like_poptracker() {
+        // PopTracker v0.35.4 src/core/tracker.cpp:1123-1124: `^$f|a` is
+        // `static_cast<AccessibilityLevel>(ProviderCountForCode("$f|a"))`, the same cached
+        // count as `$f|a` (tracker.cpp:571-586, :158-163): numbers truncated, true = 1,
+        // anything else 0. Values outside the enum behave as met (only 0/3/5 are tested).
         let lua = rules_state(
-            r#"[{ "name": "F", "sections": [{ "name": "A", "access_rules": ["^$value|6"] }] }]"#,
+            r#"[{ "name": "F", "sections": [
+                { "name": "normal", "access_rules": ["^$value|6"] },
+                { "name": "seqbreak", "access_rules": ["^$value|5.9"] },
+                { "name": "inspect", "access_rules": ["^$value|3"] },
+                { "name": "inspect_braces", "access_rules": ["{^$value|3}"] },
+                { "name": "true_is_partial_met", "access_rules": ["^$value|true"] },
+                { "name": "off_enum_met", "access_rules": ["^$value|2"] },
+                { "name": "nil", "access_rules": ["^$value|nil"] },
+                { "name": "none_optional", "access_rules": ["[^$value|0]"] },
+                { "name": "boom", "access_rules": ["^$boom", "[^$boom],sword"] },
+                { "name": "boom_count", "access_rules": ["$boom"] }
+            ]}]"#,
         );
-        let level: i64 = lua
-            .load(r#"return Tracker:FindObjectForCode("@F/A").AccessibilityLevel"#)
+        let out: Vec<i64> = lua
+            .load(
+                r#"
+                Tracker:FindObjectForCode("sword").Active = true
+                local out = {}
+                for _, n in ipairs({"normal", "seqbreak", "inspect", "inspect_braces",
+                        "true_is_partial_met", "off_enum_met", "nil", "none_optional",
+                        "boom", "boom_count"}) do
+                    table.insert(out, Tracker:FindObjectForCode("@F/" .. n).AccessibilityLevel)
+                end
+                table.insert(out, boom_calls)
+                return out
+                "#,
+            )
             .eval()
             .unwrap();
-        assert_eq!(level, 0);
-        assert!(api_usage(&lua).unimplemented.contains("access rule ^$func"));
+        assert_eq!(out, [6, 5, 3, 3, 6, 6, 0, 5, 5, 0, 1]);
+        assert!(!api_usage(&lua).unimplemented.contains("access rule ^$func"));
     }
 
     #[test]
