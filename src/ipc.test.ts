@@ -1,14 +1,18 @@
-import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
 	activateRoom,
 	ChatEntry,
 	ChatEvent,
 	ChatPart,
+	clickItem,
+	clickSection,
 	deleteRoom,
 	disconnectRoom,
 	getChat,
 	getOverview,
+	getPackState,
+	getPackUi,
 	getRoom,
 	getSlot,
 	listPacks,
@@ -18,13 +22,17 @@ import {
 	onOverview,
 	PackChoice,
 	PackInfo,
+	PackState,
+	PackUi,
 	ProbeError,
+	packImageUrl,
 	probeRoom,
 	RoomEdit,
 	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	RoomsState,
+	resetOverrides,
 	resolveRoomPage,
 	SaveError,
 	SayError,
@@ -39,6 +47,7 @@ import {
 	WebTrackerError,
 } from "./ipc.ts";
 import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
+import { mockPackImage } from "./mock/pack.ts";
 
 // mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
 beforeAll(() => {
@@ -862,4 +871,194 @@ test("mock update_room of the active room restarts it: new runner, chat from id 
 	expect(o.runner).toBe(runner + 1);
 	const chat = ChatEntry.array().parse(await mock.handle("get_chat", {}));
 	expect(chat.map((e) => e.id)).toEqual([0]);
+});
+
+// The JSON of room.rs `pack_ipc_shapes_match_the_contract`.
+const packUi = {
+	rev: 1,
+	root: "tracker_default",
+	settings: null,
+	layouts: { tracker_default: { type: "array" } },
+	smooth: { items: true, maps: false },
+	maps: {
+		world: {
+			img: "images/w.png",
+			location_size: 16,
+			location_border_thickness: 2,
+			location_shape: "diamond",
+		},
+	},
+	pins: {
+		world: [
+			{ location: "Map/Hut", x: 1, y: 2, size: 16, border: 2, shape: null },
+		],
+	},
+	locations: {
+		"Map/Hut": {
+			name: "Hut",
+			sections: [
+				{
+					name: "Bed",
+					count: 1,
+					hosted: ["sword"],
+					img: null,
+					opened_img: "images/o.png",
+					overlay_bg: null,
+					real: 3,
+				},
+			],
+		},
+	},
+};
+const packState = {
+	rev: 2,
+	ui_rev: 1,
+	items: {
+		sword: {
+			name: "Sword",
+			icon: "images/s.png:@disabled",
+			overlay: "2",
+			overlay_color: "#dcdcdc",
+			overlay_bg: "",
+			overlay_align: "right",
+			overlay_font_size: 0,
+			overridden: true,
+		},
+	},
+	sections: [[1, 2, true, 0]],
+	pins: { world: [[3, 1]] },
+	overrides: 1,
+	hints: [{ seq: 4, name: "ActivateTab", value: "Cave" }],
+};
+
+test("PackUi and PackState parse Rust's samples and reject malformed ones", () => {
+	expect(PackUi.parse(packUi)).toEqual(packUi);
+	expect(PackState.parse(packState)).toEqual(packState);
+	const bad = (schema: typeof PackUi | typeof PackState, v: unknown) =>
+		expect(schema.safeParse(v).success).toBe(false);
+	const loc = packUi.locations["Map/Hut"];
+	bad(PackUi, { ...packUi, smooth: undefined });
+	bad(PackUi, {
+		...packUi,
+		maps: { world: { ...packUi.maps.world, location_shape: "circle" } },
+	});
+	bad(PackUi, {
+		...packUi,
+		locations: {
+			"Map/Hut": { ...loc, sections: [{ ...loc.sections[0], real: "3" }] },
+		},
+	});
+	bad(PackState, { ...packState, sections: [[1, 2, true]] });
+	bad(PackState, { ...packState, pins: { world: [[3, 1.5]] } });
+	bad(PackState, {
+		...packState,
+		items: { sword: { ...packState.items.sword, overlay_align: "top" } },
+	});
+	bad(PackState, { ...packState, hints: [{ seq: 1, name: "reset" }] });
+	bad(PackState, { ...packState, hints: undefined });
+});
+
+test("pack wrappers send the contract's commands and parse the replies", async () => {
+	const calls: [string, unknown][] = [];
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		if (cmd === "get_pack_ui") return packUi;
+		if (cmd === "get_pack_state")
+			return args && "since" in args && args.since === 2 ? null : packState;
+		return null;
+	});
+	expect(await getPackUi("P1")).toEqual(packUi);
+	expect(await getPackState("P1", null)).toEqual(packState);
+	expect(await getPackState("P1", 2)).toBeNull();
+	await clickItem("P1", "sword", "Middle");
+	await clickSection("P1", "Map/Hut", 0, "Right");
+	await resetOverrides("P1");
+	expect(calls).toEqual([
+		["get_pack_ui", { name: "P1" }],
+		["get_pack_state", { name: "P1", since: null }],
+		["get_pack_state", { name: "P1", since: 2 }],
+		["click_item", { name: "P1", code: "sword", button: "Middle" }],
+		[
+			"click_section",
+			{ name: "P1", location: "Map/Hut", section: 0, button: "Right" },
+		],
+		["reset_overrides", { name: "P1" }],
+	]);
+	mockIPC(() => {
+		throw "no pack";
+	});
+	await expect(getPackUi("P1")).rejects.toBe("no pack");
+});
+
+test("packImageUrl goes through convertFileSrc with the pack scheme", () => {
+	mockConvertFileSrc("linux");
+	expect(packImageUrl(3, "P1", "images/a.png")).toBe(
+		"pack://localhost/3%2FP1%2Fimages%2Fa.png",
+	);
+	expect(mockPackImage("3/P1//images/maps/overworld.png")).toMatch(
+		/^data:image\/svg\+xml,/,
+	);
+});
+
+test("mock pack: valid UI and state, since, clicks, overrides, reset and hints", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const name = { name: "Gravi_Emerald" };
+	const ui = PackUi.parse(await mock.handle("get_pack_ui", name));
+	const state = async (since: number | null = null) =>
+		PackState.nullable().parse(
+			await mock.handle("get_pack_state", { ...name, since }),
+		);
+	const s0 = await state();
+	expect(s0?.ui_rev).toBe(ui.rev);
+	expect(Object.keys(ui.pins).map((m) => s0?.pins[m].length)).toEqual(
+		Object.values(ui.pins).map((p) => p.length),
+	);
+	expect(await state(s0?.rev)).toBeNull();
+
+	await mock.handle("click_item", { ...name, code: "lamp", button: "Left" });
+	const s1 = await state(s0?.rev);
+	expect(s1?.items.lamp).toMatchObject({
+		icon: "images/items/lamp.png",
+		overridden: true,
+	});
+	expect(s1?.overrides).toBe(1);
+	// The lantern puts the cave chest in logic: its pin turns from None (2) to Normal (1).
+	expect([s0?.pins.cave[0][0], s1?.pins.cave[0][0]]).toEqual([2, 1]);
+
+	// The Tower's ref section clears the Depths chest it points at.
+	const ref = ui.locations["Overworld/Tower"].sections[0].real;
+	expect(ref).toBe(ui.locations["Cave/Depths"].sections[0].real);
+	await mock.handle("click_section", {
+		...name,
+		location: "Overworld/Tower",
+		section: 0,
+		button: "Left",
+	});
+	const s2 = await state();
+	expect(s2?.sections[ref][0]).toBe(1);
+	expect(s2?.overrides).toBe(2);
+
+	mock.hint("ActivateTab", "Cave");
+	const s3 = await state(s2?.rev);
+	expect(s3?.hints).toEqual([{ seq: 1, name: "ActivateTab", value: "Cave" }]);
+
+	await mock.handle("reset_overrides", name);
+	const s4 = await state(s3?.rev);
+	expect(s4?.overrides).toBe(0);
+	expect(s4?.sections).toEqual(s0?.sections);
+	expect(s4?.hints).toHaveLength(1);
+});
+
+test("mock pack commands fail like Rust", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	await expect(mock.handle("get_pack_ui", { name: "Ash" })).rejects.toBe(
+		"not one of your slots",
+	);
+	await expect(
+		mock.handle("get_pack_ui", { name: "Gravi_Zelda" }),
+	).rejects.toBe("no pack");
+	await mock.handle("disconnect_room", {});
+	await expect(
+		mock.handle("get_pack_state", { name: "Gravi_Emerald", since: null }),
+	).rejects.toBe("no active room");
 });

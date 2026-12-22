@@ -7,6 +7,7 @@ import type {
 	ChatEntry,
 	ChatLine,
 	ChatPart,
+	ItemButton,
 	Overview,
 	PackChoice,
 	PackInfo,
@@ -22,6 +23,17 @@ import type {
 	UpdateRoomInput,
 	WebTracker,
 } from "../ipc.ts";
+import {
+	MOCK_PACK_UI,
+	type MockPackState,
+	mockClickItem,
+	mockClickSection,
+	mockPackImage,
+	mockPackState,
+	mockPushHint,
+	mockResetOverrides,
+	seedPack,
+} from "./pack.ts";
 
 const NAMES = [
 	"Gravi_Emerald",
@@ -76,6 +88,8 @@ export type MockState = {
 	setPackError?: boolean;
 	/** Saved pack choices by slot name; absent means Auto. */
 	choices: Record<string, PackChoice>;
+	/** The invented pack's state (src/mock/pack.ts); absent in state saved before it existed. */
+	pack?: MockPackState;
 };
 
 const BANNERS: Overview["banner"][] = [
@@ -306,6 +320,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			: null,
 		setPackError: params.get("mockSetPackError") === "1",
 		choices: {},
+		pack: seedPack(),
 	};
 }
 
@@ -416,6 +431,19 @@ export function createMock(
 			items: ITEMS[game] ?? [],
 			missing,
 		};
+	}
+
+	/** Like Rust's pack commands: null until the pack is Ready (it has no report yet).
+	 * ponytail: one pack state shared by every slot running a pack; per slot if a test needs two. */
+	function packStateOf(name: string): MockPackState | null {
+		const room = activeRoom();
+		if (!room) throw "no active room";
+		const d = slotDetail(room, name);
+		if (!d) throw "not one of your slots";
+		if (!d.pack) throw "no pack";
+		if (d.logic.kind !== "Ready") return null;
+		s.pack ??= seedPack();
+		return s.pack;
 	}
 
 	function overview(): Overview | null {
@@ -589,6 +617,33 @@ export function createMock(
 				restart();
 				return null;
 			}
+			case "get_pack_ui":
+				return packStateOf(String(a.name)) && MOCK_PACK_UI;
+			case "get_pack_state": {
+				const st = packStateOf(String(a.name));
+				return st && st.rev !== a.since ? mockPackState(st) : null;
+			}
+			case "click_item": {
+				const st = packStateOf(String(a.name));
+				if (st) mockClickItem(st, String(a.code), a.button as ItemButton);
+				return null;
+			}
+			case "click_section": {
+				const st = packStateOf(String(a.name));
+				if (st)
+					mockClickSection(
+						st,
+						String(a.location),
+						Number(a.section),
+						a.button as "Left" | "Right",
+					);
+				return null;
+			}
+			case "reset_overrides": {
+				const st = packStateOf(String(a.name));
+				if (st) mockResetOverrides(st);
+				return null;
+			}
 			case "get_chat":
 				emittedId = s.chatNextId;
 				return s.active ? s.chat : [];
@@ -649,6 +704,11 @@ export function createMock(
 			if (lines.length) await emit("chat", { runner: s.runner, lines });
 		},
 		restart,
+		/** Like `Tracker:UiHint`: appends a hint to the pack state. */
+		hint(name: string, value: string) {
+			s.pack ??= seedPack();
+			mockPushHint(s.pack, name, value);
+		},
 		async emitTick() {
 			const o = this.tick();
 			if (o) await emit("overview", o);
@@ -691,12 +751,24 @@ export function installMockIpc() {
 		},
 		{ shouldMockEvents: true },
 	);
+	// Pack images are data URIs from src/mock/pack.ts (mockIPC leaves convertFileSrc unset).
+	Object.assign(
+		(window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__,
+		{
+			convertFileSrc: (path: string, protocol = "asset") =>
+				protocol === "pack"
+					? mockPackImage(path)
+					: `${protocol}://localhost/${encodeURIComponent(path)}`,
+		},
+	);
 	Object.assign(window, {
 		__mockIpcCalls: mock.calls,
 		/** Restarts the active room in place, like Rust's automatic port refresh. */
 		__mockRestart: mock.restart,
 		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
 		__mockTick: () => mock.emitTick(),
+		/** Pushes a `Tracker:UiHint` (ActivateTab, Zoom, Pan, reset) into the pack state. */
+		__mockHint: (name: string, value: string) => mock.hint(name, value),
 	});
 	setInterval(() => mock.emitTick(), 2000);
 }
