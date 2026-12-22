@@ -5,7 +5,9 @@
 //! case-insensitive and the first loaded item that can provide a code wins;
 //! watches fire synchronously, in registration order, after an item's state
 //! actually changed (or, under `Tracker.BulkUpdate`, when it is switched off), with the
-//! watched code as the only argument.
+//! watched code as the only argument (a `"*"` watch matches every item and gets its codes).
+//! Section-changed handlers fire the same way after a section's cleared count or
+//! highlight changed; frame handlers run on [`run_frames`].
 //! `FindObjectForCode` sends `@` codes only to locations (`@loc/sec` first, then
 //! `@loc`) and other codes only to items.
 //! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
@@ -49,6 +51,17 @@ struct TrackerState {
     allow_deferred_logic_update: bool,
     /// Section `.Highlight` values other than `Highlight.None` (0), by section index.
     highlights: HashMap<usize, i64>,
+    /// Sections changed during a bulk update, in change order (replayed without dedup).
+    bulk_sections: Vec<usize>,
+    /// `ScriptHost:AddOnFrameHandler` handlers, in registration order.
+    frame_handlers: Vec<Handler>,
+    /// `ScriptHost:AddOnLocationSectionChangedHandler` handlers, in registration order.
+    section_handlers: Vec<Handler>,
+}
+
+struct Handler {
+    name: String,
+    callback: Function,
 }
 
 struct Watch {
@@ -81,6 +94,9 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         replaying: false,
         allow_deferred_logic_update,
         highlights: HashMap::new(),
+        bulk_sections: Vec::new(),
+        frame_handlers: Vec::new(),
+        section_handlers: Vec::new(),
     });
     let g = lua.globals();
     let levels = lua.create_table()?;
@@ -150,13 +166,51 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
-    bind(
-        lua,
-        &script_host,
-        "ScriptHost",
-        "AddWatchForCode",
-        lua.create_function(add_watch)?,
+    let host = |key, f| bind(lua, &script_host, "ScriptHost", key, f);
+    host("AddWatchForCode", lua.create_function(add_watch)?)?;
+    host(
+        "AddOnFrameHandler",
+        lua.create_function(|lua, (_, name, callback): (Value, String, Function)| {
+            add_handler(&mut state(lua).frame_handlers, name, callback)
+        })?,
+    )?;
+    host(
+        "AddOnLocationSectionChangedHandler",
+        lua.create_function(|lua, (_, name, callback): (Value, String, Function)| {
+            add_handler(&mut state(lua).section_handlers, name, callback)
+        })?,
     )
+}
+
+/// Replaces any handler of the same name (appending it); returns the name.
+fn add_handler(handlers: &mut Vec<Handler>, name: String, callback: Function) -> Result<String> {
+    handlers.retain(|h| h.name != name);
+    handlers.push(Handler {
+        name: name.clone(),
+        callback,
+    });
+    Ok(name)
+}
+
+/// Calls every frame handler with `elapsed` seconds. Re-reads the list each step so
+/// handlers may change it; an error is logged and the next handler still runs
+/// (PopTracker v0.35.4 src/core/scripthost.cpp:517-534).
+// ponytail: one `elapsed` for all handlers (PopTracker times each one); per-handler clocks if a pack needs them.
+pub fn run_frames(lua: &Lua, elapsed: f64) {
+    let mut i = 0;
+    loop {
+        let Some((name, callback)) = state(lua)
+            .frame_handlers
+            .get(i)
+            .map(|h| (h.name.clone(), h.callback.clone()))
+        else {
+            return;
+        };
+        i += 1;
+        if let Err(e) = callback.call::<()>(elapsed) {
+            report_error(lua, format!("Error calling frame handler {name}: {e}"));
+        }
+    }
 }
 
 /// Serves `Tracker.BulkUpdate`, `Tracker.AllowDeferredLogicUpdate` and the read-only
@@ -234,16 +288,29 @@ pub fn set_bulk_update(lua: &Lua, on: bool) {
             .map(|(_, &idx)| idx)
             .collect();
     }
-    let mut i = 0;
+    // Items first, then sections, like PopTracker (tracker.cpp:744-756); either may grow meanwhile.
+    let (mut i, mut j) = (0, 0);
     loop {
-        let Some(idx) = state(lua).bulk_items.get(i).copied() else {
-            break;
+        let (item, section) = {
+            let st = state(lua);
+            (
+                st.bulk_items.get(i).copied(),
+                st.bulk_sections.get(j).copied(),
+            )
         };
-        fire_watches(lua, idx);
-        i += 1;
+        if let Some(idx) = item {
+            i += 1;
+            fire_watches(lua, idx);
+        } else if let Some(idx) = section {
+            j += 1;
+            fire_section_handlers(lua, idx);
+        } else {
+            break;
+        }
     }
     let mut st = state(lua);
     st.bulk_items.clear();
+    st.bulk_sections.clear();
     st.bulk_update = false;
     st.replaying = false;
 }
@@ -389,9 +456,6 @@ fn add_watch(
     lua: &Lua,
     (_, name, code, callback): (Value, String, String, Function),
 ) -> Result<String> {
-    if code == "*" {
-        record_unimplemented(lua, "ScriptHost:AddWatchForCode(\"*\")");
-    }
     let mut st = state(lua);
     st.watches.retain(|w| w.name != name);
     st.watches.push(Watch {
@@ -491,25 +555,80 @@ fn on_change(lua: &Lua, idx: usize) {
     }
 }
 
-/// Calls every watch whose code item `idx` can provide. Re-reads the list each
+/// Calls every watch whose code item `idx` can provide, and every `"*"` watch with the
+/// item's codes (PopTracker's `getCodesString`). Re-reads the list each
 /// step so callbacks may add watches or change items (nested firing).
 /// A failing callback is logged and stops this round, like PopTracker.
 fn fire_watches(lua: &Lua, idx: usize) {
     let mut i = 0;
     loop {
-        let (code, callback) = {
+        let (code, arg, callback) = {
             let st = state(lua);
             let Some(w) = st.watches.get(i) else {
                 return;
             };
             i += 1;
-            if !st.items[idx].can_provide(&w.code) {
+            let arg = if w.code == "*" {
+                codes_string(&st.items[idx])
+            } else if st.items[idx].can_provide(&w.code) {
+                w.code.clone()
+            } else {
                 continue;
-            }
-            (w.code.clone(), w.callback.clone())
+            };
+            (w.code.clone(), arg, w.callback.clone())
         };
-        if let Err(e) = callback.call::<()>(code.as_str()) {
+        if let Err(e) = callback.call::<()>(arg) {
             report_error(lua, format!("watch callback for code {code} failed: {e}"));
+            return;
+        }
+    }
+}
+
+/// Item codes, then each stage's codes, joined by `", "` (PopTracker v0.35.4
+/// src/core/jsonitem.cpp:19-31 and 172-180, including its `", "` before an empty stage).
+// ponytail: codes are lowercased on load (PopTracker keeps their case); keep raw codes if a pack compares mixed-case ones.
+fn codes_string(item: &Item) -> String {
+    let mut s = item.codes.join(", ");
+    for stage in &item.stages {
+        if !s.is_empty() {
+            s += ", ";
+        }
+        s += &stage.codes.join(", ");
+    }
+    s
+}
+
+/// Section `idx` changed (PopTracker's section `onChange`, tracker.cpp:463-470): its
+/// handlers fire now, or are queued during a bulk update.
+fn section_changed(lua: &Lua, idx: usize) {
+    {
+        let mut st = state(lua);
+        if st.bulk_update {
+            st.bulk_sections.push(idx);
+            return;
+        }
+    }
+    fire_section_handlers(lua, idx);
+}
+
+/// Calls every section-changed handler with the section, re-reading the list each step.
+/// A failing handler is logged and stops this round (PopTracker scripthost.cpp:154-172).
+fn fire_section_handlers(lua: &Lua, idx: usize) {
+    let mut i = 0;
+    loop {
+        let Some((name, callback)) = state(lua)
+            .section_handlers
+            .get(i)
+            .map(|h| (h.name.clone(), h.callback.clone()))
+        else {
+            return;
+        };
+        i += 1;
+        if let Err(e) = callback.call::<()>(SectionRef(idx)) {
+            report_error(
+                lua,
+                format!("Error calling LocationSection handler for {name}: {e}"),
+            );
             return;
         }
     }
@@ -662,14 +781,17 @@ impl UserData for SectionRef {
             MetaMethod::NewIndex,
             |lua, this, (key, value): (String, Value)| {
                 // PopTracker v0.35.4 src/core/locationsection.cpp:283-290: any number is
-                // stored (UI only, no logic change).
-                // ponytail: no section-changed handlers yet (Task 5 fires them on a change).
+                // stored (UI only, no logic change); a change fires section handlers.
                 if key == "Highlight" {
                     record_used(lua, "LocationSection.Highlight");
                     let n = lua
                         .coerce_number(value)?
-                        .ok_or_else(|| mlua::Error::runtime("Highlight: number expected"))?;
-                    state(lua).highlights.insert(this.0, n as i64);
+                        .ok_or_else(|| mlua::Error::runtime("Highlight: number expected"))?
+                        as i64;
+                    let old = state(lua).highlights.insert(this.0, n).unwrap_or(0);
+                    if old != n {
+                        section_changed(lua, this.0);
+                    }
                     return Ok(());
                 }
                 if key != "AvailableChestCount" {
@@ -680,10 +802,14 @@ impl UserData for SectionRef {
                 let n = lua
                     .coerce_number(value)?
                     .ok_or_else(|| mlua::Error::runtime("AvailableChestCount: number expected"))?;
-                // ponytail: no section-changed handlers yet (AddOnLocationSectionChangedHandler is not M0).
-                let mut st = state(lua);
-                if st.locations.sections[this.0].set_available_chest_count(n as i64) {
-                    st.stale = true;
+                let changed = {
+                    let mut st = state(lua);
+                    let changed = st.locations.sections[this.0].set_available_chest_count(n as i64);
+                    st.stale |= changed;
+                    changed
+                };
+                if changed {
+                    section_changed(lua, this.0);
                 }
                 Ok(())
             },
@@ -911,6 +1037,35 @@ mod items {
                 && errors[0].contains("boom"),
             "{errors:?}"
         );
+    }
+
+    // PopTracker v0.35.4 src/core/scripthost.cpp:132-139 (a "*" watch matches every item
+    // and gets its codes string, jsonitem.cpp:19-31) and tracker.cpp:744-749 (BulkUpdate replay).
+    #[test]
+    fn wildcard_watch_fires_once_per_change_with_the_items_codes() {
+        let lua = minipack_state();
+        let log: String = lua
+            .load(
+                r#"
+                local log = {}
+                ScriptHost:AddWatchForCode("all", "*", function(c) table.insert(log, c) end)
+                local sword = Tracker:FindObjectForCode("sword")
+                sword.Active = true
+                sword.Active = true
+                Tracker:FindObjectForCode("glove1").CurrentStage = 1
+                Tracker.BulkUpdate = true
+                sword.Active = false
+                Tracker:FindObjectForCode("bow").CurrentStage = 0
+                sword.Active = true
+                table.insert(log, "[")
+                Tracker.BulkUpdate = false
+                return table.concat(log, "|")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(log, "sword|glove1, glove2|[|bow, silver_bow|sword");
+        assert!(api_usage(&lua).unimplemented.is_empty());
     }
 
     #[test]
@@ -1312,6 +1467,43 @@ mod locations {
         assert!(u.used.contains("LocationSection.Highlight"));
         // The minipack's own `location parent` gap is the only one.
         assert_eq!(u.unimplemented.len(), 1, "{:?}", u.unimplemented);
+    }
+
+    // PopTracker v0.35.4: sections emit onChange on a cleared-count or highlight change
+    // (locationsection.cpp:265-291), queued under BulkUpdate (tracker.cpp:463-470, 758-762);
+    // each handler gets the section (scripthost.cpp:154-172).
+    #[test]
+    fn section_changed_handlers_fire_on_chest_count_and_highlight_changes() {
+        let lua = minipack_state();
+        let (log, during): (String, i64) = lua
+            .load(
+                r#"
+                local log = {}
+                ScriptHost:AddOnLocationSectionChangedHandler("h", function(s)
+                    table.insert(log, s.FullID .. "=" .. s.AvailableChestCount .. "/" .. s.Highlight)
+                end)
+                local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                s.AvailableChestCount = 3
+                s.AvailableChestCount = 2
+                s.Highlight = Highlight.Priority
+                s.Highlight = Highlight.Priority
+                Tracker.BulkUpdate = true
+                s.AvailableChestCount = 1
+                s.AvailableChestCount = 0
+                local during = #log
+                Tracker.BulkUpdate = false
+                return table.concat(log, ","), during
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let id = "Overworld/Cave/Chest";
+        assert_eq!(
+            log,
+            format!("{id}=2/0,{id}=2/3,{id}=0/3,{id}=0/3"),
+            "no change, no call; bulk changes are replayed in order, not deduplicated"
+        );
+        assert_eq!(during, 2);
     }
 
     #[test]

@@ -73,6 +73,12 @@ impl PackEngine {
         archipelago::take_outgoing(&self.lua)
     }
 
+    /// Runs every `ScriptHost:AddOnFrameHandler` handler with `elapsed` seconds since
+    /// the previous run (errors land in [`Self::errors`]).
+    pub fn run_frames(&self, elapsed: f64) {
+        tracker::run_frames(&self.lua, elapsed)
+    }
+
     pub fn watch_count(&self) -> usize {
         tracker::watch_count(&self.lua)
     }
@@ -112,6 +118,34 @@ mod tests {
             &e,
             "Tracker:ProviderCountForCode('shield') == 1"
         ));
+    }
+
+    // PopTracker v0.35.4 src/core/scripthost.cpp:517-534: every handler gets the elapsed
+    // seconds; an error is logged and the next handler still runs.
+    #[test]
+    fn run_frames_calls_every_handler_with_elapsed_seconds() {
+        let e = PackEngine::load(minipack()).unwrap();
+        let name: String = e
+            .lua()
+            .load(
+                r#"FRAMES = {}
+                ScriptHost:AddOnFrameHandler("bad", function() error("frame boom") end)
+                ScriptHost:AddOnFrameHandler("a", function() table.insert(FRAMES, "old") end)
+                return ScriptHost:AddOnFrameHandler("a", function(dt) table.insert(FRAMES, dt) end)"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(name, "a");
+        let before = e.errors().len();
+        e.run_frames(0.25);
+        e.run_frames(1.5);
+        assert_eq!(
+            global::<String>(&e, "table.concat(FRAMES, ',')"),
+            "0.25,1.5"
+        );
+        let errors = e.errors();
+        assert_eq!(errors.len(), before + 2, "{errors:?}");
+        assert!(errors[before].contains("frame boom"), "{errors:?}");
     }
 
     #[test]
