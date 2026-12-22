@@ -26,7 +26,7 @@ use crate::engine::{SectionState, Snapshot};
 use crate::pack::Pack;
 use crate::pack::items::{Item, ItemType, parse_items};
 use crate::pack::locations::{Locations, MapDef};
-use crate::pack::rules::{self, AccessibilityLevel, Env, Levels};
+use crate::pack::rules::{self, AccessibilityLevel, Env, Levels, PinSection, Visibility};
 
 /// Tracker data of one Lua state (stored as app data).
 struct TrackerState {
@@ -37,6 +37,8 @@ struct TrackerState {
     locations: Locations,
     watches: Vec<Watch>,
     levels: Levels,
+    /// Computed with `levels`.
+    visibility: Visibility,
     /// `levels` predate a change.
     stale: bool,
     /// `levels` are being computed (reads meanwhile see `None`).
@@ -109,6 +111,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         locations: Locations::default(),
         watches: Vec::new(),
         levels: Levels::default(),
+        visibility: Visibility::default(),
         stale: true,
         updating: false,
         bulk_update: false,
@@ -387,7 +390,7 @@ pub(super) fn lua_item_changed(lua: &Lua, i: usize) {
     }
 }
 
-/// Recomputes the access levels if something changed since the last computation.
+/// Recomputes the access levels and visibility if something changed since the last computation.
 pub fn fresh_levels(lua: &Lua) {
     let locs = {
         let mut st = state(lua);
@@ -400,15 +403,15 @@ pub fn fresh_levels(lua: &Lua) {
         // ponytail: snapshot so rule funcs can use the tracker meanwhile; Rc the locations if this shows in profiles.
         st.locations.clone()
     };
-    let levels = rules::compute(
-        &locs,
-        &mut LuaEnv {
-            lua,
-            memo: HashMap::new(),
-        },
-    );
+    let mut env = LuaEnv {
+        lua,
+        memo: HashMap::new(),
+    };
+    let levels = rules::compute(&locs, &mut env);
+    state(lua).levels = levels;
+    let visibility = rules::compute_visibility(&locs, &mut env);
     let mut st = state(lua);
-    st.levels = levels;
+    st.visibility = visibility;
     st.updating = false;
 }
 
@@ -1034,6 +1037,69 @@ pub fn snapshot(lua: &Lua) -> Snapshot {
             .or_insert(st.levels.location(i));
     }
     snap
+}
+
+/// Whether section `idx` is shown (`Tracker::isVisible(loc, sec)`).
+pub fn section_visible(lua: &Lua, idx: usize) -> bool {
+    fresh_levels(lua);
+    let st = state(lua);
+    st.visibility.section(&st.locations, idx)
+}
+
+/// The pin state of map location `ml` of location `loc` (`CalculateLocationState`).
+pub fn pin_state(lua: &Lua, loc: usize, ml: usize) -> i8 {
+    match pin_sections(lua, loc, ml) {
+        Some(secs) => rules::pin_state(&secs),
+        None => -1,
+    }
+}
+
+/// The pin highlight of map location `ml` of location `loc` (`CalculateLocationHighlight`).
+pub fn location_highlight(lua: &Lua, loc: usize, ml: usize) -> i64 {
+    pin_sections(lua, loc, ml).map_or(0, |secs| rules::pin_highlight(&secs))
+}
+
+/// The sections pin `ml` of `loc` reads, or `None` when the pin is hidden. Like PopTracker,
+/// the location is looked up by ID, so a duplicate ID shows the first one's sections, and
+/// an unresolved `ref` (a blank section) is left out.
+fn pin_sections(lua: &Lua, loc: usize, ml: usize) -> Option<Vec<PinSection>> {
+    fresh_levels(lua);
+    let reals: Vec<usize> = {
+        let st = state(lua);
+        if !st.visibility.map_location(loc, ml) {
+            return None;
+        }
+        let locs = &st.locations;
+        let id = &locs.locations[loc].id;
+        let first = locs.locations.iter().position(|l| &l.id == id)?;
+        locs.locations[first]
+            .sections
+            .iter()
+            .filter_map(|&s| locs.real_section(s))
+            .collect()
+    };
+    let secs = reals.into_iter().map(|r| {
+        let codes = state(lua).locations.sections[r].hosted_items.clone();
+        // `getItemByCode(code).getType() != NONE`: some JSON item or LuaItem provides it.
+        let hosted = codes
+            .iter()
+            .filter(|c| {
+                state(lua).items.iter().any(|i| i.can_provide(c)) || luaitem::find(lua, c).is_some()
+            })
+            .map(|c| provider_count(lua, c) != 0)
+            .collect();
+        let st = state(lua);
+        let s = &st.locations.sections[r];
+        PinSection {
+            visible: st.visibility.sections.get(r).copied().unwrap_or(true),
+            cleared: s.available_chest_count() <= 0,
+            item_count: s.item_count,
+            hosted,
+            level: st.levels.section(r),
+            highlight: st.highlights.get(&r).copied().unwrap_or(0),
+        }
+    });
+    Some(secs.collect())
 }
 
 /// Number of `ScriptHost:AddWatchForCode` watches.
@@ -1959,6 +2025,46 @@ mod ui {
                 location_border_thickness: 8,
                 location_shape: Shape::Unspecified,
             }
+        );
+    }
+
+    // locations/map.json: Map/Hut has a pin restricted to sword+bow and a force-hidden one.
+    #[test]
+    fn pins_follow_visibility_rules_chests_and_highlights() {
+        let e = minipack();
+        let hut = state(e.lua()).locations.find_location("Map/Hut").unwrap();
+        assert_eq!(e.pin_state(hut, 0), -1, "restricted: needs sword and bow");
+        let _: () = eval(
+            e.lua(),
+            r#"Tracker:FindObjectForCode("sword").Active = true
+            Tracker:FindObjectForCode("bow").Active = true
+            Tracker:FindObjectForCode("@Map/Hut/Bed").Highlight = Highlight.Priority"#,
+        );
+        assert_eq!(e.pin_state(hut, 0), 1);
+        assert_eq!(e.location_highlight(hut, 0), 3);
+        assert_eq!(e.pin_state(hut, 1), -1, "an empty force rule always hides");
+        assert_eq!(e.location_highlight(hut, 1), 0);
+        let _: () = eval(
+            e.lua(),
+            r#"Tracker:FindObjectForCode("@Map/Hut/Pot").AvailableChestCount = 0
+            Tracker:FindObjectForCode("@Map/Hut/Bed").AvailableChestCount = 0"#,
+        );
+        assert_eq!(e.pin_state(hut, 0), 0);
+        assert_eq!(e.location_highlight(hut, 0), 0);
+    }
+
+    #[test]
+    fn section_visibility_follows_inherited_rules() {
+        let e = minipack();
+        let st = state(e.lua());
+        let chest = st.locations.find_section("Overworld/Cave/Chest").unwrap();
+        let town = st.locations.locations[st.locations.find_location("Overworld/Town").unwrap()]
+            .sections[0];
+        drop(st);
+        assert!(!e.section_visible(chest), "Overworld needs map_on");
+        assert!(
+            !e.section_visible(town),
+            "inherited, and its ref target is hidden too"
         );
     }
 

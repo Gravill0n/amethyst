@@ -182,6 +182,22 @@ impl PackEngine {
     pub fn section_for_code(&self, code: &str) -> Option<SectionState> {
         tracker::section_for_code(&self.lua, code)
     }
+
+    /// Whether section `idx` (an index into the loaded locations' sections) is shown.
+    pub fn section_visible(&self, idx: usize) -> bool {
+        tracker::section_visible(&self.lua, idx)
+    }
+
+    /// PopTracker's pin state of map location `ml` of location `loc`: bits 1 reachable,
+    /// 2 unreachable, 4 sequence break, 8 inspect; 0 all done; -1 hidden.
+    pub fn pin_state(&self, loc: usize, ml: usize) -> i8 {
+        tracker::pin_state(&self.lua, loc, ml)
+    }
+
+    /// The highest `Highlight` of the open sections pin `ml` of `loc` shows.
+    pub fn location_highlight(&self, loc: usize, ml: usize) -> i64 {
+        tracker::location_highlight(&self.lua, loc, ml)
+    }
 }
 
 /// A pack in a fresh temp dir whose only script is `scripts/init.lua` = `init` (one `ap`
