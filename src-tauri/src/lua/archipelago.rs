@@ -310,7 +310,7 @@ pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
         .map(|(_, name, f)| (name.clone(), f.clone()))
         .collect();
     for (name, f) in handlers {
-        let result = args(lua, event).and_then(|a| f.call::<()>(a));
+        let result = args(lua, event).and_then(|a| super::capped(lua, || f.call::<()>(a)));
         if let Err(e) = result {
             report_error(
                 lua,

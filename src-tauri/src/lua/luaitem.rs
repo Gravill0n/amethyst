@@ -99,7 +99,7 @@ pub fn can_provide(lua: &Lua, i: usize, code: &str) -> bool {
         }
         item.slots.get("CanProvideCodeFunc").cloned()
     };
-    match call(f, (LuaItemRef(i), code)) {
+    match call(lua, f, (LuaItemRef(i), code)) {
         None => false,
         Some(Ok(v)) => !matches!(v, Value::Nil | Value::Boolean(false)),
         Some(Err(e)) => {
@@ -112,7 +112,7 @@ pub fn can_provide(lua: &Lua, i: usize, code: &str) -> bool {
 /// luaitem.cpp:226-255: a number (truncated) or boolean, anything else counts 0.
 fn provides(lua: &Lua, i: usize, code: &str) -> i64 {
     let f = items(lua).0[i].slots.get("ProvidesCodeFunc").cloned();
-    match call(f, (LuaItemRef(i), code)) {
+    match call(lua, f, (LuaItemRef(i), code)) {
         None => 0,
         Some(Ok(Value::Boolean(b))) => i64::from(b),
         Some(Ok(v)) => lua.coerce_number(v).ok().flatten().map_or(0, |n| n as i64),
@@ -124,9 +124,9 @@ fn provides(lua: &Lua, i: usize, code: &str) -> i64 {
 }
 
 /// Calls an assigned callback slot; `None` if it was never assigned.
-fn call(f: Option<Value>, args: impl IntoLuaMulti) -> Option<Result<Value>> {
+fn call(lua: &Lua, f: Option<Value>, args: impl IntoLuaMulti) -> Option<Result<Value>> {
     Some(match f? {
-        Value::Function(f) => f.call(args),
+        Value::Function(f) => super::capped(lua, || f.call(args)),
         v => Err(mlua::Error::runtime(format!(
             "attempt to call a {} value",
             v.type_name()
@@ -170,7 +170,7 @@ fn set(lua: &Lua, i: usize, key: String, value: Value) -> Result<()> {
     if let Some(Value::Table(t)) = state {
         t.set(key.as_str(), value.clone())?;
     }
-    if let Some(Err(e)) = call(f, (LuaItemRef(i), key, value)) {
+    if let Some(Err(e)) = call(lua, f, (LuaItemRef(i), key, value)) {
         report_error(lua, format!("Error calling Item:propertyChanged: {e}"));
         return Ok(());
     }

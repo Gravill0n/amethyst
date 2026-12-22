@@ -151,7 +151,7 @@ pub fn pending(lua: &Lua) -> bool {
 
 fn call(lua: &Lua, f: &Value, arg: Value) {
     let res = match f {
-        Value::Function(f) => f.call::<()>(arg),
+        Value::Function(f) => super::capped(lua, || f.call::<()>(arg)),
         other => Err(mlua::Error::runtime(format!(
             "attempt to call a {} value",
             other.type_name()
@@ -277,6 +277,27 @@ mod tests {
         assert_eq!(progress, ("first".into(), 2, 2));
         assert!(new_errors(&e).is_empty(), "{:?}", e.errors());
         assert!(e.api_usage().used.contains("ScriptHost:RunScriptAsync"));
+    }
+
+    // PopTracker v0.35.4 src/core/scripthost.cpp:690-693: the async thread's count hook only
+    // checks for pack unload, so the child has no instruction limit. Its callback is capped.
+    #[test]
+    fn async_scripts_are_not_capped_but_their_callbacks_are() {
+        let e = engine();
+        crate::lua::capped(e.lua(), || {
+            e.lua()
+                .load(
+                    r#"ScriptHost:RunScriptAsync("scripts/async/spin.lua", nil, function(n) N = n end)
+                    ScriptHost:RunScriptAsync("scripts/async/levels.lua", nil, function() while true do end end)"#,
+                )
+                .exec()
+        })
+        .unwrap();
+        e.settle();
+        assert_eq!(eval::<i64>(&e, "N"), 1_000_000);
+        let errors = new_errors(&e);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("instruction limit"), "{errors:?}");
     }
 
     // PopTracker v0.35.4 src/core/scripthost.cpp:438-441, :495-504.

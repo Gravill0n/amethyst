@@ -227,6 +227,41 @@ pub fn report_error(lua: &Lua, msg: String) {
     }
 }
 
+/// Instructions one top-level call into pack Lua may run (PopTracker v0.35.4
+/// src/core/tracker.h:29 `DEFAULT_EXEC_LIMIT`).
+pub const EXEC_LIMIT: u32 = 600_000;
+
+/// Marks a [`capped`] call in progress, so nested calls share its budget.
+struct InCap;
+
+/// Runs `f`, a call from Rust into pack Lua, with at most [`EXEC_LIMIT`] instructions:
+/// past that the Lua code errors with "instruction limit reached". Nested calls (a watch
+/// fired from a handler, `$func` from a script) count against the outermost call, so the
+/// limit resets per top-level call.
+/// PopTracker sets this count hook around `$func` rules and frame handlers only
+/// (tracker.cpp:85-88 and 126-130, scripthost.cpp:525-528); we also cap init, watches,
+/// handlers and callbacks so a looping pack can't hang its engine thread.
+// ponytail: the error is catchable, so `while true do pcall(loop) end` still hangs; needs a non-catchable abort (mlua has none for Lua 5.3).
+pub fn capped<R>(lua: &Lua, f: impl FnOnce() -> Result<R>) -> Result<R> {
+    if lua.app_data_ref::<InCap>().is_some() {
+        return f();
+    }
+    lua.set_app_data(InCap);
+    let res = lua
+        .set_hook(
+            mlua::HookTriggers::new().every_nth_instruction(EXEC_LIMIT),
+            |_, _| {
+                Err(mlua::Error::runtime(format!(
+                    "instruction limit reached ({EXEC_LIMIT})"
+                )))
+            },
+        )
+        .and_then(|()| f());
+    lua.remove_hook();
+    lua.remove_app_data::<InCap>();
+    res
+}
+
 /// Pack script errors reported in `lua` so far, oldest first.
 pub fn script_errors(lua: &Lua) -> Vec<String> {
     lua.app_data_ref::<ScriptErrors>()
@@ -359,6 +394,78 @@ mod tests {
         report_error(&a, "boom".into());
         assert_eq!(script_errors(&a), ["boom"]);
         assert!(script_errors(&b).is_empty());
+    }
+
+    fn engine() -> crate::engine::PackEngine {
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        crate::engine::PackEngine::load(crate::pack::Pack::open(&dir).unwrap()).unwrap()
+    }
+
+    fn limit_errors(lua: &Lua) -> usize {
+        script_errors(lua)
+            .iter()
+            .filter(|e| e.contains("instruction limit"))
+            .count()
+    }
+
+    #[test]
+    fn endless_script_rule_and_watch_hit_the_limit_and_the_engine_keeps_working() {
+        let e = engine();
+        let lua = e.lua();
+        // Init path: `PackEngine::load` runs scripts/init.lua through `load_script`.
+        let pack = crate::pack::Pack::open(
+            &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack"),
+        )
+        .unwrap();
+        assert!(!scripthost::load_script(lua, &pack, "scripts/loop.lua"));
+        assert_eq!(limit_errors(lua), 1, "{:?}", script_errors(lua));
+        lua.load(
+            r#"function endless() while true do end end
+            ScriptHost:AddWatchForCode("loop", "sword", function() while true do end end)
+            Tracker:FindObjectForCode("sword").Active = true"#,
+        )
+        .exec()
+        .unwrap();
+        assert_eq!(limit_errors(lua), 2, "watch");
+        assert_eq!(tracker::call_rule_func(lua, "endless", &[]), 0);
+        assert_eq!(limit_errors(lua), 3, "rule function");
+        let after: (bool, bool) = lua
+            .load(r#"return LOOP_STARTED, Tracker:FindObjectForCode("sword").Active"#)
+            .eval()
+            .unwrap();
+        assert_eq!(after, (true, true));
+        assert!(!e.snapshot().sections.is_empty(), "evaluation still runs");
+    }
+
+    #[test]
+    fn the_limit_is_per_top_level_call_and_nested_calls_share_it() {
+        let lua = new_state().unwrap();
+        // One FORLOOP instruction per iteration: one spin fits, three in one call don't.
+        let spin = lua
+            .load("return function() for i = 1, 250000 do end end")
+            .eval::<Function>()
+            .unwrap();
+        for _ in 0..3 {
+            capped(&lua, || spin.call::<()>(())).unwrap();
+        }
+        let nested = capped(&lua, || {
+            for _ in 0..3 {
+                capped(&lua, || spin.call::<()>(()))?;
+            }
+            Ok(())
+        });
+        assert!(
+            nested
+                .unwrap_err()
+                .to_string()
+                .contains("instruction limit")
+        );
+        let after: i64 = lua
+            .load("local n = 0 for i = 1, 1e6 do n = n + 1 end return n")
+            .eval()
+            .unwrap();
+        assert_eq!(after, 1_000_000, "no hook left outside a capped call");
     }
 
     #[test]

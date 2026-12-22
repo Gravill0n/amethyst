@@ -217,7 +217,7 @@ pub fn run_frames(lua: &Lua, elapsed: f64) {
             return;
         };
         i += 1;
-        if let Err(e) = callback.call::<()>(elapsed) {
+        if let Err(e) = super::capped(lua, || callback.call::<()>(elapsed)) {
             report_error(lua, format!("Error calling frame handler {name}: {e}"));
         }
     }
@@ -430,13 +430,14 @@ impl Env for LuaEnv<'_> {
 /// Calls global `name` with string args, reading the result as PopTracker does: a number
 /// (or numeric string) truncated, `true` as 1, anything else as 0. A missing function or
 /// an error is logged and gives 0.
-// ponytail: no instruction limit (PopTracker: 600000), add a count hook if a pack loops forever.
-fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
+pub(super) fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
     let Ok(Value::Function(f)) = lua.globals().get::<Value>(name) else {
         eprintln!("Missing Lua function for ${name}");
         return 0;
     };
-    match f.call::<Value>(Variadic::from_iter(args.iter().map(String::as_str))) {
+    match super::capped(lua, || {
+        f.call::<Value>(Variadic::from_iter(args.iter().map(String::as_str)))
+    }) {
         Ok(Value::Boolean(b)) => i64::from(b),
         Ok(v) => lua.coerce_number(v).ok().flatten().map_or(0, |n| n as i64),
         Err(e) => {
@@ -615,7 +616,7 @@ fn fire_watches(lua: &Lua, key: ItemKey) {
             ItemKey::Json(idx) => codes_string(&state(lua).items[idx]),
             ItemKey::Lua(_) => String::new(),
         };
-        if let Err(e) = callback.call::<()>(arg) {
+        if let Err(e) = super::capped(lua, || callback.call::<()>(arg)) {
             report_error(lua, format!("watch callback for code {code} failed: {e}"));
             return;
         }
@@ -662,7 +663,7 @@ fn fire_section_handlers(lua: &Lua, idx: usize) {
             return;
         };
         i += 1;
-        if let Err(e) = callback.call::<()>(SectionRef(idx)) {
+        if let Err(e) = super::capped(lua, || callback.call::<()>(SectionRef(idx))) {
             report_error(
                 lua,
                 format!("Error calling LocationSection handler for {name}: {e}"),
