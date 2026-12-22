@@ -9,26 +9,26 @@ use amethyst::dump::{Dump, replay};
 use amethyst::engine::PackEngine;
 use amethyst::pack::Pack;
 
-/// Extracted Emerald 2.1.1 pack from `AMETHYST_EMERALD_PACK`. Panics when unset: the tests that
+/// Emerald 2.1.1 pack (dir or .zip) from `AMETHYST_EMERALD_PACK`. Panics when unset: the tests that
 /// call this are `#[ignore]`d, so they only run when asked for (`-- --include-ignored`).
 pub fn emerald_pack() -> PathBuf {
     std::env::var_os("AMETHYST_EMERALD_PACK")
         .map(PathBuf::from)
-        .expect("set AMETHYST_EMERALD_PACK=<extracted Emerald 2.1.1 dir> to run the pack tests")
+        .expect("set AMETHYST_EMERALD_PACK=<Emerald 2.1.1 dir or .zip> to run the pack tests")
 }
 
-/// Extracted Platinum 2.2.1 pack from `AMETHYST_PLATINUM_PACK`; see [`emerald_pack`].
+/// Platinum 2.2.1 pack (dir or .zip) from `AMETHYST_PLATINUM_PACK`; see [`emerald_pack`].
 pub fn platinum_pack() -> PathBuf {
     std::env::var_os("AMETHYST_PLATINUM_PACK")
         .map(PathBuf::from)
-        .expect("set AMETHYST_PLATINUM_PACK=<extracted Platinum 2.2.1 dir> to run the pack tests")
+        .expect("set AMETHYST_PLATINUM_PACK=<Platinum 2.2.1 dir or .zip> to run the pack tests")
 }
 
-/// Extracted Celeste (Open World) 2.1.3 pack from `AMETHYST_CELESTE_PACK`; see [`emerald_pack`].
+/// Celeste (Open World) 2.1.3 pack (dir or .zip) from `AMETHYST_CELESTE_PACK`; see [`emerald_pack`].
 pub fn celeste_pack() -> PathBuf {
     std::env::var_os("AMETHYST_CELESTE_PACK")
         .map(PathBuf::from)
-        .expect("set AMETHYST_CELESTE_PACK=<extracted Celeste 2.1.3 dir> to run the pack tests")
+        .expect("set AMETHYST_CELESTE_PACK=<Celeste 2.1.3 dir or .zip> to run the pack tests")
 }
 
 pub const SHOWN: usize = 50;

@@ -3,14 +3,18 @@
 pub mod items;
 pub mod locations;
 pub mod rules;
+mod source;
 
 use std::fs;
 use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde::Deserialize;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
+
+use source::{MAX_ENTRY_BYTES, Source, ZipPack, zip_key};
 
 /// One entry of the manifest's `variants` object.
 #[derive(Debug, Clone, Deserialize)]
@@ -50,23 +54,30 @@ struct RawManifest {
     variants: serde_json::Map<String, serde_json::Value>, // ordered (preserve_order)
 }
 
-/// An extracted pack directory with a selected variant.
+/// A pack (extracted directory or `.zip`) with a selected variant.
 #[derive(Debug, Clone)]
 pub struct Pack {
-    /// Canonical pack directory; every resolved file must stay under it.
-    pub root: PathBuf,
+    source: Source,
     pub manifest: Manifest,
     /// Selected variant uid.
     pub variant: String,
 }
 
 impl Pack {
-    /// Opens `dir` (holding `manifest.json`, or a single subdir that does) and
-    /// selects the first `ap`-flagged variant. Variants whose uid is not a single plain
-    /// directory name are dropped (the uid is joined onto paths; trust boundary).
-    pub fn open(dir: &Path) -> Result<Pack> {
-        let root = find_root(dir)?.canonicalize()?;
-        let text = read_bom_stripped(&root.join("manifest.json"))?;
+    /// Opens `path`: a directory (holding `manifest.json`, or a single subdir that does) or a
+    /// `.zip` file (see [`ZipPack::open`]), and selects the first `ap`-flagged variant. Variants
+    /// whose uid is not a single plain directory name are dropped (the uid is joined onto
+    /// paths; trust boundary).
+    pub fn open(path: &Path) -> Result<Pack> {
+        let (source, text) = if path.is_file() {
+            let zip = ZipPack::open(path)?;
+            let text = strip_bom(zip.read("manifest.json", MAX_ENTRY_BYTES)?);
+            (Source::Zip(Arc::new(zip)), text)
+        } else {
+            let root = find_root(path)?.canonicalize()?;
+            let text = read_bom_stripped(&root.join("manifest.json"))?;
+            (Source::Dir(root), text)
+        };
         let raw: RawManifest = serde_json::from_value(parse_jsonc(&text)?)?;
         let mut variants = Vec::new();
         for (uid, v) in raw.variants {
@@ -88,7 +99,7 @@ impl Pack {
             .map(|v| v.uid.clone())
             .ok_or_else(|| invalid("pack has no ap-flagged variant"))?;
         Ok(Pack {
-            root,
+            source,
             manifest: Manifest {
                 name: raw.name,
                 game_name: raw.game_name,
@@ -110,7 +121,7 @@ impl Pack {
 
     /// Resolves a pack-relative path: `<root>/<variant>/<rel>` first, then `<root>/<rel>`.
     /// Rejects absolute paths, `..` and files (via symlinks) outside the pack (trust boundary).
-    pub fn resolve(&self, rel: &str) -> Result<PathBuf> {
+    fn resolve(&self, root: &Path, rel: &str) -> Result<PathBuf> {
         let rel = Path::new(rel);
         let escapes = || invalid(&format!("path escapes pack: {}", rel.display()));
         if !rel
@@ -119,22 +130,32 @@ impl Pack {
         {
             return Err(escapes());
         }
-        let shadow = self.root.join(&self.variant).join(rel);
+        let shadow = root.join(&self.variant).join(rel);
         let path = if shadow.is_file() {
             shadow
         } else {
-            self.root.join(rel)
+            root.join(rel)
         }
         .canonicalize()?;
-        if !path.starts_with(&self.root) {
+        if !path.starts_with(root) {
             return Err(escapes());
         }
         Ok(path)
     }
 
-    /// Reads a pack text file (JSON, Lua, ...) with the UTF-8 BOM stripped.
+    /// Reads a pack text file (JSON, Lua, ...) with the UTF-8 BOM stripped, from the variant
+    /// dir first (PopTracker `Pack::ReadFile`, `pack.cpp:220-250`). Zip lookups ignore ASCII
+    /// case like PopTracker's; directory lookups follow the filesystem.
     pub fn read_text(&self, rel: &str) -> Result<String> {
-        read_bom_stripped(&self.resolve(rel)?)
+        match &self.source {
+            Source::Dir(root) => read_bom_stripped(&self.resolve(root, rel)?),
+            Source::Zip(zip) => {
+                let key = zip_key(rel)?;
+                let shadow = format!("{}/{key}", self.variant);
+                let key = if zip.has(&shadow) { shadow } else { key };
+                Ok(strip_bom(zip.read(&key, MAX_ENTRY_BYTES)?))
+            }
+        }
     }
 
     /// Reads a pack JSON file: BOM stripped, JSONC accepted (see [`parse_jsonc`]).
@@ -177,11 +198,14 @@ fn find_root(dir: &Path) -> Result<PathBuf> {
 }
 
 fn read_bom_stripped(path: &Path) -> Result<String> {
-    let text = fs::read_to_string(path)?;
-    Ok(match text.strip_prefix('\u{feff}') {
+    Ok(strip_bom(fs::read_to_string(path)?))
+}
+
+fn strip_bom(text: String) -> String {
+    match text.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_owned(),
         None => text,
-    })
+    }
 }
 
 /// Parses JSON the way PopTracker reads pack files: `//` and `/* */` comments outside
@@ -437,6 +461,166 @@ mod tests {
         assert!(parse_jsonc("[1] /* open").is_err());
         assert!(parse_jsonc("[1, 2").is_err());
         assert!(parse_jsonc("[1] / 2").is_err());
+    }
+
+    /// Zips `files` (name, contents) with deflate into a temp `.zip`; removed by the caller.
+    fn temp_zip(name: &str, files: &[(String, Vec<u8>)]) -> PathBuf {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        let path =
+            std::env::temp_dir().join(format!("amethyst-pack-{name}-{}.zip", std::process::id()));
+        let mut w = zip::ZipWriter::new(fs::File::create(&path).unwrap());
+        let opts =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        for (name, data) in files {
+            w.start_file(name.as_str(), opts).unwrap();
+            w.write_all(data).unwrap();
+        }
+        w.finish().unwrap();
+        path
+    }
+
+    /// Every minipack file as (`<top>/<relative path>`, contents), plus the top dir entry.
+    fn minipack_entries(top: &str) -> Vec<(String, Vec<u8>)> {
+        fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, Vec<u8>)>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                let name = format!("{rel}/{}", path.file_name().unwrap().to_str().unwrap());
+                if path.is_dir() {
+                    walk(&path, &name, out);
+                } else {
+                    out.push((name, fs::read(&path).unwrap()));
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&minipack(), top, &mut out);
+        out
+    }
+
+    #[test]
+    fn zip_pack_reads_like_the_dir() {
+        let zip = temp_zip("minipack", &minipack_entries("Minipack-v1"));
+        let pack = Pack::open(&zip);
+        fs::remove_file(&zip).unwrap();
+        let (pack, dir) = (pack.unwrap(), Pack::open(&minipack()).unwrap());
+        assert_eq!(pack.manifest.package_uid, "minipack");
+        assert_eq!(pack.variant, "standard");
+        for rel in [
+            "scripts/init.lua",
+            "scripts/logic.lua",
+            "./items/items.json",
+        ] {
+            assert_eq!(
+                pack.read_text(rel).unwrap(),
+                dir.read_text(rel).unwrap(),
+                "{rel}"
+            );
+        }
+        let alt = pack.clone().with_variant("alt").unwrap();
+        assert_eq!(
+            alt.read_text("scripts/init.lua").unwrap(),
+            "return \"root\"\n"
+        );
+        assert!(
+            pack.read_text("scripts").is_err(),
+            "directories are not files"
+        );
+        assert!(pack.read_text("scripts/nope.lua").is_err());
+
+        let (from_zip, from_dir) = (
+            crate::engine::PackEngine::load(pack).unwrap(),
+            crate::engine::PackEngine::load(dir).unwrap(),
+        );
+        let init: String = from_zip.lua().load("return INIT_MODULE").eval().unwrap();
+        assert_eq!(init, "init");
+        assert_eq!(from_zip.watch_count(), from_dir.watch_count());
+    }
+
+    #[test]
+    fn zip_pack_without_top_dir_opens() {
+        let zip = temp_zip(
+            "flat",
+            &minipack_entries("x")
+                .into_iter()
+                .map(|(n, d)| (n[2..].to_owned(), d))
+                .collect::<Vec<_>>(),
+        );
+        let pack = Pack::open(&zip);
+        fs::remove_file(&zip).unwrap();
+        assert_eq!(
+            pack.unwrap().read_text("scripts/logic.lua").unwrap(),
+            Pack::open(&minipack())
+                .unwrap()
+                .read_text("scripts/logic.lua")
+                .unwrap()
+        );
+    }
+
+    // PopTracker v0.35.4 src/core/zip.cpp `Zip::readFile`: `mz_zip_reader_locate_file_v2(..,
+    // flags 0)` compares names ASCII-case-insensitively, and `\` is read as `/` in
+    // single-style archives. So `require` finding `x.LUA` before `x.lua` hits the same entry.
+    #[test]
+    fn zip_lookup_ignores_case_and_backslashes() {
+        let zip = temp_zip(
+            "case",
+            &[
+                (
+                    "P/manifest.json".into(),
+                    br#"{"package_uid":"p","variants":{"V":{"flags":["ap"]}}}"#.to_vec(),
+                ),
+                ("P\\Scripts\\Init.lua".into(), b"root".to_vec()),
+                ("P/v/scripts/INIT.LUA".into(), b"variant".to_vec()),
+            ],
+        );
+        let pack = Pack::open(&zip);
+        fs::remove_file(&zip).unwrap();
+        let pack = pack.unwrap();
+        assert_eq!(pack.read_text("scripts/init.LUA").unwrap(), "variant");
+        assert_eq!(pack.read_text("SCRIPTS\\init.lua").unwrap(), "variant");
+        let pack = Pack {
+            variant: "other".into(),
+            ..pack
+        };
+        assert_eq!(pack.read_text("scripts/init.lua").unwrap(), "root");
+    }
+
+    #[test]
+    fn zip_pack_refuses_paths_escaping_the_pack() {
+        let zip = temp_zip(
+            "escape",
+            &[
+                (
+                    "manifest.json".into(),
+                    br#"{"package_uid":"p","variants":{"v":{"flags":["ap"]}}}"#.to_vec(),
+                ),
+                ("../evil.lua".into(), b"evil".to_vec()),
+                ("/abs.lua".into(), b"evil".to_vec()),
+            ],
+        );
+        let pack = Pack::open(&zip);
+        fs::remove_file(&zip).unwrap();
+        let pack = pack.unwrap();
+        for rel in [
+            "../evil.lua",
+            "..\\evil.lua",
+            "/abs.lua",
+            "v/../../evil.lua",
+            "",
+            ".",
+        ] {
+            assert!(pack.read_text(rel).is_err(), "{rel:?}");
+        }
+    }
+
+    #[test]
+    fn zip_entries_over_the_size_limit_are_refused() {
+        let zip = temp_zip("bomb", &[("big.txt".into(), vec![b'a'; 4096])]);
+        let pack = source::ZipPack::open(&zip);
+        fs::remove_file(&zip).unwrap();
+        let pack = pack.unwrap();
+        assert_eq!(pack.read("big.txt", 4096).unwrap().len(), 4096);
+        assert!(pack.read("big.txt", 4095).is_err());
     }
 
     #[test]
