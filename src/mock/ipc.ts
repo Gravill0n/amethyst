@@ -70,8 +70,10 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
-	/** `mockLogic`: the first of your slots is stuck Loading or Failed. */
-	logic: "Loading" | "Failed" | null;
+	/** `mockLogic`: the first of your slots' logic. */
+	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | null;
+	/** `mockSetPackError`: set_slot_pack fails. */
+	setPackError?: boolean;
 	/** Saved pack choices by slot name; absent means Auto. */
 	choices: Record<string, PackChoice>;
 };
@@ -249,7 +251,9 @@ const SEED_CHAT: ChatLine[] = [
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
  * Logic: your Pokemon Emerald slot auto-matches a pack and is Ready (in_logic grows with ticks),
  * your other games have none (NoPack); others' rows have no logic. `mockLogic=Loading|Failed`
- * sets your first slot's logic. set_slot_pack saves a choice and restarts the room.
+ * sets your first slot's logic; `ManyErrors` makes it Ready with 143 errors (20 listed), and
+ * `NoPackLoaded` makes its pack load but map nothing (NoPack with a pack).
+ * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -295,9 +299,12 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		logic: ["Loading", "Failed"].includes(params.get("mockLogic") ?? "")
-			? (params.get("mockLogic") as "Loading" | "Failed")
+		logic: ["Loading", "Failed", "ManyErrors", "NoPackLoaded"].includes(
+			params.get("mockLogic") ?? "",
+		)
+			? (params.get("mockLogic") as MockState["logic"])
 			: null,
+		setPackError: params.get("mockSetPackError") === "1",
 		choices: {},
 	};
 }
@@ -358,25 +365,36 @@ export function createMock(
 		const first = name === room.my_slots[0];
 		const inLogic = Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
 		const failed = pack && first && s.logic === "Failed";
+		const many = pack && first && s.logic === "ManyErrors";
+		// Like Rust: the first 20 distinct messages, the total in the logic. One repeat anyway,
+		// so the page can't rely on them being distinct.
 		const errors = failed
 			? [LOAD_ERROR]
-			: pack
-				? ["AutoTracker:AddMemoryWatch is not supported"]
-				: [];
+			: many
+				? Array.from({ length: 20 }, (_, k) =>
+						k === 19
+							? "scripts/items.lua:1: error 0"
+							: `scripts/items.lua:1: error ${k}`,
+					)
+				: pack
+					? ["AutoTracker:AddMemoryWatch is not supported"]
+					: [];
 		const logic: SlotLogic = !pack
 			? { kind: "NoPack", detail: { errors: 0 } }
-			: first && s.logic === "Loading"
-				? { kind: "Loading" }
-				: failed
-					? { kind: "Failed", detail: LOAD_ERROR }
-					: {
-							kind: "Ready",
-							detail: {
-								in_logic: inLogic,
-								pack: pack.name,
-								errors: errors.length,
-							},
-						};
+			: first && s.logic === "NoPackLoaded"
+				? { kind: "NoPack", detail: { errors: errors.length } }
+				: first && s.logic === "Loading"
+					? { kind: "Loading" }
+					: failed
+						? { kind: "Failed", detail: LOAD_ERROR }
+						: {
+								kind: "Ready",
+								detail: {
+									in_logic: inLogic,
+									pack: pack.name,
+									errors: many ? 143 : errors.length,
+								},
+							};
 		// Levels only once the pack has evaluated: the first `inLogic` are Normal, then every other level.
 		const missing = MISSING.map((x, j) => ({
 			...x,
@@ -566,6 +584,7 @@ export function createMock(
 				const room = activeRoom();
 				const name = String(a.name);
 				if (!room || !slotDetail(room, name)) throw `unknown slot ${name}`;
+				if (s.setPackError) throw "mock: set_slot_pack failed";
 				s.choices = { ...s.choices, [name]: a.choice as PackChoice };
 				restart();
 				return null;

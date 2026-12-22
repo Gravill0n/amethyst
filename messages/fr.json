@@ -106,6 +106,7 @@
 	"slot_missing_heading": "Emplacements manquants",
 	"slot_missing_empty": "Aucun emplacement manquant",
 	"slot_errors": "Erreurs du pack ({count})",
+	"slot_errors_shown": "Affichage des {count} premières erreurs distinctes.",
 	"slot_level_in_logic": "Dans la logique",
 	"slot_level_sequence_break": "Hors séquence",
 	"slot_level_inspect": "À inspecter",

@@ -59,6 +59,7 @@ test("your slots open their page: with a pack, without one, and others' get an a
 	const errorsBlock = page.getByText(/^Pack errors \(1\)/);
 	await expect(errorsBlock).toBeVisible();
 	await expect(page.getByText("AutoTracker:AddMemoryWatch")).toBeHidden();
+	await expect(page.getByText(/^Showing the first/)).toHaveCount(0);
 	await noHorizontalScroll(page);
 
 	await page.getByRole("link", { name: "Back to the room" }).click();
@@ -194,5 +195,82 @@ test("choose a slot's pack and variant: no pack, a listed pack, automatic; EN th
 			/^Pack : Pokémon Emerald AP Tracker .+ · variante Map Tracker \(Horizontal\)$/,
 		),
 	).toBeVisible();
+	expect(errors).toEqual([]);
+});
+
+test("a failed pack save shows an alert and leaves the chooser usable, EN and FR", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockSetPackError=1");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	const pack = page.getByLabel("Pack", { exact: true });
+	await pack.selectOption({ label: "No pack" });
+	await page.getByRole("button", { name: "Save" }).click();
+	await expect(page.getByRole("alert")).toContainText(
+		"Could not save the pack choice: mock: set_slot_pack failed",
+	);
+	await expect(pack).toBeEnabled();
+	await expect(pack).toHaveValue("none");
+	await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
+	// Nothing was saved: the header still shows the automatic pack.
+	await expect(
+		page.getByText(/^Pack: Pokémon Emerald AP Tracker /),
+	).toBeVisible();
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await pack.selectOption({ label: "Pokemon Platinum Archipelago" });
+	const variant = page.getByLabel("Variante", { exact: true });
+	await page.getByRole("button", { name: "Enregistrer" }).click();
+	await expect(page.getByRole("alert")).toContainText(
+		"Impossible d'enregistrer le choix du pack : mock: set_slot_pack failed",
+	);
+	await expect(pack).toBeEnabled();
+	await expect(variant).toBeEnabled();
+	await expect(page.getByRole("button", { name: "Enregistrer" })).toBeEnabled();
+});
+
+test("pack errors show the pack's total and say when only the first ones are listed", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=ManyErrors");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByText(/^Pack errors \(143\)$/).click();
+	await expect(
+		page.getByText("Showing the first 20 distinct errors."),
+	).toBeVisible();
+	await expect(page.locator("details li")).toHaveCount(20);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await page.getByText(/^Erreurs du pack \(143\)$/).click();
+	await expect(
+		page.getByText("Affichage des 20 premières erreurs distinctes."),
+	).toBeVisible();
+	// No React key warning, even if two messages were the same.
+	expect(errors).toEqual([]);
+});
+
+test("a pack that maps nothing shows No logic next to the pack line", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=NoPackLoaded");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	const line = page.getByText(/^Pack: Pokémon Emerald AP Tracker /);
+	await expect(line).toBeVisible();
+	await expect(line.getByText("No logic")).toBeVisible();
+	for (const label of ["In logic", "Sequence break", "Inspect", "Out of logic"])
+		await expect(
+			page.getByRole("region", { name: /^Missing locations/ }).getByText(label),
+		).toHaveCount(0);
 	expect(errors).toEqual([]);
 });

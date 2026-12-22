@@ -246,10 +246,17 @@ export function SlotPage() {
 			</main>
 		);
 
+	// A pack that loaded but maps nothing has no logic either.
+	const none = !s.pack || s.logic.kind === "NoPack";
 	const status =
 		s.logic.kind === "Loading" || s.logic.kind === "Failed"
 			? logicCell(s.logic).text
 			: null;
+	// The logic counts every error the pack logged; `s.errors` lists only the first few.
+	const errorCount =
+		s.logic.kind === "Ready" || s.logic.kind === "NoPack"
+			? Math.max(s.logic.detail.errors, s.errors.length)
+			: s.errors.length;
 
 	return (
 		<main className="mx-auto max-w-screen-lg space-y-6 p-4">
@@ -275,6 +282,11 @@ export function SlotPage() {
 								{status}
 							</span>
 						)}
+						{none && (
+							<span className={`ml-2 ${noLogic}`}>
+								{m.overview_logic_none()}
+							</span>
+						)}
 					</p>
 				) : (
 					<div className="text-sm">
@@ -296,11 +308,17 @@ export function SlotPage() {
 			{s.errors.length > 0 && (
 				<details className="rounded border border-red-200 bg-red-50 p-3 text-sm">
 					<summary className="cursor-pointer font-medium text-red-800">
-						{m.slot_errors({ count: s.errors.length })}
+						{m.slot_errors({ count: errorCount })}
 					</summary>
+					{errorCount > s.errors.length && (
+						<p className="mt-2 text-red-800">
+							{m.slot_errors_shown({ count: s.errors.length })}
+						</p>
+					)}
 					<ul className="mt-2 space-y-1 break-words font-mono text-xs">
-						{s.errors.map((e) => (
-							<li key={e}>{e}</li>
+						{s.errors.map((e, i) => (
+							// biome-ignore lint/suspicious/noArrayIndexKey: a static list; messages may repeat.
+							<li key={i}>{e}</li>
 						))}
 					</ul>
 				</details>
@@ -333,9 +351,7 @@ export function SlotPage() {
 						className="mb-2 flex items-center gap-2 font-semibold"
 					>
 						{m.slot_missing_heading()}
-						{!s.pack && (
-							<span className={noLogic}>{m.overview_logic_none()}</span>
-						)}
+						{none && <span className={noLogic}>{m.overview_logic_none()}</span>}
 					</h3>
 					{s.missing.length === 0 ? (
 						<p className="text-sm text-neutral-500">{m.slot_missing_empty()}</p>

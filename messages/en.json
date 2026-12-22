@@ -106,6 +106,7 @@
 	"slot_missing_heading": "Missing locations",
 	"slot_missing_empty": "No missing locations",
 	"slot_errors": "Pack errors ({count})",
+	"slot_errors_shown": "Showing the first {count} distinct errors.",
 	"slot_level_in_logic": "In logic",
 	"slot_level_sequence_break": "Sequence break",
 	"slot_level_inspect": "Inspect",
