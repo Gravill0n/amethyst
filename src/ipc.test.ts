@@ -55,7 +55,7 @@ const row = {
 	total: 2,
 	goal_status: 30,
 	last_sent: 7,
-	logic: { kind: "Ready", detail: { in_logic: 4, pack: "Mini" } },
+	logic: { kind: "Ready", detail: { in_logic: 4, pack: "Mini", errors: 2 } },
 };
 
 test("schemas accept the Rust serde shapes", () => {
@@ -119,15 +119,16 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
 	for (const logic of [
 		{ kind: "Loading" },
-		{ kind: "NoPack" },
+		{ kind: "NoPack", detail: { errors: 1 } },
 		{ kind: "Failed", detail: "x" },
+		{ kind: "Ready", detail: { in_logic: 4, pack: "Mini", errors: 2 } },
 	])
 		expect(SlotLogic.parse(logic)).toEqual(logic);
 	expect(SlotRow.parse({ ...row, logic: null }).logic).toBeNull();
 	const detail = {
 		name: "P1",
 		game: "G",
-		logic: { kind: "NoPack" },
+		logic: { kind: "NoPack", detail: { errors: 1 } },
 		pack: { uid: "u", name: "Mini", version: "1.0", variant: "ap" },
 		choice: { kind: "Pack", detail: { uid: "u", variant: "ap" } },
 		pack_dirs: ["/packs"],
@@ -167,6 +168,13 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 test("logic and slot detail schemas reject wrong kinds", () => {
 	expect(SlotLogic.safeParse({ kind: "Bogus" }).success).toBe(false);
 	expect(SlotLogic.safeParse({ kind: "Ready" }).success).toBe(false);
+	expect(SlotLogic.safeParse({ kind: "NoPack" }).success).toBe(false);
+	expect(
+		SlotLogic.safeParse({
+			kind: "Ready",
+			detail: { in_logic: 1, pack: "P" },
+		}).success,
+	).toBe(false);
 	expect(SlotLogic.safeParse({ kind: "Failed" }).success).toBe(false);
 	const { logic: _, ...noLogic } = row;
 	expect(SlotRow.safeParse(noLogic).success).toBe(false);
@@ -189,9 +197,9 @@ test("mock logic: Ready grows with ticks, NoPack, others null", async () => {
 	const first = await logic();
 	expect(first.Gravi_Emerald).toMatchObject({
 		kind: "Ready",
-		detail: { pack: "Pokémon Emerald AP Tracker" },
+		detail: { pack: "Pokémon Emerald AP Tracker", errors: 1 },
 	});
-	expect(first.Gravi_Zelda).toEqual({ kind: "NoPack" });
+	expect(first.Gravi_Zelda).toEqual({ kind: "NoPack", detail: { errors: 0 } });
 	expect(first.Ash).toBeNull();
 	mock.tick();
 	const ready = (l: unknown) =>
@@ -223,7 +231,7 @@ test("mock logic: Ready grows with ticks, NoPack, others null", async () => {
 		await mock.handle("get_slot", { name: "Gravi_Zelda" }),
 	);
 	expect(zelda.pack).toBeNull();
-	expect(zelda.logic).toEqual({ kind: "NoPack" });
+	expect(zelda.logic).toEqual({ kind: "NoPack", detail: { errors: 0 } });
 	expect(zelda.items.length).toBeGreaterThan(0);
 	expect(zelda.missing.every((x) => x.level === null)).toBe(true);
 
@@ -239,7 +247,7 @@ test("mockLogic=Loading|Failed sets the first slot's logic", async () => {
 		);
 		const o = Overview.parse(await mock.handle("get_overview", {}));
 		expect(o.slots[0].logic?.kind).toBe(kind);
-		expect(o.slots[1].logic).toEqual({ kind: "NoPack" });
+		expect(o.slots[1].logic).toEqual({ kind: "NoPack", detail: { errors: 0 } });
 		const d = SlotDetail.parse(
 			await mock.handle("get_slot", { name: "Gravi_Emerald" }),
 		);
@@ -263,7 +271,7 @@ test("mock set_slot_pack saves the choice and restarts the room", async () => {
 	});
 	const none = await slot("Gravi_Emerald");
 	expect(none.choice).toEqual({ kind: "None" });
-	expect(none.logic).toEqual({ kind: "NoPack" });
+	expect(none.logic).toEqual({ kind: "NoPack", detail: { errors: 0 } });
 	expect(none.pack).toBeNull();
 	expect(Overview.parse(mock.tick()).runner).toBe(runner + 1);
 	expect(ChatEntry.array().parse(await mock.handle("get_chat", {}))).toEqual([

@@ -138,8 +138,9 @@ function SortHeader(props: {
 	);
 }
 
-function LogicCell({ logic }: { logic: SlotRow["logic"] }) {
-	const { text, title } = logicCell(logic);
+function LogicCell({ id, slot }: { id: string; slot: SlotRow }) {
+	const { logic } = slot;
+	const { text, title, errors } = logicCell(logic);
 	const tone =
 		logic?.kind === "Ready"
 			? "tabular-nums"
@@ -147,8 +148,21 @@ function LogicCell({ logic }: { logic: SlotRow["logic"] }) {
 				? "text-red-700"
 				: "text-neutral-500";
 	return (
-		<span title={title} className={tone}>
-			{text}
+		<span className="inline-flex items-center gap-1">
+			<span title={title} className={tone}>
+				{text}
+			</span>
+			{errors && (
+				<Link
+					to="/room/$id/slot/$slot"
+					params={{ id, slot: slot.name }}
+					aria-label={errors}
+					title={errors}
+					className="rounded text-amber-600 hover:text-amber-800"
+				>
+					<TriangleAlert aria-hidden size={14} />
+				</Link>
+			)}
 		</span>
 	);
 }
@@ -384,7 +398,7 @@ export function RoomOverview() {
 											/>
 										</td>
 										<td className="p-2">
-											<LogicCell logic={s.logic} />
+											<LogicCell id={id} slot={s} />
 										</td>
 										<td className="p-2">{goalLabel(s.goal_status)}</td>
 										<td className="p-2">

@@ -67,14 +67,22 @@ export const ConnState = z.discriminatedUnion("kind", [
 ]);
 export type ConnState = z.infer<typeof ConnState>;
 
-/** Your slot's pack engine (room.rs `SlotLogic`). `in_logic`: missing locations at `Normal`. */
+/** Your slot's pack engine (room.rs `SlotLogic`). `in_logic`: missing locations at `Normal`;
+ * `errors`: how many errors the pack logged (a pack that maps nothing is `NoPack`). */
 export const SlotLogic = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("Loading") }),
 	z.object({
 		kind: z.literal("Ready"),
-		detail: z.object({ in_logic: z.int(), pack: z.string() }),
+		detail: z.object({
+			in_logic: z.int(),
+			pack: z.string(),
+			errors: z.int(),
+		}),
 	}),
-	z.object({ kind: z.literal("NoPack") }),
+	z.object({
+		kind: z.literal("NoPack"),
+		detail: z.object({ errors: z.int() }),
+	}),
 	z.object({ kind: z.literal("Failed"), detail: z.string() }),
 ]);
 export type SlotLogic = z.infer<typeof SlotLogic>;

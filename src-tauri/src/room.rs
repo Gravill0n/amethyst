@@ -126,8 +126,9 @@ pub struct SlotRow {
     pub logic: Option<SlotLogic>,
 }
 
-/// Serialised as `{"kind": "Loading"}`, `{"kind": "Ready", "detail": {"in_logic", "pack"}}`,
-/// `{"kind": "NoPack"}`, `{"kind": "Failed", "detail": "…"}`.
+/// Serialised as `{"kind": "Loading"}`, `{"kind": "Ready", "detail": {"in_logic", "pack", "errors"}}`,
+/// `{"kind": "NoPack", "detail": {"errors"}}`, `{"kind": "Failed", "detail": "…"}`.
+/// `errors`: how many errors the pack logged (a pack whose mapping resolves nothing is `NoPack`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "kind", content = "detail")]
 pub enum SlotLogic {
@@ -136,8 +137,11 @@ pub enum SlotLogic {
     Ready {
         in_logic: usize,
         pack: String,
+        errors: usize,
     },
-    NoPack,
+    NoPack {
+        errors: usize,
+    },
     Failed(String),
 }
 
@@ -575,14 +579,16 @@ impl RoomRunner {
     /// Your slot `name`'s logic, from its status.
     fn logic(&self, name: &str, st: &SlotStatus) -> SlotLogic {
         let Some(pack) = self.packs.get(name) else {
-            return SlotLogic::NoPack;
+            return SlotLogic::NoPack { errors: 0 };
         };
         let Some(report) = &st.logic else {
             return SlotLogic::Loading;
         };
         match &report.state {
             LogicState::Loading => SlotLogic::Loading,
-            LogicState::NoPack => SlotLogic::NoPack,
+            LogicState::NoPack => SlotLogic::NoPack {
+                errors: report.errors.len(),
+            },
             LogicState::Failed(e) => SlotLogic::Failed(e.clone()),
             LogicState::Ready => SlotLogic::Ready {
                 in_logic: st
@@ -593,6 +599,7 @@ impl RoomRunner {
                     })
                     .count(),
                 pack: pack.name.clone(),
+                errors: report.errors.len(),
             },
         }
     }
@@ -1083,11 +1090,12 @@ pub(crate) mod tests {
                 .collect()
         };
         wait_until("P1's pack loaded", || {
-            logic(&runner)[0].as_ref() == Some(&SlotLogic::NoPack)
+            matches!(logic(&runner)[0], Some(SlotLogic::NoPack { .. }))
         })
         .await;
-        let no = Some(SlotLogic::NoPack);
-        assert_eq!(logic(&runner), [no.clone(), None, no, None, None]);
+        // minipack logs errors (missing and broken scripts) but maps nothing; P3 has no pack.
+        let no = |errors| Some(SlotLogic::NoPack { errors });
+        assert_eq!(logic(&runner), [no(2), None, no(0), None, None]);
 
         // in_logic: missing ids whose level is Normal (SequenceBreak, Inspect don't count).
         runner.stop();
@@ -1122,6 +1130,7 @@ pub(crate) mod tests {
         let ready = SlotLogic::Ready {
             in_logic: 2,
             pack: "Mini".into(),
+            errors: 0,
         };
         assert_eq!(logic(&runner)[2], Some(ready));
         runner.shared.lock().unwrap().get_mut("P3").unwrap().logic = None;
@@ -1167,7 +1176,7 @@ pub(crate) mod tests {
         assert_eq!(
             (d.logic, d.pack, d.choice, d.pack_dirs, d.errors),
             (
-                SlotLogic::NoPack,
+                SlotLogic::NoPack { errors: 0 },
                 None,
                 SlotChoice::Auto,
                 vec!["/p".into()],
@@ -1216,7 +1225,8 @@ pub(crate) mod tests {
             d.logic,
             SlotLogic::Ready {
                 in_logic: 1,
-                pack: "Mini".into()
+                pack: "Mini".into(),
+                errors: 25
             }
         );
         assert_eq!(d.pack, Some(mini));
@@ -1550,6 +1560,7 @@ pub(crate) mod tests {
             logic: Some(SlotLogic::Ready {
                 in_logic: 4,
                 pack: "Mini".into(),
+                errors: 2,
             }),
         };
         let o = Overview {
@@ -1571,11 +1582,14 @@ pub(crate) mod tests {
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
-                "logic": {"kind": "Ready", "detail": {"in_logic": 4, "pack": "Mini"}}}]})
+                "logic": {"kind": "Ready", "detail": {"in_logic": 4, "pack": "Mini", "errors": 2}}}]})
         );
         for (logic, want) in [
             (SlotLogic::Loading, json!({"kind": "Loading"})),
-            (SlotLogic::NoPack, json!({"kind": "NoPack"})),
+            (
+                SlotLogic::NoPack { errors: 1 },
+                json!({"kind": "NoPack", "detail": {"errors": 1}}),
+            ),
             (
                 SlotLogic::Failed("x".into()),
                 json!({"kind": "Failed", "detail": "x"}),
@@ -1586,7 +1600,7 @@ pub(crate) mod tests {
         let detail = SlotDetail {
             name: "P1".into(),
             game: "G".into(),
-            logic: SlotLogic::NoPack,
+            logic: SlotLogic::NoPack { errors: 1 },
             pack: Some(PackRef {
                 uid: "u".into(),
                 name: "Mini".into(),
@@ -1618,7 +1632,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             serde_json::to_value(&detail).unwrap(),
-            json!({"name": "P1", "game": "G", "logic": {"kind": "NoPack"},
+            json!({"name": "P1", "game": "G", "logic": {"kind": "NoPack", "detail": {"errors": 1}},
                 "pack": {"uid": "u", "name": "Mini", "version": "1.0", "variant": "ap"},
                 "choice": {"kind": "Pack", "detail": {"uid": "u", "variant": "ap"}},
                 "pack_dirs": ["/packs"], "errors": ["e"],

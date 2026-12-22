@@ -22,16 +22,30 @@ const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
 };
 
-/** The "In logic" cell: count (title = pack), a state label, or "—" for others' slots. */
+/** "N pack errors", or nothing at 0. */
+function packErrors(count: number) {
+	return count > 0 ? { errors: m.overview_logic_errors({ count }) } : {};
+}
+
+/** The "In logic" cell: count (title = pack), a state label, or "—" for others' slots;
+ * `errors` labels the pack-errors warning. */
 export function logicCell(logic: SlotLogic | null): {
 	text: string;
 	title?: string;
+	errors?: string;
 } {
 	switch (logic?.kind) {
 		case "Ready":
-			return { text: String(logic.detail.in_logic), title: logic.detail.pack };
+			return {
+				text: String(logic.detail.in_logic),
+				title: logic.detail.pack,
+				...packErrors(logic.detail.errors),
+			};
 		case "NoPack":
-			return { text: m.overview_logic_none() };
+			return {
+				text: m.overview_logic_none(),
+				...packErrors(logic.detail.errors),
+			};
 		case "Loading":
 			return { text: m.overview_logic_loading() };
 		case "Failed":

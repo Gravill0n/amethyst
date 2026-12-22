@@ -372,7 +372,7 @@ function logic(page: Page, player: RegExp) {
 	return page.getByRole("row", { name: player }).getByRole("cell").nth(3);
 }
 
-test("in logic column: count, labels, sort, pack error, EN then FR", async ({
+test("in logic column: count, labels, sort, pack errors, EN then FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -385,7 +385,7 @@ test("in logic column: count, labels, sort, pack error, EN then FR", async ({
 
 	const emerald = logic(page, /^Gravi_Emerald/);
 	await expect(emerald).toHaveText(/^\d+$/);
-	await expect(emerald.getByTitle(/./)).toBeVisible();
+	await expect(emerald.getByTitle("Pokémon Emerald AP Tracker")).toBeVisible();
 	await expect(logic(page, /^Gravi_Zelda/)).toHaveText("No logic");
 	const others = (await table(page)).filter((r) => !r[0].startsWith("Gravi_"));
 	expect(others.map((r) => r[4])).toEqual(others.map(() => "—"));
@@ -415,8 +415,23 @@ test("in logic column: count, labels, sort, pack error, EN then FR", async ({
 	}
 	await noHorizontalScroll(page);
 
+	// The mock's Emerald pack logs one error: a warning link after the count, to the slot page.
+	const warning = emerald.getByRole("link", {
+		name: "1 pack error",
+		exact: true,
+	});
+	await expect(warning).toHaveAttribute("title", "1 pack error");
+	await expect(emerald).toHaveText(/^\d+$/);
+	await expect(logic(page, /^Gravi_Zelda/).getByRole("link")).toHaveCount(0);
+	await warning.click();
+	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
+	await expect(page.getByText(/^Pack errors \(1\)/)).toBeVisible();
+	await page.goBack();
+	await expect(slotRows(page)).toHaveCount(12);
+
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Failed");
 	await expect(emerald).toHaveText("Pack error");
+	await expect(emerald.getByRole("link")).toHaveCount(0);
 	await expect(
 		emerald.getByTitle(/attempt to index a nil value/),
 	).toBeVisible();
@@ -429,6 +444,11 @@ test("in logic column: count, labels, sort, pack error, EN then FR", async ({
 	).toBeVisible();
 	await expect(emerald).toHaveText("Chargement…");
 	await expect(logic(page, /^Gravi_Zelda/)).toHaveText("Aucune logique");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(
+		emerald.getByRole("link", { name: "1 erreur de pack", exact: true }),
+	).toHaveAttribute("title", "1 erreur de pack");
+	await noHorizontalScroll(page);
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Failed");
 	await expect(emerald).toHaveText("Erreur de pack");
 	await expect(page.getByRole("table")).not.toContainText(ENGLISH);

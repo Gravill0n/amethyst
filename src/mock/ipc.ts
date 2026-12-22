@@ -357,13 +357,26 @@ export function createMock(
 		const { choice, pack } = packOf(name, game);
 		const first = name === room.my_slots[0];
 		const inLogic = Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
+		const failed = pack && first && s.logic === "Failed";
+		const errors = failed
+			? [LOAD_ERROR]
+			: pack
+				? ["AutoTracker:AddMemoryWatch is not supported"]
+				: [];
 		const logic: SlotLogic = !pack
-			? { kind: "NoPack" }
+			? { kind: "NoPack", detail: { errors: 0 } }
 			: first && s.logic === "Loading"
 				? { kind: "Loading" }
-				: first && s.logic === "Failed"
+				: failed
 					? { kind: "Failed", detail: LOAD_ERROR }
-					: { kind: "Ready", detail: { in_logic: inLogic, pack: pack.name } };
+					: {
+							kind: "Ready",
+							detail: {
+								in_logic: inLogic,
+								pack: pack.name,
+								errors: errors.length,
+							},
+						};
 		// Levels only once the pack has evaluated: the first `inLogic` are Normal, then every other level.
 		const missing = MISSING.map((x, j) => ({
 			...x,
@@ -381,12 +394,7 @@ export function createMock(
 			pack,
 			choice,
 			pack_dirs: PACK_DIRS,
-			errors:
-				logic.kind === "Failed"
-					? [LOAD_ERROR]
-					: pack
-						? ["AutoTracker:AddMemoryWatch is not supported"]
-						: [],
+			errors,
 			items: ITEMS[game] ?? [],
 			missing,
 		};

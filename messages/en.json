@@ -75,6 +75,16 @@
 	"overview_logic_none": "No logic",
 	"overview_logic_loading": "Loading…",
 	"overview_logic_failed": "Pack error",
+	"overview_logic_errors": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} pack error",
+				"countPlural=other": "{count} pack errors"
+			}
+		}
+	],
 	"overview_state_connecting": "Connecting",
 	"overview_state_connected": "Connected",
 	"overview_state_reconnecting": "Reconnecting in {seconds}s",
