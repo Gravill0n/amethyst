@@ -3,14 +3,16 @@
 //! Like PopTracker, a failing script does not stop loading: errors are logged and kept
 //! ([`PackEngine::errors`]), and the engine is returned anyway.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::time::Instant;
 
 use mlua::{Lua, Result};
 
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::HandlerEvent;
 use crate::lua::archipelago::SessionInfo;
-use crate::lua::{self, ApiUsage, archipelago, scripthost, tracker};
+use crate::lua::{self, ApiUsage, archipelago, asyncscript, scripthost, tracker};
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
 
@@ -29,8 +31,13 @@ pub struct Snapshot {
     pub locations: BTreeMap<String, AccessibilityLevel>,
 }
 
+/// [`PackEngine::settle`] passes before it gives up on callbacks that keep queueing.
+const SETTLE_PASSES: usize = 100;
+
 pub struct PackEngine {
     lua: Lua,
+    /// When frame handlers last ran from [`PackEngine::settle`] (or the load).
+    last_frame: Cell<Instant>,
 }
 
 impl PackEngine {
@@ -41,8 +48,12 @@ impl PackEngine {
         tracker::install(&lua, pack.clone())?;
         scripthost::install(&lua, pack.clone())?;
         archipelago::install(&lua)?;
+        asyncscript::install(&lua, pack.clone())?;
         scripthost::load_script(&lua, &pack, "scripts/init.lua");
-        Ok(PackEngine { lua })
+        Ok(PackEngine {
+            lua,
+            last_frame: Cell::new(Instant::now()),
+        })
     }
 
     pub fn lua(&self) -> &Lua {
@@ -81,6 +92,30 @@ impl PackEngine {
         tracker::run_frames(&self.lua, elapsed)
     }
 
+    /// Brings logic up to date: each pass runs the queued `RunScriptAsync` callbacks, then
+    /// the frame handlers (elapsed seconds since the previous settle, 0 on later passes),
+    /// then evaluates if anything changed, until an evaluation queues no script. Stops
+    /// after [`SETTLE_PASSES`] passes with a logged error.
+    pub fn settle(&self) {
+        let now = Instant::now();
+        let mut elapsed = now
+            .duration_since(self.last_frame.replace(now))
+            .as_secs_f64();
+        for _ in 0..SETTLE_PASSES {
+            asyncscript::run_callbacks(&self.lua);
+            tracker::run_frames(&self.lua, elapsed);
+            elapsed = 0.0;
+            tracker::fresh_levels(&self.lua);
+            if !asyncscript::pending(&self.lua) {
+                return;
+            }
+        }
+        lua::report_error(
+            &self.lua,
+            format!("settle: RunScriptAsync callbacks still queued after {SETTLE_PASSES} passes"),
+        );
+    }
+
     pub fn watch_count(&self) -> usize {
         tracker::watch_count(&self.lua)
     }
@@ -107,7 +142,7 @@ mod tests {
         Pack::open(&dir).unwrap()
     }
 
-    fn global<T: mlua::FromLua>(e: &PackEngine, expr: &str) -> T {
+    fn global<T: mlua::FromLuaMulti>(e: &PackEngine, expr: &str) -> T {
         e.lua().load(format!("return {expr}")).eval().unwrap()
     }
 
@@ -148,6 +183,40 @@ mod tests {
         let errors = e.errors();
         assert_eq!(errors.len(), before + 2, "{errors:?}");
         assert!(errors[before].contains("frame boom"), "{errors:?}");
+    }
+
+    // The Celeste pattern (scripts/logic/logic.lua): rule function → RunScriptAsync →
+    // callback toggles an item → logic re-evaluates with the script's result.
+    #[test]
+    fn settle_reaches_final_levels_of_async_rule_functions() {
+        let e = PackEngine::load(minipack()).unwrap();
+        assert!(
+            e.lua()
+                .load(r#"return ScriptHost:LoadScript("scripts/async/logic.lua")"#)
+                .eval::<bool>()
+                .unwrap()
+        );
+        let level = |code| e.section_for_code(code).unwrap().level;
+        e.settle();
+        assert_eq!(level("@Async/Open"), AccessibilityLevel::Normal);
+        assert_eq!(level("@Async/Gated"), AccessibilityLevel::None);
+        assert_eq!(
+            global::<(i64, i64)>(&e, "GENERATE_CALLS, CALLBACKS"),
+            (1, 1)
+        );
+
+        e.lua()
+            .load(r#"Tracker:FindObjectForCode("sword").Active = true"#)
+            .exec()
+            .unwrap();
+        e.settle();
+        assert_eq!(level("@Async/Gated"), AccessibilityLevel::Normal);
+        assert_eq!(
+            global::<(i64, i64)>(&e, "GENERATE_CALLS, CALLBACKS"),
+            (2, 2)
+        );
+        assert!(!global::<bool>(&e, "CALLBACK_DURING_EVAL"));
+        assert_eq!(e.errors().len(), 2, "only init.lua's: {:?}", e.errors());
     }
 
     #[test]

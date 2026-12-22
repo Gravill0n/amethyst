@@ -1,6 +1,7 @@
 //! Sandboxed Lua 5.3 states for PopTracker packs.
 
 pub mod archipelago;
+pub mod asyncscript;
 pub mod luaitem;
 pub mod scripthost;
 pub mod tracker;

@@ -370,7 +370,7 @@ pub(super) fn lua_item_changed(lua: &Lua, i: usize) {
 }
 
 /// Recomputes the access levels if something changed since the last computation.
-fn fresh_levels(lua: &Lua) {
+pub fn fresh_levels(lua: &Lua) {
     let locs = {
         let mut st = state(lua);
         if !st.stale || st.updating {

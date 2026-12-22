@@ -30,7 +30,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
 }
 
 /// PopTracker's pack-bound `require` (see the module docs).
-fn require(lua: &Lua, pack: &Pack, name: &str) -> Result<Value> {
+pub(super) fn require(lua: &Lua, pack: &Pack, name: &str) -> Result<Value> {
     record_used(lua, "require");
     let loaded: Table = lua.named_registry_value("_LOADED")?;
     let cached: Value = loaded.raw_get(name)?;
@@ -88,7 +88,7 @@ pub fn load_script(lua: &Lua, pack: &Pack, file: &str) -> bool {
 }
 
 /// `scripts/` prefix and `.lua` suffix dropped (ASCII case-insensitive), `/` → `.`.
-fn module_name(file: &str) -> String {
+pub(super) fn module_name(file: &str) -> String {
     let mut m = file;
     if m.get(..8)
         .is_some_and(|p| p.eq_ignore_ascii_case("scripts/"))

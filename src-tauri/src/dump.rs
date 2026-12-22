@@ -33,9 +33,11 @@ pub struct Dump {
 }
 
 impl Dump {
-    /// Every unique `@` code of the pack's `LOCATION_MAPPING` global (values are code lists,
-    /// or one code string as in Celeste), resolved like `Tracker:FindObjectForCode`.
+    /// Settles the engine ([`PackEngine::settle`]), then resolves every unique `@` code of
+    /// the pack's `LOCATION_MAPPING` global (values are code lists, or one code string as in
+    /// Celeste) like `Tracker:FindObjectForCode`.
     pub fn of(engine: &PackEngine) -> Result<Dump, String> {
+        engine.settle();
         let codes: Option<Vec<String>> = engine
             .lua()
             .load(
@@ -410,6 +412,27 @@ mod tests {
         let d = Dump::from_poptracker_log(&lines[0]).unwrap();
         assert!(d.sections.contains_key("@Str/Only"));
         assert_eq!(d, Dump::of(&e).unwrap());
+    }
+
+    // Celeste's `CanAccess` only knows its levels after a RunScriptAsync callback.
+    #[test]
+    fn dump_of_settles_async_scripts_first() {
+        let e = engine();
+        e.lua()
+            .load(
+                r#"assert(ScriptHost:LoadScript("scripts/async/logic.lua"))
+                LOCATION_MAPPING = { [1] = "@Async/Open" }"#,
+            )
+            .exec()
+            .unwrap();
+        let d = Dump::of(&e).unwrap();
+        assert_eq!(
+            d.sections["@Async/Open"],
+            Some(Section {
+                level: 6,
+                available: 1
+            })
+        );
     }
 
     #[test]
