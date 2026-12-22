@@ -6,8 +6,11 @@ pub mod luaitem;
 pub mod scripthost;
 pub mod tracker;
 
+use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::fmt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use mlua::{Function, Lua, LuaOptions, MultiValue, Result, StdLib, Table, Value};
 
@@ -110,9 +113,19 @@ impl fmt::Display for ApiUsage {
     }
 }
 
-/// Pack script errors of one Lua state (stored as app data).
+/// Distinct script errors a state keeps (later ones are only counted).
+pub const MAX_ERRORS: usize = 100;
+
+/// Pack script errors of one Lua state (stored as app data): the first [`MAX_ERRORS`]
+/// distinct messages, and how many were reported in all.
 #[derive(Default)]
-struct ScriptErrors(Vec<String>);
+struct ScriptErrors {
+    first: Vec<String>,
+    total: usize,
+}
+
+/// Bytes one Lua state may allocate; past that an allocation fails with a Lua memory error.
+pub const MEMORY_LIMIT: usize = 512 << 20;
 
 /// Globals that get an unimplemented-stub guard.
 const GUARDED: [&str; 5] = [
@@ -134,7 +147,10 @@ pub fn new_state() -> Result<Lua> {
         StdLib::STRING | StdLib::TABLE | StdLib::MATH,
         LuaOptions::default(),
     )?;
+    lua.set_memory_limit(MEMORY_LIMIT)?;
     lua.set_app_data(ScriptErrors::default());
+    lua.set_app_data(ApiUsage::default());
+    lua.set_app_data(InCap(Cell::new(false)));
     let g = lua.globals();
     for name in ["dofile", "loadfile", "load"] {
         g.raw_set(name, Value::Nil)?;
@@ -173,9 +189,6 @@ pub fn new_state() -> Result<Lua> {
 /// `UNIMPLEMENTED <api_name>:<key>` once and records it in [`ApiUsage`].
 /// Works for both `T:Foo()` and `T.Foo()` since the stub ignores its arguments.
 pub fn guard_table(lua: &Lua, table: &Table, api_name: &'static str) -> Result<()> {
-    if lua.app_data_ref::<ApiUsage>().is_none() {
-        lua.set_app_data(ApiUsage::default());
-    }
     let index = lua.create_function(move |lua, (_t, key): (Value, Value)| {
         let Value::String(key) = key else {
             return Ok(Value::Nil);
@@ -199,7 +212,9 @@ pub fn stub(lua: &Lua, full: String) -> Result<Function> {
 /// Records `full` in [`ApiUsage`], logging `UNIMPLEMENTED <full>` the first time.
 pub fn record_unimplemented(lua: &Lua, full: &str) {
     let first = lua
-        .app_data_mut::<ApiUsage>()
+        .try_app_data_mut::<ApiUsage>()
+        .ok()
+        .flatten()
         .is_some_and(|mut u| u.unimplemented.insert(full.to_owned()));
     if first {
         eprintln!("UNIMPLEMENTED {full}");
@@ -218,18 +233,22 @@ pub fn bind(lua: &Lua, table: &Table, api_name: &str, key: &str, f: Function) ->
 
 /// Records `full` as an implemented API the pack used.
 pub fn record_used(lua: &Lua, full: &str) {
-    if let Some(mut u) = lua.app_data_mut::<ApiUsage>()
+    if let Ok(Some(mut u)) = lua.try_app_data_mut::<ApiUsage>()
         && !u.used.contains(full)
     {
         u.used.insert(full.to_owned());
     }
 }
 
-/// Logs a pack script error and keeps it for [`script_errors`].
+/// Logs a pack script error, counts it, and keeps it for [`script_errors`] if it is one of
+/// the first [`MAX_ERRORS`] distinct messages.
 pub fn report_error(lua: &Lua, msg: String) {
     eprintln!("{msg}");
-    if let Some(mut e) = lua.app_data_mut::<ScriptErrors>() {
-        e.0.push(msg);
+    if let Ok(Some(mut e)) = lua.try_app_data_mut::<ScriptErrors>() {
+        e.total += 1;
+        if e.first.len() < MAX_ERRORS && !e.first.contains(&msg) {
+            e.first.push(msg);
+        }
     }
 }
 
@@ -237,8 +256,58 @@ pub fn report_error(lua: &Lua, msg: String) {
 /// src/core/tracker.h:29 `DEFAULT_EXEC_LIMIT`).
 pub const EXEC_LIMIT: u32 = 600_000;
 
-/// Marks a [`capped`] call in progress, so nested calls share its budget.
-struct InCap;
+/// A [`capped`] call is in progress, so nested calls share its budget. Set up by
+/// [`new_state`] and only flipped later: inserting or removing app data panics while any app
+/// data is borrowed.
+struct InCap(Cell<bool>);
+
+/// Set when the state's owner stops it (see [`set_stop`]).
+struct Stop(Arc<AtomicBool>);
+
+/// Instructions between two checks of the [`set_stop`] flag outside capped calls.
+const STOP_CHECK: u32 = 100_000;
+
+/// Makes running Lua code error ("engine stopped") within [`STOP_CHECK`] instructions once
+/// `stop` is set, so a pack looping uncapped (init, watches, handlers) can be ended.
+// ponytail: like the cap, the error is catchable: `while true do pcall(loop) end` keeps running.
+pub fn set_stop(lua: &Lua, stop: Arc<AtomicBool>) -> Result<()> {
+    lua.set_app_data(Stop(stop));
+    restore_hook(lua)
+}
+
+/// The hook outside capped calls: the stop check if [`set_stop`] was called, else none.
+fn restore_hook(lua: &Lua) -> Result<()> {
+    let stop = lua
+        .try_app_data_ref::<Stop>()
+        .ok()
+        .flatten()
+        .map(|s| s.0.clone());
+    match stop {
+        Some(stop) => lua.set_hook(
+            mlua::HookTriggers::new().every_nth_instruction(STOP_CHECK),
+            move |_, _| stopped(&stop),
+        ),
+        None => {
+            lua.remove_hook();
+            Ok(())
+        }
+    }
+}
+
+fn stopped(stop: &AtomicBool) -> Result<mlua::VmState> {
+    if stop.load(Ordering::Relaxed) {
+        Err(mlua::Error::runtime("engine stopped"))
+    } else {
+        Ok(mlua::VmState::Continue)
+    }
+}
+
+fn in_cap(lua: &Lua, on: Option<bool>) -> bool {
+    match lua.try_app_data_ref::<InCap>() {
+        Ok(Some(c)) => on.map_or(c.0.get(), |on| c.0.replace(on)),
+        _ => false,
+    }
+}
 
 /// Runs `f`, a `$func` rule or frame handler call into pack Lua, with at most [`EXEC_LIMIT`]
 /// instructions: past that the Lua code errors with "instruction limit reached". Nested calls
@@ -249,10 +318,10 @@ struct InCap;
 /// pack looping there hangs its engine thread as it hangs PopTracker.
 // ponytail: the error is catchable, so `while true do pcall(loop) end` still hangs; needs a non-catchable abort (mlua has none for Lua 5.3).
 pub fn capped<R>(lua: &Lua, f: impl FnOnce() -> Result<R>) -> Result<R> {
-    if lua.app_data_ref::<InCap>().is_some() {
+    if in_cap(lua, None) {
         return f();
     }
-    lua.set_app_data(InCap);
+    in_cap(lua, Some(true));
     let res = lua
         .set_hook(
             mlua::HookTriggers::new().every_nth_instruction(EXEC_LIMIT),
@@ -263,21 +332,33 @@ pub fn capped<R>(lua: &Lua, f: impl FnOnce() -> Result<R>) -> Result<R> {
             },
         )
         .and_then(|()| f());
-    lua.remove_hook();
-    lua.remove_app_data::<InCap>();
-    res
+    let restored = restore_hook(lua);
+    in_cap(lua, Some(false));
+    res.and_then(|r| restored.map(|()| r))
 }
 
-/// Pack script errors reported in `lua` so far, oldest first.
+/// The first [`MAX_ERRORS`] distinct pack script errors reported in `lua`, oldest first.
 pub fn script_errors(lua: &Lua) -> Vec<String> {
-    lua.app_data_ref::<ScriptErrors>()
-        .map(|e| e.0.clone())
+    lua.try_app_data_ref::<ScriptErrors>()
+        .ok()
+        .flatten()
+        .map(|e| e.first.clone())
         .unwrap_or_default()
+}
+
+/// How many pack script errors were reported in `lua`, repeats included.
+pub fn error_count(lua: &Lua) -> usize {
+    lua.try_app_data_ref::<ScriptErrors>()
+        .ok()
+        .flatten()
+        .map_or(0, |e| e.total)
 }
 
 /// Snapshot of the API usage recorded in `lua`.
 pub fn api_usage(lua: &Lua) -> ApiUsage {
-    lua.app_data_ref::<ApiUsage>()
+    lua.try_app_data_ref::<ApiUsage>()
+        .ok()
+        .flatten()
         .map(|u| u.clone())
         .unwrap_or_default()
 }
@@ -400,6 +481,36 @@ mod tests {
         report_error(&a, "boom".into());
         assert_eq!(script_errors(&a), ["boom"]);
         assert!(script_errors(&b).is_empty());
+    }
+
+    #[test]
+    fn script_errors_keep_the_first_distinct_messages_and_count_all() {
+        let lua = new_state().unwrap();
+        for n in 0..1000 {
+            report_error(&lua, format!("e{}", n % 150));
+        }
+        let kept = script_errors(&lua);
+        assert_eq!(kept.len(), MAX_ERRORS);
+        assert_eq!(kept[0], "e0");
+        assert_eq!(kept[99], "e99");
+        assert_eq!(error_count(&lua), 1000);
+    }
+
+    #[test]
+    fn a_set_stop_flag_ends_an_uncapped_loop() {
+        let lua = new_state().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        set_stop(&lua, stop.clone()).unwrap();
+        let spin = lua
+            .load("return function() for i = 1, 2e5 do end return true end")
+            .eval::<Function>()
+            .unwrap();
+        assert!(spin.call::<bool>(()).unwrap(), "runs while not stopped");
+        // A capped call puts the stop check back afterwards.
+        capped(&lua, || spin.call::<bool>(())).unwrap();
+        stop.store(true, Ordering::Relaxed);
+        let err = lua.load("while true do end").exec().unwrap_err();
+        assert!(err.to_string().contains("engine stopped"), "{err}");
     }
 
     fn engine() -> crate::engine::PackEngine {

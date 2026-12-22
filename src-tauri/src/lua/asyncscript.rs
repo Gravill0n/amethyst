@@ -84,7 +84,7 @@ fn run_script_async(
         })
         .map_err(|e| format!("Error running script async: {e}"));
     let progress = progress.take();
-    if let Some(mut p) = lua.app_data_mut::<Pending>() {
+    if let Ok(Some(mut p)) = lua.try_app_data_mut::<Pending>() {
         p.0.push(Task {
             outcome,
             progress,
@@ -127,7 +127,9 @@ fn sandbox(
 /// result. Tasks the callbacks queue wait for the next call. Errors are logged.
 pub fn run_callbacks(lua: &Lua) {
     let tasks = lua
-        .app_data_mut::<Pending>()
+        .try_app_data_mut::<Pending>()
+        .ok()
+        .flatten()
         .map(|mut p| std::mem::take(&mut p.0))
         .unwrap_or_default();
     for task in tasks {
@@ -145,7 +147,9 @@ pub fn run_callbacks(lua: &Lua) {
 
 /// Tasks are waiting for [`run_callbacks`].
 pub fn pending(lua: &Lua) -> bool {
-    lua.app_data_ref::<Pending>()
+    lua.try_app_data_ref::<Pending>()
+        .ok()
+        .flatten()
         .is_some_and(|p| !p.0.is_empty())
 }
 

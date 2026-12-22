@@ -5,9 +5,10 @@
 //! `Tracker.BulkUpdate` is on. A release of 500 items is one evaluation.
 
 use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::thread::JoinHandle;
 
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
@@ -46,7 +47,10 @@ pub struct LogicReport {
     /// AP location id → best level among its `LOCATION_MAPPING` sections (ids whose codes
     /// resolve no section are left out).
     pub location_levels: Arc<BTreeMap<i64, AccessibilityLevel>>,
-    pub errors: Vec<String>,
+    /// The first [`crate::lua::MAX_ERRORS`] distinct pack errors.
+    pub errors: Arc<[String]>,
+    /// How many pack errors were reported in all, repeats included.
+    pub error_total: usize,
 }
 
 impl LogicReport {
@@ -54,7 +58,8 @@ impl LogicReport {
         LogicReport {
             state,
             location_levels: Arc::default(),
-            errors: Vec::new(),
+            errors: Arc::default(),
+            error_total: 0,
         }
     }
 }
@@ -63,11 +68,11 @@ impl LogicReport {
 /// queued under (0 before any [`Msg::Session`]).
 pub type Outgoing = (u64, ClientMessage);
 
-/// The worker thread. Dropping it stops and joins the thread.
+/// The worker thread. Dropping it stops the thread without waiting for it.
 pub struct EngineHandle {
     tx: Sender<Msg>,
     reports: watch::Receiver<LogicReport>,
-    thread: Option<JoinHandle<()>>,
+    stop: Arc<AtomicBool>,
 }
 
 impl EngineHandle {
@@ -82,12 +87,13 @@ impl EngineHandle {
     }
 }
 
+/// Never joins: packs run uncapped (init, watches, handlers), so a looping one would block the
+/// dropping thread, a tokio worker. The stop flag makes its Lua code error at the next check.
+// ponytail: a pack looping through `pcall` survives the stop error and leaks its thread (and state) until exit.
 impl Drop for EngineHandle {
     fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Msg::Stop);
-        if let Some(t) = self.thread.take() {
-            let _ = t.join();
-        }
     }
 }
 
@@ -104,23 +110,35 @@ pub(crate) fn spawn_with(
 ) -> EngineHandle {
     let (tx, rx) = mpsc::channel();
     let (report_tx, reports) = watch::channel(LogicReport::state(LogicState::Loading));
-    let thread = std::thread::Builder::new()
+    let stop = Arc::new(AtomicBool::new(false));
+    let flag = stop.clone();
+    std::thread::Builder::new()
         .name(format!("pack {}", pack.manifest.package_uid))
-        .spawn(move || match PackEngine::load(pack) {
-            Ok(engine) => {
-                setup(&engine);
-                run(&engine, &rx, &outgoing, &report_tx);
-            }
-            Err(e) => {
-                report_tx.send_replace(LogicReport::state(LogicState::Failed(e.to_string())));
+        .spawn(move || {
+            // A panic (a bug, or one a pack provoked) must not leave a stale report.
+            let ran = catch_unwind(AssertUnwindSafe(|| {
+                match PackEngine::load_stoppable(pack, flag) {
+                    Ok(engine) => {
+                        setup(&engine);
+                        run(&engine, &rx, &outgoing, &report_tx);
+                    }
+                    Err(e) => {
+                        report_tx
+                            .send_replace(LogicReport::state(LogicState::Failed(e.to_string())));
+                    }
+                }
+            }));
+            if let Err(panic) = ran {
+                let msg = (panic.downcast_ref::<&str>().copied())
+                    .or(panic.downcast_ref::<String>().map(String::as_str))
+                    .unwrap_or("unknown panic");
+                report_tx.send_replace(LogicReport::state(LogicState::Failed(format!(
+                    "pack engine crashed: {msg}"
+                ))));
             }
         })
         .expect("spawning a pack engine thread");
-    EngineHandle {
-        tx,
-        reports,
-        thread: Some(thread),
-    }
+    EngineHandle { tx, reports, stop }
 }
 
 fn run(
@@ -166,21 +184,19 @@ fn flush(engine: &PackEngine, epoch: u64, outgoing: &UnboundedSender<Outgoing>) 
 }
 
 fn report(engine: &PackEngine) -> LogicReport {
-    let errors = engine.errors();
-    match location_levels(engine) {
-        Ok(levels) if levels.is_empty() => LogicReport {
-            errors,
-            ..LogicReport::state(LogicState::NoPack)
-        },
-        Ok(levels) => LogicReport {
-            state: LogicState::Ready,
-            location_levels: Arc::new(levels),
-            errors,
-        },
-        Err(e) => LogicReport {
-            errors,
-            ..LogicReport::state(LogicState::Failed(format!("reading LOCATION_MAPPING: {e}")))
-        },
+    let (state, levels) = match location_levels(engine) {
+        Ok(levels) if levels.is_empty() => (LogicState::NoPack, levels),
+        Ok(levels) => (LogicState::Ready, levels),
+        Err(e) => (
+            LogicState::Failed(format!("reading LOCATION_MAPPING: {e}")),
+            BTreeMap::new(),
+        ),
+    };
+    LogicReport {
+        state,
+        location_levels: Arc::new(levels),
+        errors: engine.errors().into(),
+        error_total: engine.error_count(),
     }
 }
 
@@ -347,7 +363,7 @@ mod tests {
     }
 
     #[test]
-    fn handles_have_independent_globals_and_drop_joins_the_thread() {
+    fn handles_have_independent_globals_and_drop_stops_the_thread() {
         let (go_a, wait_a) = mpsc::channel();
         let (go_b, wait_b) = mpsc::channel();
         let (a, mut rx_a) = handle(wait_a);
@@ -368,8 +384,12 @@ mod tests {
             drop(a);
             dropped.send(()).unwrap();
         });
-        done.recv_timeout(WAIT).expect("drop joins the worker");
-        assert_eq!(rx_a.try_recv(), Err(TryRecvError::Disconnected));
+        done.recv_timeout(WAIT).expect("drop returns");
+        let deadline = Instant::now() + WAIT;
+        while rx_a.try_recv() != Err(TryRecvError::Disconnected) {
+            assert!(Instant::now() < deadline, "the worker never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(
             ping(&b, &mut rx_b).1,
             "1 nil",
@@ -385,6 +405,79 @@ mod tests {
         assert_eq!(r.state, LogicState::NoPack);
         assert!(r.location_levels.is_empty());
         assert_eq!(r.errors.len(), 2, "init.lua's: {:?}", r.errors);
+        assert_eq!(r.error_total, 2);
+    }
+
+    /// Drops `h` on another thread; panics unless that returns within a second.
+    fn drop_quickly(h: EngineHandle) {
+        let (dropped, done) = mpsc::channel();
+        std::thread::spawn(move || {
+            drop(h);
+            dropped.send(()).unwrap();
+        });
+        done.recv_timeout(Duration::from_secs(1))
+            .expect("dropping the handle blocked");
+    }
+
+    #[test]
+    fn dropping_a_hung_engine_returns_at_once_and_stops_its_thread() {
+        let (tx, mut rx) = unbounded_channel();
+        let h = spawn(crate::engine::temp_pack("hang", "while true do end"), tx);
+        std::thread::sleep(Duration::from_millis(100)); // inside init.lua's loop
+        assert_eq!(h.reports().borrow().state, LogicState::Loading);
+        drop_quickly(h);
+        // The stop flag ends the loop, so the thread ends and drops its outgoing sender.
+        let deadline = Instant::now() + WAIT;
+        while rx.try_recv() != Err(TryRecvError::Disconnected) {
+            assert!(Instant::now() < deadline, "the worker never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_panicking_worker_reports_failed() {
+        let (tx, _rx) = unbounded_channel();
+        let h = spawn_with(minipack(), tx, |_| panic!("setup boom"));
+        let r = wait_report(&h, |r| r.state != LogicState::Loading);
+        match r.state {
+            LogicState::Failed(e) => assert!(e.contains("setup boom"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failing_location_mapping_reports_failed() {
+        let (tx, _rx) = unbounded_channel();
+        let h = spawn_with(minipack(), tx, |e| {
+            e.lua()
+                .load(r#"LOCATION_MAPPING = setmetatable({}, {__pairs = function() error("boom") end})"#)
+                .exec()
+                .unwrap()
+        });
+        let r = wait_report(&h, |r| r.state != LogicState::Loading);
+        match r.state {
+            LogicState::Failed(e) => assert!(e.contains("LOCATION_MAPPING"), "{e}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_error_on_every_item_keeps_the_first_distinct_messages_and_counts_all() {
+        let (tx, _rx) = unbounded_channel();
+        let h = spawn_with(minipack(), tx, |e| {
+            e.lua()
+                .load(r#"Archipelago:AddItemHandler("bad", function(i) error("item " .. i) end)"#)
+                .exec()
+                .unwrap()
+        });
+        h.send(session(1));
+        for i in 0..1000 {
+            h.send(item(i));
+        }
+        // init.lua reports 2 errors of its own.
+        let r = wait_report(&h, |r| r.error_total == 1002);
+        assert_eq!(r.errors.len(), crate::lua::MAX_ERRORS);
+        assert!(r.errors[2].contains("item 0"), "{:?}", r.errors[2]);
     }
 
     /// The Emerald `mid` recording fed through a handle (as `run_slot` will: `Session` before

@@ -234,14 +234,16 @@ async fn run_slot(
     // Status-only connections send nothing after Connect and run no pack.
     let mut outbound = cfg.outbound.filter(|_| cfg.full);
     let engine = cfg.engine.filter(|_| cfg.full);
-    if let Some(e) = &engine {
-        tokio::spawn(copy_reports(
+    // Ends with this function (returned or aborted), not with the engine thread, which a
+    // hung pack may keep alive.
+    let _copier = engine.as_ref().map(|e| {
+        AbortOnDrop(tokio::spawn(copy_reports(
             e.reports(),
             shared.clone(),
             cfg.name.clone(),
             changed.clone(),
-        ));
-    }
+        )))
+    });
     let mut tracker = Tracker::default();
     let mut attempt = 0;
     // One per connection attempt: packets queued for an earlier one are never sent.
@@ -345,7 +347,17 @@ fn feed(engine: &EngineHandle, epoch: u64, s: &Session, ev: &HandlerEvent) {
     engine.send(Msg::Event(ev.clone()));
 }
 
-/// Copies every engine report into `name`'s status until the engine ends.
+/// Aborts its task when dropped.
+struct AbortOnDrop(JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Copies every engine report into `name`'s status until the engine ends (or the slot task
+/// aborts it).
 async fn copy_reports(
     mut reports: watch::Receiver<LogicReport>,
     shared: Shared,
@@ -940,6 +952,90 @@ pub(crate) mod tests {
         .map(|(c, w)| (*c, w.to_string()))
         .collect();
         assert_eq!(log, want);
+    }
+
+    #[tokio::test]
+    async fn the_report_copier_ends_with_the_slot_task() {
+        // An engine whose thread never ends (its setup blocks), so its reports never close.
+        let (block, wait) = std::sync::mpsc::channel::<()>();
+        let (tx, _outbound) = mpsc::unbounded_channel();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        let engine =
+            crate::logic::spawn_with(crate::pack::Pack::open(&dir).unwrap(), tx, move |_| {
+                let _ = wait.recv();
+            });
+        let mut cfg = cfg("ws://127.0.0.1:1", "Alice", true);
+        cfg.engine = Some(engine);
+        let shared = shared(&["Alice"]);
+        let (changed, mut changes) = watch::channel(());
+        let (stop, cancel) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(run_slot(
+            cfg,
+            shared.clone(),
+            changed,
+            Arc::new(Semaphore::new(4)),
+            async {
+                let _ = cancel.await;
+            },
+            |_| Duration::from_secs(60),
+        ));
+        wait_for(&shared, "Alice", |s| s.logic.is_some()).await;
+        stop.send(()).unwrap();
+        task.await.unwrap();
+        // Every `changed` sender is gone once the copier ended too.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while changes.changed().await.is_ok() {}
+        })
+        .await
+        .expect("the report copier outlived its slot");
+        drop(block);
+    }
+
+    #[tokio::test]
+    async fn a_reconnect_replays_items_without_double_counting() {
+        // Every Connected comes with the whole item list from index 0; "drop" closes the socket.
+        let (addr, _) = mock(|_, p| match p["cmd"].as_str().unwrap() {
+            "GetDataPackage" => Some(vec![data_package()]),
+            "Connect" => Some(vec![connected(1), items(0, &[(13, 2), (13, 2), (20, 1)])]),
+            "Say" if p["text"] == "drop" => None,
+            _ => Some(vec![]),
+        })
+        .await;
+        let (tx, outbound) = mpsc::unbounded_channel();
+        let mut cfg = cfg(&addr, "Alice", true);
+        cfg.outbound = Some(outbound);
+        let shared = shared(&["Alice"]);
+        let task = tokio::spawn(run_slot(
+            cfg,
+            shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
+            std::future::pending(),
+            |_| Duration::from_millis(1),
+        ));
+        let counted = |s: &SlotStatus| {
+            let mut ids = s.items.to_vec();
+            ids.sort();
+            ids
+        };
+        let s = wait_for(&shared, "Alice", |s| s.epoch == 1 && s.items.len() == 3).await;
+        assert_eq!(counted(&s), [13, 13, 20]);
+        tx.send((
+            1,
+            ClientMessage::Say {
+                text: "drop".into(),
+            },
+        ))
+        .unwrap();
+        let s = wait_for(&shared, "Alice", |s| s.epoch == 2 && s.items.len() >= 3).await;
+        // Give a double count the time to show.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let s2 = shared.lock().unwrap()["Alice"].clone();
+        assert_eq!(counted(&s2), [13, 13, 20], "{s:?}");
+        let names: Vec<String> = s2.items.iter().map(|&id| s2.names.item_name(id)).collect();
+        assert_eq!(names.iter().filter(|n| *n == "Potion").count(), 2);
+        assert_eq!(names.iter().filter(|n| *n == "Badge").count(), 1);
+        task.abort();
     }
 
     fn chat_line(n: usize) -> Value {

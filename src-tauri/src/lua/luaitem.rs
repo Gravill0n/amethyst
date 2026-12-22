@@ -69,6 +69,7 @@ pub fn install(lua: &Lua) -> Result<()> {
     bind(lua, &host, "ScriptHost", "CreateLuaItem", create)
 }
 
+/// Never held across a Lua allocation or call (see `tracker::state`).
 fn items(lua: &Lua) -> AppDataRefMut<'_, LuaItems> {
     lua.app_data_mut::<LuaItems>()
         .expect("luaitem::install sets the items before binding the API")
@@ -242,26 +243,39 @@ impl UserData for LuaItemRef {
         });
         // luaitem.cpp:23-97.
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
-            let items = items(lua);
-            let item = &items.0[this.0];
-            let text = |s: &str| lua.create_string(s).map(Value::String);
-            let v = match key.as_str() {
-                "Name" => text(&item.name)?,
-                "Icon" => text(&item.icon)?,
-                "IconMods" => text(&item.icon_mods.join(", "))?,
-                "BadgeText" => text(&item.overlay)?,
-                "BadgeTextColor" => text(&item.overlay_color)?,
-                "MaskInput" => text("")?,
-                "Type" => text("custom")?,
-                "Owner" => Value::Table(lua.create_table()?),
-                "PotentialCodes" => match &item.potential_codes {
-                    Some(codes) => Value::Table(lua.create_sequence_from(codes.iter().cloned())?),
-                    None => Value::Nil,
-                },
-                k if SLOTS.contains(&k) => item.slots.get(k).cloned().unwrap_or(Value::Nil),
-                _ => return Ok(Value::Nil),
+            // Copied out first: creating Lua values may run a `__gc` that uses the items.
+            enum Out {
+                Text(String),
+                Codes(Option<Vec<String>>),
+                Owner,
+                Slot(Value),
+            }
+            let out = {
+                let items = items(lua);
+                let item = &items.0[this.0];
+                match key.as_str() {
+                    "Name" => Out::Text(item.name.clone()),
+                    "Icon" => Out::Text(item.icon.clone()),
+                    "IconMods" => Out::Text(item.icon_mods.join(", ")),
+                    "BadgeText" => Out::Text(item.overlay.clone()),
+                    "BadgeTextColor" => Out::Text(item.overlay_color.clone()),
+                    "MaskInput" => Out::Text(String::new()),
+                    "Type" => Out::Text("custom".into()),
+                    "Owner" => Out::Owner,
+                    "PotentialCodes" => Out::Codes(item.potential_codes.clone()),
+                    k if SLOTS.contains(&k) => {
+                        Out::Slot(item.slots.get(k).cloned().unwrap_or(Value::Nil))
+                    }
+                    _ => return Ok(Value::Nil),
+                }
             };
-            drop(items);
+            let v = match out {
+                Out::Text(s) => Value::String(lua.create_string(s)?),
+                Out::Owner => Value::Table(lua.create_table()?),
+                Out::Codes(Some(codes)) => Value::Table(lua.create_sequence_from(codes)?),
+                Out::Codes(None) => Value::Nil,
+                Out::Slot(v) => v,
+            };
             record_used(lua, &format!("LuaItem.{key}"));
             Ok(v)
         });

@@ -932,7 +932,7 @@ async fn get_overview(app: AppHandle) -> Option<Overview> {
     .await
 }
 
-/// The active room's chat buffer, oldest first; empty with no active room.
+/// One slot's detail page in the active room; `None` with no active room or no such slot.
 #[tauri::command]
 async fn get_slot(app: AppHandle, name: String) -> Option<SlotDetail> {
     blocking(app, move |app, state| {
@@ -970,6 +970,7 @@ async fn set_slot_pack(app: AppHandle, name: String, choice: SlotChoice) -> Resu
     .await
 }
 
+/// The active room's chat buffer, oldest first; empty with no active room.
 #[tauri::command]
 async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
     blocking(app, |_, state| {
@@ -2269,6 +2270,60 @@ mod tests {
 
         std::fs::remove_dir_all(&packs_dir).unwrap();
         std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    /// The restart `set_slot_pack` runs (`run_room`: `connect`, then `spawn_runner`'s
+    /// `slot_packs` + `RoomRunner::start`) gives a new runner on the new pack and variant.
+    #[tokio::test]
+    async fn set_slot_pack_restarts_the_active_room_on_the_chosen_variant() {
+        let fixtures = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let catalog = catalog::scan(std::slice::from_ref(&fixtures));
+        let config = temp_dir("restart-pack");
+        let cache = temp_dir("restart-pack-cache");
+        let file = RoomsFile {
+            active: Some("a".into()),
+            rooms: vec![Room {
+                server: "127.0.0.1:1".into(),
+                slots: vec![ProbeSlot {
+                    slot: 1,
+                    name: "Alice".into(),
+                    game: "Pokémon Minipack".into(),
+                }],
+                ..room("a", false)
+            }],
+            ..Default::default()
+        };
+        let secrets = MemoryStore::default();
+        let restart = || {
+            connect(&file, &secrets, "a", |room, pw| {
+                RoomRunner::start(room, pw, &cache, slot_packs(&config, room, &catalog))
+            })
+            .unwrap()
+            .unwrap()
+        };
+        let variant = |r: &RoomRunner| {
+            r.slot_detail("Alice", SlotChoice::Auto, vec![])
+                .and_then(|d| d.pack)
+                .map(|p| (p.uid, p.variant))
+        };
+        let before = restart();
+        assert_eq!(
+            variant(&before),
+            Some(("minipack".into(), "standard".into()))
+        );
+
+        let alt = PackChoice::Pack {
+            uid: "minipack".into(),
+            variant: "alt".into(),
+        };
+        save_slot_pack(&config, &file, "Alice", &alt).unwrap();
+        let after = restart();
+        assert!(after.id() > before.id());
+        assert_eq!(variant(&after), Some(("minipack".into(), "alt".into())));
+
+        drop((before, after));
+        let _ = std::fs::remove_dir_all(&config);
+        let _ = std::fs::remove_dir_all(&cache);
     }
 
     #[test]

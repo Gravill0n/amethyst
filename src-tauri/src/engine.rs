@@ -5,6 +5,8 @@
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 use mlua::{Lua, Result};
@@ -44,7 +46,14 @@ impl PackEngine {
     /// Creates a fresh state for `pack` (its selected variant) and runs `scripts/init.lua`.
     /// Only a broken Lua runtime is an `Err`; pack script errors land in [`Self::errors`].
     pub fn load(pack: Pack) -> Result<PackEngine> {
+        Self::load_stoppable(pack, Arc::default())
+    }
+
+    /// [`Self::load`]; setting `stop` makes the state's Lua code error from then on (see
+    /// [`lua::set_stop`]), even during `init.lua`.
+    pub fn load_stoppable(pack: Pack, stop: Arc<AtomicBool>) -> Result<PackEngine> {
         let lua = lua::new_state()?;
+        lua::set_stop(&lua, stop)?;
         tracker::install(&lua, pack.clone())?;
         scripthost::install(&lua, pack.clone())?;
         archipelago::install(&lua, &pack)?;
@@ -61,8 +70,14 @@ impl PackEngine {
     }
 
     /// Pack script errors so far (failed `LoadScript`, watch callbacks, rule functions).
+    /// The first [`lua::MAX_ERRORS`] distinct ones.
     pub fn errors(&self) -> Vec<String> {
         lua::script_errors(&self.lua)
+    }
+
+    /// How many pack script errors were reported, repeats included.
+    pub fn error_count(&self) -> usize {
+        lua::error_count(&self.lua)
     }
 
     pub fn api_usage(&self) -> ApiUsage {
@@ -169,6 +184,23 @@ impl PackEngine {
     }
 }
 
+/// A pack in a fresh temp dir whose only script is `scripts/init.lua` = `init` (one `ap`
+/// variant).
+#[cfg(test)]
+pub(crate) fn temp_pack(name: &str, init: &str) -> Pack {
+    let dir =
+        std::env::temp_dir().join(format!("amethyst-temp-pack-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("scripts")).unwrap();
+    std::fs::write(
+        dir.join("manifest.json"),
+        format!(r#"{{"name": "Temp", "package_uid": "temp-{name}", "variants": {{"v": {{"display_name": "V", "flags": ["ap"]}}}}}}"#),
+    )
+    .unwrap();
+    std::fs::write(dir.join("scripts/init.lua"), init).unwrap();
+    Pack::open(&dir).unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,15 +242,17 @@ mod tests {
             .eval()
             .unwrap();
         assert_eq!(name, "a");
-        let before = e.errors().len();
+        let before = e.error_count();
         e.run_frames(0.25);
         e.run_frames(1.5);
         assert_eq!(
             global::<String>(&e, "table.concat(FRAMES, ',')"),
             "0.25,1.5"
         );
+        // The same message twice: counted twice, kept once.
+        assert_eq!(e.error_count(), before + 2);
         let errors = e.errors();
-        assert_eq!(errors.len(), before + 2, "{errors:?}");
+        assert_eq!(errors.len(), before + 1, "{errors:?}");
         assert!(errors[before].contains("frame boom"), "{errors:?}");
     }
 
@@ -425,5 +459,50 @@ mod tests {
                 (3, s(&["@A/B/E", "@A/B/F"])),
             ])
         );
+    }
+
+    #[test]
+    fn an_unbounded_allocation_at_init_fails_its_load_with_a_logged_error() {
+        let e = PackEngine::load(temp_pack(
+            "oom",
+            r#"local t, s = {}, string.rep("x", 1 << 20)
+            for i = 1, math.huge do t[i] = s .. i end"#,
+        ))
+        .unwrap();
+        let errors = e.errors();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("memory"), "{errors:?}");
+        assert_eq!(global::<i64>(&e, "1 + 1"), 2, "the state still runs");
+    }
+
+    // A `__gc` finalizer runs inside whatever allocation triggers a GC step; one calling the API
+    // must not find a state borrowed by the Rust code that allocated (it used to panic with
+    // "already borrowed").
+    #[test]
+    fn finalizers_calling_the_api_while_properties_are_read_do_not_panic() {
+        let e = PackEngine::load(minipack()).unwrap();
+        e.lua()
+            .load(
+                r#"local mt = {__gc = function()
+                    Archipelago:Get({"x"})
+                    Tracker:FindObjectForCode("sword")
+                    ScriptHost:CreateLuaItem()
+                end}
+                local item = Tracker:FindObjectForCode("sword")
+                local section = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                local lua_item = ScriptHost:CreateLuaItem()
+                lua_item.Name = "n"
+                for round = 1, 20 do
+                    for i = 1, 1000 do setmetatable({}, mt) end
+                    for i = 1, 200 do
+                        local _ = Archipelago.CheckedLocations, Archipelago.ClientStatus,
+                            Tracker.ActiveVariantUID, item.Type, section.FullID, lua_item.Name
+                    end
+                end"#,
+            )
+            .exec()
+            .unwrap();
+        e.lua().gc_collect().unwrap();
+        assert!(e.errors().len() <= 2, "only init.lua's: {:?}", e.errors());
     }
 }

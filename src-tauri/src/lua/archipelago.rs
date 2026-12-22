@@ -153,37 +153,35 @@ pub fn install(lua: &Lua, pack: &Pack) -> Result<()> {
             let Value::Function(f) = f else {
                 return Ok(false);
             };
-            state(lua).handlers.push((kind, name, f));
+            state(lua)?.handlers.push((kind, name, f));
             Ok(true)
         })?;
         bind(lua, &ap, "Archipelago", key, add)?;
     }
     let get = lua.create_function(|lua, (_, keys): (Value, Value)| {
-        Ok(queue(lua, "Get", keys, |keys| {
-            ClientMessage::Get(Get { keys })
-        }))
+        queue(lua, "Get", keys, |keys| ClientMessage::Get(Get { keys }))
     })?;
     bind(lua, &ap, "Archipelago", "Get", get)?;
     let notify = lua.create_function(|lua, (_, keys): (Value, Value)| {
-        Ok(queue(lua, "SetNotify", keys, |keys| {
+        queue(lua, "SetNotify", keys, |keys| {
             ClientMessage::SetNotify(SetNotify { keys })
-        }))
+        })
     })?;
     bind(lua, &ap, "Archipelago", "SetNotify", notify)?;
     // `(int)` casts as luaglue does (_luamethod.17.h:48-54).
     let int = |n: Option<i64>| n.unwrap_or(0) as i32 as i64;
     let alias = lua.create_function(move |lua, (_, slot): (Value, Option<i64>)| {
-        Ok(read(lua, |s| s.alias(int(slot))))
+        read(lua, |s| s.alias(int(slot)))
     })?;
     bind(lua, &ap, "Archipelago", "GetPlayerAlias", alias)?;
     let game = lua.create_function(move |lua, (_, slot): (Value, Option<i64>)| {
-        Ok(read(lua, |s| s.game(int(slot))))
+        read(lua, |s| s.game(int(slot)))
     })?;
     bind(lua, &ap, "Archipelago", "GetPlayerGame", game)?;
     let item = lua.create_function(
         move |lua, (_, id, game): (Value, Option<i64>, mlua::LuaString)| {
             let game = game.to_string_lossy();
-            Ok(read(lua, |s| s.item_name(int(id), &game)))
+            read(lua, |s| s.item_name(int(id), &game))
         },
     )?;
     bind(lua, &ap, "Archipelago", "GetItemName", item)?;
@@ -192,7 +190,7 @@ pub fn install(lua: &Lua, pack: &Pack) -> Result<()> {
     // ponytail: no memory backends, so "SNES"/"UAT"/connector names say -1 where PopTracker
     // says Disconnected (1) for a pack declaring them; both read as "not connected (== 3)".
     let conn = lua.create_function(|lua, (_, backend): (Value, String)| {
-        let st = state(lua);
+        let st = state(lua)?;
         Ok(match (backend.as_str(), st.ap_backend, &st.session) {
             ("AP", true, Some(_)) => 3,
             ("AP", true, None) => 0,
@@ -205,11 +203,11 @@ pub fn install(lua: &Lua, pack: &Pack) -> Result<()> {
 }
 
 /// `f(session)`, or "Unknown" before `Connected` (aptracker.h:267-282).
-fn read(lua: &Lua, f: impl FnOnce(&SessionInfo) -> String) -> String {
-    state(lua)
+fn read(lua: &Lua, f: impl FnOnce(&SessionInfo) -> String) -> Result<String> {
+    Ok(state(lua)?
         .session
         .as_ref()
-        .map_or_else(|| "Unknown".into(), f)
+        .map_or_else(|| "Unknown".into(), f))
 }
 
 /// Serves the `Archipelago` properties ahead of the unimplemented guard.
@@ -223,20 +221,26 @@ fn bind_props(lua: &Lua, ap: &Table) -> Result<()> {
             Value::String(s) => s.to_string_lossy(),
             _ => String::new(),
         };
+        // Copied out first: building Lua values may run a `__gc` that calls the API.
+        let read = |f: fn(&SessionInfo) -> Value| -> Result<Option<Value>> {
+            Ok(state(lua)?.session.as_ref().map(f))
+        };
+        let ids = |f: fn(&SessionInfo) -> &BTreeSet<i64>| -> Result<Value> {
+            let ids: Vec<i64> = state(lua)?
+                .session
+                .as_ref()
+                .map(|s| f(s).iter().copied().collect())
+                .unwrap_or_default();
+            lua.create_sequence_from(ids).map(Value::Table)
+        };
         let value = {
-            let st = state(lua);
-            let session = st.session.as_ref();
-            let ids = |f: fn(&SessionInfo) -> &BTreeSet<i64>| {
-                lua.create_sequence_from(session.into_iter().flat_map(f).copied())
-                    .map(Value::Table)
-            };
             match name.as_str() {
-                "PlayerNumber" => Value::Integer(session.map_or(-1, |s| s.slot)),
-                "TeamNumber" => Value::Integer(session.map_or(-1, |s| s.team)),
-                "Seed" => match session {
-                    Some(s) => s.seed.as_str().into_lua(lua)?,
-                    None => Value::Nil,
-                },
+                "PlayerNumber" => read(|s| Value::Integer(s.slot))?.unwrap_or(Value::Integer(-1)),
+                "TeamNumber" => read(|s| Value::Integer(s.team))?.unwrap_or(Value::Integer(-1)),
+                "Seed" => {
+                    let seed = state(lua)?.session.as_ref().map(|s| s.seed.clone());
+                    seed.into_lua(lua)?
+                }
                 "CheckedLocations" => ids(|s| &s.checked)?,
                 "MissingLocations" => ids(|s| &s.missing)?,
                 "ClientStatus" => {
@@ -252,10 +256,7 @@ fn bind_props(lua: &Lua, ap: &Table) -> Result<()> {
                     }
                     Value::Table(t)
                 }
-                _ => {
-                    drop(st);
-                    return guard.call::<Value>((t, key));
-                }
+                _ => return guard.call::<Value>((t, key)),
             }
         };
         record_used(lua, &format!("Archipelago.{name}"));
@@ -265,7 +266,12 @@ fn bind_props(lua: &Lua, ap: &Table) -> Result<()> {
 }
 
 /// Queues `make(keys)` if `keys` is a table of strings and a slot is connected.
-fn queue(lua: &Lua, api: &str, keys: Value, make: fn(Vec<String>) -> ClientMessage) -> bool {
+fn queue(
+    lua: &Lua,
+    api: &str,
+    keys: Value,
+    make: fn(Vec<String>) -> ClientMessage,
+) -> Result<bool> {
     let strings = match keys {
         Value::Table(t) => t
             .pairs::<Value, Value>()
@@ -278,30 +284,39 @@ fn queue(lua: &Lua, api: &str, keys: Value, make: fn(Vec<String>) -> ClientMessa
     };
     let Some(strings) = strings else {
         eprintln!("Archipelago.{api}: keys must be array/table of string!");
-        return false;
+        return Ok(false);
     };
-    let mut st = state(lua);
+    let mut st = state(lua)?;
     if st.session.is_none() {
-        return false;
+        return Ok(false);
     }
     st.outgoing.push(make(strings));
-    true
+    Ok(true)
 }
 
-fn state(lua: &Lua) -> mlua::AppDataRefMut<'_, ApState> {
-    lua.app_data_mut::<ApState>()
-        .expect("archipelago::install sets the state before binding the API")
+/// The state, or a Lua error while it is borrowed: no borrow is held across a Lua allocation
+/// or call, so only a re-entrant call (e.g. a `__gc` finalizer) could find it busy.
+fn state(lua: &Lua) -> Result<mlua::AppDataRefMut<'_, ApState>> {
+    match lua.try_app_data_mut::<ApState>() {
+        Ok(Some(st)) => Ok(st),
+        Ok(None) => Err(mlua::Error::runtime("Archipelago is not installed")),
+        Err(_) => Err(mlua::Error::runtime("Archipelago state is busy")),
+    }
 }
 
 /// Sets what the session reads (`PlayerNumber`, `Seed`, `GetItemName`, …) return, and
 /// enables `Get`/`SetNotify`. Call it before dispatching the slot's `Clear`.
 pub fn set_session(lua: &Lua, session: SessionInfo) {
-    state(lua).session = Some(session);
+    if let Ok(mut st) = state(lua) {
+        st.session = Some(session);
+    }
 }
 
 /// Packets queued by `Get`/`SetNotify` since the last call, oldest first.
 pub fn take_outgoing(lua: &Lua) -> Vec<ClientMessage> {
-    std::mem::take(&mut state(lua).outgoing)
+    state(lua)
+        .map(|mut st| std::mem::take(&mut st.outgoing))
+        .unwrap_or_default()
 }
 
 /// Runs every handler registered for `event`, in registration order.
@@ -317,16 +332,18 @@ pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
         HandlerEvent::Error(_) | HandlerEvent::Print(_) => return,
     };
     // aptracker.h:166-172: the lists change before the handlers run.
-    if let (HandlerEvent::Location { id, .. }, Some(s)) = (event, &mut state(lua).session) {
+    let Ok(mut st) = state(lua) else { return };
+    if let (HandlerEvent::Location { id, .. }, Some(s)) = (event, &mut st.session) {
         s.checked.insert(*id);
         s.missing.remove(id);
     }
-    let handlers: Vec<(String, Function)> = state(lua)
+    let handlers: Vec<(String, Function)> = st
         .handlers
         .iter()
         .filter(|(k, _, _)| *k == kind)
         .map(|(_, name, f)| (name.clone(), f.clone()))
         .collect();
+    drop(st);
     for (name, f) in handlers {
         let result = args(lua, event).and_then(|a| f.call::<()>(a));
         if let Err(e) = result {
@@ -737,8 +754,10 @@ mod tests {
                 "after integer:1",
             ]
         );
+        // The same message twice: kept once, counted twice (init.lua's 2 errors before).
         let errors = handler_errors(&e);
-        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(e.error_count(), 4);
         assert!(
             errors[0].starts_with("Error calling Archipelago ItemHandler for item throws:"),
             "{errors:?}"

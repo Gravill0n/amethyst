@@ -587,7 +587,7 @@ impl RoomRunner {
         match &report.state {
             LogicState::Loading => SlotLogic::Loading,
             LogicState::NoPack => SlotLogic::NoPack {
-                errors: report.errors.len(),
+                errors: report.error_total,
             },
             LogicState::Failed(e) => SlotLogic::Failed(e.clone()),
             LogicState::Ready => SlotLogic::Ready {
@@ -599,7 +599,7 @@ impl RoomRunner {
                     })
                     .count(),
                 pack: pack.name.clone(),
-                errors: report.errors.len(),
+                errors: report.error_total,
             },
         }
     }
@@ -1124,7 +1124,8 @@ pub(crate) mod tests {
             p3.logic = Some(logic::LogicReport {
                 state: LogicState::Ready,
                 location_levels: Arc::new(levels.into()),
-                errors: vec![],
+                errors: Arc::default(),
+                error_total: 0,
             });
         }
         let ready = SlotLogic::Ready {
@@ -1139,6 +1140,31 @@ pub(crate) mod tests {
             Some(SlotLogic::Loading),
             "before the first report"
         );
+    }
+
+    #[tokio::test]
+    async fn a_pack_whose_location_mapping_fails_shows_failed() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let pack = crate::engine::temp_pack(
+            "bad-mapping",
+            r#"LOCATION_MAPPING = setmetatable({}, {__pairs = function() error("boom") end})"#,
+        );
+        let runner = RoomRunner::start_with(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("bad-mapping"),
+            [("P1".to_owned(), pack)].into(),
+            POLL,
+            jittered,
+        );
+        let failed = || match &runner.snapshot().slots[0].logic {
+            Some(SlotLogic::Failed(e)) => Some(e.clone()),
+            _ => None,
+        };
+        wait_until("P1 failed", || failed().is_some()).await;
+        runner.stop();
+        let e = failed().unwrap();
+        assert!(e.contains("LOCATION_MAPPING") && e.contains("boom"), "{e}");
     }
 
     #[tokio::test]
@@ -1211,6 +1237,7 @@ pub(crate) mod tests {
                     .into(),
                 ),
                 errors: (0..25).map(|n| n.to_string()).collect(),
+                error_total: 1000,
             });
         }
         let d = detail(&runner).unwrap();
@@ -1226,7 +1253,7 @@ pub(crate) mod tests {
             SlotLogic::Ready {
                 in_logic: 1,
                 pack: "Mini".into(),
-                errors: 25
+                errors: 1000
             }
         );
         assert_eq!(d.pack, Some(mini));
@@ -1640,6 +1667,19 @@ pub(crate) mod tests {
                 "missing": [{"id": 3, "name": "Cave", "level": "SequenceBreak"},
                     {"id": 4, "name": "Route", "level": null}]})
         );
+        // Null, not omitted: a row of someone else's slot and a slot without a pack.
+        let other = SlotRow {
+            logic: None,
+            ..o.slots[0].clone()
+        };
+        assert_eq!(serde_json::to_value(&other).unwrap()["logic"], Value::Null);
+        let packless = SlotDetail {
+            pack: None,
+            ..detail.clone()
+        };
+        let v = serde_json::to_value(&packless).unwrap();
+        assert!(v.as_object().unwrap().contains_key("pack"));
+        assert_eq!(v["pack"], Value::Null);
         for (choice, want) in [
             (PackChoice::Auto, json!({"kind": "Auto"})),
             (PackChoice::None, json!({"kind": "None"})),

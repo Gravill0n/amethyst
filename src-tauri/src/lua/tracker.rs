@@ -243,9 +243,8 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
         let name = prop_name(&key);
         if name == "ActiveVariantUID" {
             record_used(lua, "Tracker.ActiveVariantUID");
-            return lua
-                .create_string(&state(lua).pack.variant)
-                .map(Value::String);
+            let variant = state(lua).pack.variant.clone();
+            return lua.create_string(variant).map(Value::String);
         }
         let value = match name.as_str() {
             "BulkUpdate" => state(lua).bulk_update,
@@ -345,6 +344,10 @@ fn prop_name(key: &Value) -> String {
     }
 }
 
+/// Never held across a Lua allocation or call (a `__gc` finalizer may run in any allocation and
+/// call the API), so it is never found borrowed; a slip would panic the engine thread, which
+/// then reports `Failed`.
+// ponytail: infallible to keep the ~60 internal call sites plain; make it a `Result` if a re-entrant path appears.
 fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
     lua.app_data_mut::<TrackerState>()
         .expect("tracker::install sets the state before binding the API")
@@ -713,26 +716,31 @@ impl UserData for ItemRef {
         // PopTracker 0.35.4 src/core/jsonitem.cpp:372-438 (get) and 440-564 (set).
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
             let full = format!("JsonItem.{key}");
-            let st = state(lua);
-            let item = &st.items[this.0];
-            let text = |s: &str| lua.create_string(s).map(Value::String);
-            let v = match key.as_str() {
-                "Active" => Value::Boolean(item.active()),
-                "CurrentStage" => Value::Integer(item.current_stage()),
-                "AcquiredCount" => Value::Integer(item.acquired_count()),
-                "MinCount" => Value::Integer(item.min_count),
-                "MaxCount" => Value::Integer(item.max_count),
-                "Increment" => Value::Integer(item.increment),
-                "Type" => text(item.kind.as_str())?,
-                "BadgeText" => text(&item.badge_text)?,
-                "BadgeTextColor" => text(&item.badge_text_color)?,
-                "Icon" => text(&item.icon())?,
-                _ => {
-                    drop(st);
-                    return unknown_prop(lua, &full);
+            // Strings are copied out first: creating them may run a `__gc` that uses the state.
+            let v = {
+                let st = state(lua);
+                let item = &st.items[this.0];
+                match key.as_str() {
+                    "Active" => Ok(Value::Boolean(item.active())),
+                    "CurrentStage" => Ok(Value::Integer(item.current_stage())),
+                    "AcquiredCount" => Ok(Value::Integer(item.acquired_count())),
+                    "MinCount" => Ok(Value::Integer(item.min_count)),
+                    "MaxCount" => Ok(Value::Integer(item.max_count)),
+                    "Increment" => Ok(Value::Integer(item.increment)),
+                    "Type" => Err(item.kind.as_str().to_owned()),
+                    "BadgeText" => Err(item.badge_text.clone()),
+                    "BadgeTextColor" => Err(item.badge_text_color.clone()),
+                    "Icon" => Err(item.icon()),
+                    _ => {
+                        drop(st);
+                        return unknown_prop(lua, &full);
+                    }
                 }
             };
-            drop(st);
+            let v = match v {
+                Ok(v) => v,
+                Err(text) => Value::String(lua.create_string(text)?),
+            };
             record_used(lua, &full);
             Ok(v)
         });
@@ -835,12 +843,15 @@ impl UserData for SectionRef {
             if key == "AccessibilityLevel" {
                 return Ok(Value::Integer(section_state(lua, this.0).level as i64));
             }
+            if key == "FullID" {
+                let id = state(lua).locations.sections[this.0].full_id.clone();
+                return lua.create_string(id).map(Value::String);
+            }
             let st = state(lua);
             let sec = &st.locations.sections[this.0];
             Ok(match key.as_str() {
                 "ChestCount" => Value::Integer(sec.item_count),
                 "AvailableChestCount" => Value::Integer(sec.available_chest_count()),
-                "FullID" => Value::String(lua.create_string(&sec.full_id)?),
                 "Highlight" => Value::Integer(st.highlights.get(&this.0).copied().unwrap_or(0)),
                 _ => {
                     drop(st);
