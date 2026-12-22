@@ -22,9 +22,9 @@ use mlua::{
 
 use super::luaitem::{self, LuaItemRef};
 use super::{bind, record_unimplemented, record_used, report_error, stub};
-use crate::engine::{SectionState, Snapshot};
+use crate::engine::{SectionClick, SectionState, Snapshot};
 use crate::pack::Pack;
-use crate::pack::items::{Item, ItemType, parse_items};
+use crate::pack::items::{Action, Item, ItemPin, ItemType, parse_items};
 use crate::pack::locations::{Locations, MapDef};
 use crate::pack::rules::{self, AccessibilityLevel, Env, Levels, PinSection, Visibility};
 
@@ -180,12 +180,12 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
                     _ => Ok(Value::Nil),
                 };
             }
-            let item = st.items.iter().position(|i| i.can_provide(&code));
             drop(st);
-            if let Some(i) = item {
-                return ItemRef(i).into_lua(lua);
+            match find_item(lua, &code) {
+                Some(ItemKey::Json(i)) => ItemRef(i).into_lua(lua),
+                Some(ItemKey::Lua(i)) => LuaItemRef(i).into_lua(lua),
+                None => Ok(Value::Nil),
             }
-            luaitem::find(lua, &code).map(LuaItemRef).into_lua(lua)
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
@@ -374,6 +374,79 @@ fn can_provide(lua: &Lua, key: ItemKey, code: &str) -> bool {
         ItemKey::Json(i) => state(lua).items[i].can_provide(code),
         ItemKey::Lua(i) => luaitem::can_provide(lua, i, code),
     }
+}
+
+/// The item a non-`@` code finds (`FindObjectForCode`, `getItemByCode`): the first
+/// JSON item that can provide it, else the first LuaItem.
+fn find_item(lua: &Lua, code: &str) -> Option<ItemKey> {
+    let json = state(lua).items.iter().position(|i| i.can_provide(code));
+    json.map(ItemKey::Json)
+        .or_else(|| luaitem::find(lua, code).map(ItemKey::Lua))
+}
+
+/// A manual click on the item `code` finds (`Tracker::changeItemState`, tracker.cpp:948-979).
+/// A JSON item changes like a Lua write (logic goes stale, composites follow, watches fire)
+/// and its state after that is returned to pin. A LuaItem only gets its click callback.
+pub fn click_item(lua: &Lua, code: &str, action: Action) -> Option<ItemPin> {
+    match find_item(lua, code)? {
+        ItemKey::Json(i) => {
+            if !state(lua).items[i].change_state(action) {
+                return None;
+            }
+            on_change(lua, i);
+            Some(state(lua).items[i].pin())
+        }
+        ItemKey::Lua(i) => {
+            luaitem::click(lua, i, action);
+            None
+        }
+    }
+}
+
+/// A manual click on section `index` of location `loc` (`MapTooltip::MakeLocationIcon`,
+/// maptooltip.cpp:246-270). The location is looked up by ID and a `ref` acts on the
+/// section it points to. With `clear_as_group`, each hosted item gets Primary (`clear`)
+/// or Secondary first. Then the section clears or un-clears a chest: logic goes stale and
+/// section handlers fire.
+pub fn click_section(lua: &Lua, loc: usize, index: usize, clear: bool) -> SectionClick {
+    let mut out = SectionClick::default();
+    let Some((real, group, hosted)) = ({
+        let st = state(lua);
+        let locs = &st.locations;
+        locs.locations.get(loc).and_then(|l| {
+            let first = locs.locations.iter().position(|f| f.id == l.id)?;
+            let real = locs.real_section(*locs.locations[first].sections.get(index)?)?;
+            let s = &locs.sections[real];
+            Some((real, s.clear_as_group, s.hosted_items.clone()))
+        })
+    }) else {
+        return out;
+    };
+    if group {
+        let action = if clear {
+            Action::Primary
+        } else {
+            Action::Secondary
+        };
+        for code in hosted {
+            if let Some(pin) = click_item(lua, &code, action) {
+                out.items.push((code, pin));
+            }
+        }
+    }
+    let changed = {
+        let mut st = state(lua);
+        let changed = st.locations.sections[real].click(clear);
+        st.stale |= changed;
+        changed
+    };
+    if changed {
+        section_changed(lua, real);
+        let st = state(lua);
+        let s = &st.locations.sections[real];
+        out.section = Some((s.full_id.clone(), s.cleared()));
+    }
+    out
 }
 
 /// LuaItem `i` changed (its `onChange`, tracker.cpp:1210-1227): logic goes stale and its
@@ -805,6 +878,7 @@ impl UserData for ItemRef {
                     "MinCount" => Ok(Value::Integer(item.min_count)),
                     "MaxCount" => Ok(Value::Integer(item.max_count)),
                     "Increment" => Ok(Value::Integer(item.increment)),
+                    "Decrement" => Ok(Value::Integer(item.decrement)),
                     "Type" => Err(item.kind.as_str().to_owned()),
                     "BadgeText" => Err(item.badge_text.clone()),
                     "BadgeTextColor" => Err(item.badge_text_color.clone()),
@@ -864,6 +938,10 @@ impl UserData for ItemRef {
                     }
                     "Increment" => {
                         state(lua).items[this.0].increment = number(value)?;
+                        false
+                    }
+                    "Decrement" => {
+                        state(lua).items[this.0].decrement = number(value)?;
                         false
                     }
                     // Overlay changes emit `onChange` too, so they fire watches.
@@ -1614,6 +1692,94 @@ mod items {
             .unwrap();
         assert_eq!(n, 0);
     }
+
+    // tracker.cpp:948-979 (changeItemState): the item a code finds changes like a Lua
+    // write, so watches fire and logic goes stale; the result is the state to pin.
+    #[test]
+    fn click_item_fires_watches_marks_logic_stale_and_returns_the_pin() {
+        let lua = minipack_state();
+        lua.load(r#"fired = 0; ScriptHost:AddWatchForCode("w", "sword", function() fired = fired + 1 end)"#)
+            .exec()
+            .unwrap();
+        fresh_levels(&lua);
+        let pin = click_item(&lua, "SWORD", Action::Primary);
+        assert_eq!(
+            pin,
+            Some(ItemPin {
+                active: true,
+                stage: 0,
+                count: 0
+            })
+        );
+        assert!(state(&lua).stale);
+        assert_eq!(
+            click_item(&lua, "sword", Action::Primary),
+            None,
+            "no change, no pin"
+        );
+        assert_eq!(click_item(&lua, "nope", Action::Primary), None);
+        let fired: i64 = lua.globals().get("fired").unwrap();
+        assert_eq!(fired, 1);
+        assert_eq!(provider_count(&lua, "sword"), 1);
+    }
+
+    // jsonitem.cpp:348-358 plus tracker.cpp:215-247: a composite click drives its parts.
+    #[test]
+    fn click_composite_drives_its_parts() {
+        let lua = typed_state();
+        let pin = click_item(&lua, "grab", Action::Primary).unwrap();
+        assert_eq!((pin.active, pin.stage), (true, 3), "right part starts on");
+        assert_eq!(
+            click_item(&lua, "grab", Action::Secondary).unwrap().stage,
+            1
+        );
+        let (l, r): (bool, bool) = lua
+            .load(r#"return Tracker:FindObjectForCode("l_grab").Active, Tracker:FindObjectForCode("r_grab").Active"#)
+            .eval()
+            .unwrap();
+        assert_eq!((l, r), (true, false));
+        assert_eq!(click_item(&lua, "marker", Action::Primary), None, "static");
+    }
+
+    // luaitem.cpp:257-298: right/back → OnRightClickFunc, middle → OnMiddleClickFunc,
+    // left/forward → OnLeftClickFunc, each with the item; errors are logged. Not pinned.
+    #[test]
+    fn click_lua_item_calls_its_click_funcs() {
+        let lua = minipack_state();
+        lua.load(
+            r#"
+            log = {}
+            local i = ScriptHost:CreateLuaItem()
+            i.Name = "L"
+            i.PotentialCodes = {"lua"}
+            i.OnLeftClickFunc = function(self) table.insert(log, "left " .. self.Name) end
+            i.OnRightClickFunc = function(self) table.insert(log, "right") end
+            i.OnMiddleClickFunc = function(self) error("boom") end
+            local quiet = ScriptHost:CreateLuaItem()
+            quiet.PotentialCodes = {"quiet"}
+            "#,
+        )
+        .exec()
+        .unwrap();
+        for a in [
+            Action::Primary,
+            Action::Next,
+            Action::Secondary,
+            Action::Prev,
+            Action::Toggle,
+        ] {
+            assert_eq!(click_item(&lua, "lua", a), None);
+        }
+        assert_eq!(click_item(&lua, "quiet", Action::Primary), None);
+        let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
+        assert_eq!(log, "left L,left L,right,right");
+        let errors = crate::lua::script_errors(&lua);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("Error calling Item:onMiddleClick:"),
+            "{errors:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1980,6 +2146,120 @@ mod locations {
             .eval()
             .unwrap();
         assert!(!ok);
+    }
+
+    fn loc(lua: &Lua, path: &str) -> usize {
+        state(lua).locations.find_location(path).unwrap()
+    }
+
+    // maptooltip.cpp:246-270 and locationsection.cpp:153-173: a click on a `ref` section
+    // clears or un-clears one chest of the real one; handlers fire and logic goes stale.
+    #[test]
+    fn click_section_clears_one_chest_of_the_real_section() {
+        let lua = minipack_state();
+        lua.load(
+            r#"log = {}
+            ScriptHost:AddOnLocationSectionChangedHandler("h", function(s)
+                table.insert(log, s.FullID .. "=" .. s.AvailableChestCount)
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+        fresh_levels(&lua);
+        let town = loc(&lua, "Overworld/Town");
+        let id = "Overworld/Cave/Chest".to_owned();
+        let c = click_section(&lua, town, 0, true);
+        assert_eq!(c.section, Some((id.clone(), 1)));
+        assert!(c.items.is_empty());
+        assert!(state(&lua).stale);
+        click_section(&lua, town, 0, true);
+        click_section(&lua, town, 0, true);
+        assert_eq!(
+            click_section(&lua, town, 0, true),
+            SectionClick::default(),
+            "all cleared"
+        );
+        assert_eq!(
+            click_section(&lua, town, 0, false).section,
+            Some((id.clone(), 2))
+        );
+        assert_eq!(
+            click_section(&lua, town, 1, true),
+            SectionClick::default(),
+            "unresolved ref"
+        );
+        assert_eq!(click_section(&lua, town, 9, true), SectionClick::default());
+        let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
+        assert_eq!(log, format!("{id}=2,{id}=1,{id}=0,{id}=1"));
+    }
+
+    // maptooltip.cpp:255-262 with a JSON hosted item: the click pins its final state
+    // alongside the whole group's cleared count.
+    #[test]
+    fn click_clear_as_group_section_pins_hosted_json_items() {
+        let lua = minipack_state();
+        lua.load(r#"assert(Tracker:AddLocations("locations/group.json"))"#)
+            .exec()
+            .unwrap();
+        let altar = loc(&lua, "Altar");
+        let id = "Altar/Offering".to_owned();
+        let on = ItemPin {
+            active: true,
+            stage: 0,
+            count: 0,
+        };
+        let off = ItemPin {
+            active: false,
+            ..on
+        };
+        assert_eq!(
+            click_section(&lua, altar, 0, true),
+            SectionClick {
+                items: vec![("sword".into(), on)],
+                section: Some((id.clone(), 2)),
+            }
+        );
+        assert_eq!(provider_count(&lua, "sword"), 1);
+        assert_eq!(
+            click_section(&lua, altar, 0, false),
+            SectionClick {
+                items: vec![("sword".into(), off)],
+                section: Some((id, 0)),
+            }
+        );
+    }
+
+    // maptooltip.cpp:255-262: with clear_as_group the hosted items get Primary (clear) or
+    // Secondary (un-clear) first; locationsection.cpp:156,167 then clear all chests at once.
+    #[test]
+    fn click_clear_as_group_section_clicks_hosted_items() {
+        let lua = minipack_state();
+        lua.load(
+            r#"log = {}
+            local a = ScriptHost:CreateLuaItem()
+            a.PotentialCodes = {"boss_a"}
+            a.OnLeftClickFunc = function() table.insert(log, "a left") end
+            a.OnRightClickFunc = function() table.insert(log, "a right") end"#,
+        )
+        .exec()
+        .unwrap();
+        let cave = loc(&lua, "Overworld/Cave");
+        assert_eq!(
+            click_section(&lua, cave, 1, true),
+            SectionClick::default(),
+            "no chests"
+        );
+        click_section(&lua, cave, 1, false);
+        let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
+        assert_eq!(log, "a left,a right");
+
+        let chest = state(&lua).locations.find_section("Cave/Chest").unwrap();
+        let mut s = state(&lua).locations.sections[chest].clone();
+        s.clear_as_group = true;
+        assert!(s.click(true));
+        assert_eq!(s.cleared(), s.item_count);
+        assert!(s.click(false));
+        assert_eq!(s.cleared(), 0);
     }
 }
 

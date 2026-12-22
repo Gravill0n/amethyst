@@ -17,6 +17,7 @@ use mlua::{
 };
 
 use super::{bind, record_used, report_error, tracker};
+use crate::pack::items::Action;
 
 /// One `ScriptHost:CreateLuaItem` item.
 #[derive(Default)]
@@ -120,6 +121,26 @@ fn provides(lua: &Lua, i: usize, code: &str) -> i64 {
         Some(Err(e)) => {
             report_error(lua, format!("Error calling Item:ProvidesCode: {e}"));
             0
+        }
+    }
+}
+
+/// A click (luaitem.cpp:257-298): Secondary and Prev call `OnRightClickFunc`, Toggle
+/// `OnMiddleClickFunc`, the rest `OnLeftClickFunc`, with the item. Returns whether a
+/// callback ran without error; an error is logged.
+pub fn click(lua: &Lua, i: usize, action: Action) -> bool {
+    let (key, name) = match action {
+        Action::Secondary | Action::Prev => ("OnRightClickFunc", "onRightClick"),
+        Action::Toggle => ("OnMiddleClickFunc", "onMiddleClick"),
+        Action::Primary | Action::Next => ("OnLeftClickFunc", "onLeftClick"),
+    };
+    let f = items(lua).0[i].slots.get(key).cloned();
+    match call(f, LuaItemRef(i)) {
+        None => false,
+        Some(Ok(_)) => true,
+        Some(Err(e)) => {
+            report_error(lua, format!("Error calling Item:{name}: {e}"));
+            false
         }
     }
 }

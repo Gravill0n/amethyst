@@ -119,6 +119,26 @@ impl Section {
         self.cleared = cleared;
         true
     }
+
+    /// Chests cleared so far.
+    pub fn cleared(&self) -> i64 {
+        self.cleared
+    }
+
+    /// A manual click: clears one chest, or un-clears one; with `clear_as_group`, all of
+    /// them (PopTracker 0.35.4 locationsection.cpp:153-173). Returns whether it changed.
+    pub fn click(&mut self, clear: bool) -> bool {
+        let cleared = match (clear, self.clear_as_group) {
+            (true, _) if self.cleared >= self.item_count => return false,
+            (false, _) if self.cleared == 0 => return false,
+            (true, true) => self.item_count,
+            (true, false) => self.cleared + 1,
+            (false, true) => 0,
+            (false, false) => self.cleared - 1,
+        };
+        self.cleared = cleared;
+        true
+    }
 }
 
 /// All loaded locations, in load order (parents before their children).

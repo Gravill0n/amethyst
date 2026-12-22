@@ -16,6 +16,7 @@ use crate::ap::session::HandlerEvent;
 use crate::lua::archipelago::SessionInfo;
 use crate::lua::{self, ApiUsage, archipelago, asyncscript, scripthost, tracker};
 use crate::pack::Pack;
+use crate::pack::items::{Action, ItemPin};
 use crate::pack::rules::AccessibilityLevel;
 
 /// A section as Lua reads it: `.AccessibilityLevel` and `.AvailableChestCount`.
@@ -31,6 +32,14 @@ pub struct Snapshot {
     pub sections: BTreeMap<String, SectionState>,
     /// A location's `.AccessibilityLevel` (its own rules; never `Cleared`).
     pub locations: BTreeMap<String, AccessibilityLevel>,
+}
+
+/// What a manual section click changed, to pin: hosted items by code (`clear_as_group`)
+/// and the real section's full ID with its cleared count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SectionClick {
+    pub items: Vec<(String, ItemPin)>,
+    pub section: Option<(String, i64)>,
 }
 
 /// [`PackEngine::settle`] passes before it gives up on callbacks that keep queueing.
@@ -197,6 +206,16 @@ impl PackEngine {
     /// The highest `Highlight` of the open sections pin `ml` of `loc` shows.
     pub fn location_highlight(&self, loc: usize, ml: usize) -> i64 {
         tracker::location_highlight(&self.lua, loc, ml)
+    }
+
+    /// A manual click on the item `code` finds; the JSON item's new state if it changed.
+    pub fn click_item(&self, code: &str, action: Action) -> Option<ItemPin> {
+        tracker::click_item(&self.lua, code, action)
+    }
+
+    /// A manual click on section `index` of location `loc`: `clear` clears a chest, else un-clears one.
+    pub fn click_section(&self, loc: usize, index: usize, clear: bool) -> SectionClick {
+        tracker::click_section(&self.lua, loc, index, clear)
     }
 }
 
