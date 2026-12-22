@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::ap::protocol::{ClientMessage, GameData};
 use crate::ap::session::{HandlerEvent, Session};
 use crate::engine::PackEngine;
+use crate::lua::archipelago::SessionInfo;
 
 /// The prefix of the PopTracker dump line.
 pub const POPTRACKER_MARKER: &str = "AMETHYST_DUMP ";
@@ -82,7 +83,7 @@ impl Dump {
     }
 }
 
-/// Runs one server text frame through `session` and `engine`: the slot is set before its
+/// Runs one server text frame through `session` and `engine`: the session is set before its
 /// `Clear` is dispatched, every event goes to the pack's handlers, and the packets to send are
 /// the session's plus what the handlers queued (`Get`/`SetNotify`).
 pub fn step(
@@ -91,8 +92,8 @@ pub fn step(
     frame: &str,
 ) -> Result<Vec<ClientMessage>, String> {
     let mut out = session.handle_frame(frame, |s, ev| {
-        if let (HandlerEvent::Clear(_), Some(slot)) = (ev, s.slot()) {
-            engine.set_slot(slot.team, slot.slot);
+        if let (HandlerEvent::Clear(_), Some(info)) = (ev, SessionInfo::of(s)) {
+            engine.set_session(info);
         }
         engine.dispatch(ev);
     })?;
@@ -193,8 +194,9 @@ mod tests {
                 "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
                 GAME: {"item_name_to_id": {"Sword": 100}, "location_name_to_id": {"Chest": 7},
                     "checksum": "e1"}}}}]),
-            json!([{"cmd": "Connected", "team": 0, "slot": 4, "players": [],
-                "missing_locations": [], "checked_locations": [7],
+            json!([{"cmd": "Connected", "team": 0, "slot": 4,
+                "players": [{"team": 0, "slot": 4, "alias": "Pal", "name": "P"}],
+                "missing_locations": [9, 8], "checked_locations": [7],
                 "slot_info": {"4": {"name": "P", "game": GAME, "type": 1, "group_members": []}},
                 "slot_data": {"goal": 1, "list": [1, 2, 3, 4], "ratio": 0.5}},
                 {"cmd": "ReceivedItems", "index": 0, "items": [{"item": 100, "location": 7, "player": 4}]}]),
@@ -272,6 +274,64 @@ mod tests {
         );
         assert_eq!(Dump::of(&replayed), Dump::of(&live));
         assert_eq!(replayed.snapshot(), live.snapshot());
+    }
+
+    fn eval<T: mlua::FromLuaMulti>(e: &PackEngine, code: &str) -> T {
+        e.lua().load(code).eval().unwrap()
+    }
+
+    #[test]
+    fn replayed_connected_gives_the_archipelago_api_the_session() {
+        let e = engine();
+        let frames = live_frames().join("\n");
+        let dp = json!({GAME: {"item_name_to_id": {"Sword": 100},
+            "location_name_to_id": {"Chest": 7}, "checksum": "e1"}})
+        .to_string();
+        replay(&e, &frames, &dp, &temp_dir("session")).unwrap();
+        let got: (String, String, String, String, String) = eval(
+            &e,
+            r#"local p = Archipelago.PlayerNumber
+            return Archipelago:GetPlayerGame(p), Archipelago:GetPlayerAlias(p),
+                Archipelago:GetItemName(100, Archipelago:GetPlayerGame(p)),
+                Archipelago:GetItemName(5, "Pokemon Minipack"), Archipelago.Seed"#,
+        );
+        assert_eq!(
+            got,
+            (
+                GAME.into(),
+                "Pal".into(),
+                "Sword".into(),
+                "Unknown".into(),
+                "1".into()
+            )
+        );
+    }
+
+    #[test]
+    fn checked_and_missing_locations_follow_room_updates() {
+        let e = engine();
+        let mut s = Session::new("P", "secret", "u", temp_dir("rooms"));
+        let mut frames = live_frames();
+        frames.push(json!([{"cmd": "RoomUpdate", "checked_locations": [8]}]).to_string());
+        frames.push(json!([{"cmd": "RoomUpdate", "checked_locations": [9, 8]}]).to_string());
+        let read = |e: &PackEngine| -> (Vec<i64>, Vec<i64>) {
+            eval(
+                e,
+                "return Archipelago.CheckedLocations, Archipelago.MissingLocations",
+            )
+        };
+        assert_eq!(read(&e), (vec![], vec![]), "before Connected");
+        for f in &frames {
+            step(&mut s, &e, f).unwrap();
+            if let Some(slot) = s.slot() {
+                let want = (
+                    slot.checked.iter().copied().collect(),
+                    slot.missing.iter().copied().collect(),
+                );
+                assert_eq!(read(&e), want, "after {f}");
+            }
+        }
+        assert_eq!(read(&e), (vec![7, 8, 9], vec![]));
     }
 
     #[test]

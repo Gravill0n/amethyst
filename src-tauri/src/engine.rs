@@ -9,6 +9,7 @@ use mlua::{Lua, Result};
 
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::HandlerEvent;
+use crate::lua::archipelago::SessionInfo;
 use crate::lua::{self, ApiUsage, archipelago, scripthost, tracker};
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
@@ -57,10 +58,11 @@ impl PackEngine {
         lua::api_usage(&self.lua)
     }
 
-    /// The connected slot, as `Archipelago.TeamNumber`/`PlayerNumber` read it (-1 before).
-    /// Call it before dispatching that connection's `Clear`, like apclientpp does.
-    pub fn set_slot(&self, team: i64, slot: i64) {
-        archipelago::set_slot(&self.lua, team, slot)
+    /// The connected session, as the `Archipelago` API reads it (PopTracker's
+    /// "not connected" values before). Call it before dispatching that connection's
+    /// `Clear`, like apclientpp does.
+    pub fn set_session(&self, session: SessionInfo) {
+        archipelago::set_session(&self.lua, session)
     }
 
     /// Runs the pack's Archipelago handlers for `event` (errors land in [`Self::errors`]).
