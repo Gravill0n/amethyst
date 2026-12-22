@@ -10,10 +10,14 @@ import {
 	getChat,
 	getOverview,
 	getRoom,
+	getSlot,
+	listPacks,
 	listRooms,
 	Overview,
 	onChat,
 	onOverview,
+	PackChoice,
+	PackInfo,
 	ProbeError,
 	probeRoom,
 	RoomEdit,
@@ -24,9 +28,12 @@ import {
 	resolveRoomPage,
 	SaveError,
 	SayError,
+	SlotDetail,
+	SlotLogic,
 	SlotRow,
 	saveRoom,
 	sendChat,
+	setSlotPack,
 	type UpdateRoomInput,
 	updateRoom,
 	WebTrackerError,
@@ -48,6 +55,7 @@ const row = {
 	total: 2,
 	goal_status: 30,
 	last_sent: 7,
+	logic: { kind: "Ready", detail: { in_logic: 4, pack: "Mini" } },
 };
 
 test("schemas accept the Rust serde shapes", () => {
@@ -105,6 +113,185 @@ test("schemas accept the Rust serde shapes", () => {
 			server: null,
 		}),
 	).toBeTruthy();
+});
+
+test("logic and slot detail schemas accept the Rust serde shapes", () => {
+	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
+	for (const logic of [
+		{ kind: "Loading" },
+		{ kind: "NoPack" },
+		{ kind: "Failed", detail: "x" },
+	])
+		expect(SlotLogic.parse(logic)).toEqual(logic);
+	expect(SlotRow.parse({ ...row, logic: null }).logic).toBeNull();
+	const detail = {
+		name: "P1",
+		game: "G",
+		logic: { kind: "NoPack" },
+		pack: { uid: "u", name: "Mini", version: "1.0", variant: "ap" },
+		choice: { kind: "Pack", detail: { uid: "u", variant: "ap" } },
+		pack_dirs: ["/packs"],
+		errors: ["e"],
+		items: [{ name: "Potion", count: 2 }],
+		missing: [
+			{ id: 3, name: "Cave", level: "SequenceBreak" },
+			{ id: 4, name: "Route", level: null },
+		],
+	};
+	expect(SlotDetail.parse(detail)).toEqual(detail);
+	for (const choice of [{ kind: "Auto" }, { kind: "None" }])
+		expect(PackChoice.parse(choice)).toEqual(choice);
+	for (const level of [
+		"None",
+		"Partial",
+		"Inspect",
+		"SequenceBreak",
+		"Normal",
+		"Cleared",
+	])
+		expect(SlotDetail.shape.missing.element.shape.level.parse(level)).toBe(
+			level,
+		);
+	// Plan's list_packs contract (the Rust command comes with Task 25).
+	expect(
+		PackInfo.parse({
+			uid: "u",
+			name: "Mini",
+			game_name: "G",
+			version: "1.0",
+			variants: [{ uid: "ap", display_name: "Map" }],
+		}).variants[0].display_name,
+	).toBe("Map");
+});
+
+test("logic and slot detail schemas reject wrong kinds", () => {
+	expect(SlotLogic.safeParse({ kind: "Bogus" }).success).toBe(false);
+	expect(SlotLogic.safeParse({ kind: "Ready" }).success).toBe(false);
+	expect(SlotLogic.safeParse({ kind: "Failed" }).success).toBe(false);
+	const { logic: _, ...noLogic } = row;
+	expect(SlotRow.safeParse(noLogic).success).toBe(false);
+	expect(PackChoice.safeParse({ kind: "Pack" }).success).toBe(false);
+	expect(PackChoice.safeParse("auto").success).toBe(false);
+	expect(
+		SlotDetail.shape.missing.element.shape.level.safeParse("Bogus").success,
+	).toBe(false);
+});
+
+test("mock logic: Ready grows with ticks, NoPack, others null", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const logic = async () =>
+		Object.fromEntries(
+			Overview.parse(await mock.handle("get_overview", {})).slots.map((r) => [
+				r.name,
+				r.logic,
+			]),
+		);
+	const first = await logic();
+	expect(first.Gravi_Emerald).toMatchObject({
+		kind: "Ready",
+		detail: { pack: "Pokémon Emerald AP Tracker" },
+	});
+	expect(first.Gravi_Zelda).toEqual({ kind: "NoPack" });
+	expect(first.Ash).toBeNull();
+	mock.tick();
+	const ready = (l: unknown) =>
+		(l as { detail: { in_logic: number } }).detail.in_logic;
+	expect(ready((await logic()).Gravi_Emerald)).toBe(
+		ready(first.Gravi_Emerald) + 1,
+	);
+
+	const emerald = SlotDetail.parse(
+		await mock.handle("get_slot", { name: "Gravi_Emerald" }),
+	);
+	expect(emerald.pack).toMatchObject({
+		uid: "ap_emerald",
+		variant: "standard",
+	});
+	expect(emerald.choice).toEqual({ kind: "Auto" });
+	// The count is the missing locations at Normal, and every level shows up.
+	const levels = emerald.missing.map((x) => x.level);
+	expect(levels.filter((l) => l === "Normal")).toHaveLength(
+		ready(emerald.logic),
+	);
+	for (const l of ["None", "Partial", "Inspect", "SequenceBreak", "Cleared"])
+		expect(levels).toContain(l);
+	expect(levels).toContain(null);
+	const names = emerald.missing.map((x) => x.name);
+	expect(names).toEqual([...names].sort());
+
+	const zelda = SlotDetail.parse(
+		await mock.handle("get_slot", { name: "Gravi_Zelda" }),
+	);
+	expect(zelda.pack).toBeNull();
+	expect(zelda.logic).toEqual({ kind: "NoPack" });
+	expect(zelda.items.length).toBeGreaterThan(0);
+	expect(zelda.missing.every((x) => x.level === null)).toBe(true);
+
+	expect(await mock.handle("get_slot", { name: "Ash" })).toBeNull();
+	await mock.handle("disconnect_room", {});
+	expect(await mock.handle("get_slot", { name: "Gravi_Emerald" })).toBeNull();
+});
+
+test("mockLogic=Loading|Failed sets the first slot's logic", async () => {
+	for (const kind of ["Loading", "Failed"]) {
+		const mock = createMock(
+			new URLSearchParams(`mockRooms=1&mockActive=1&mockLogic=${kind}`),
+		);
+		const o = Overview.parse(await mock.handle("get_overview", {}));
+		expect(o.slots[0].logic?.kind).toBe(kind);
+		expect(o.slots[1].logic).toEqual({ kind: "NoPack" });
+		const d = SlotDetail.parse(
+			await mock.handle("get_slot", { name: "Gravi_Emerald" }),
+		);
+		expect(d.logic.kind).toBe(kind);
+		expect(d.pack?.uid).toBe("ap_emerald");
+		if (d.logic.kind === "Failed") expect(d.errors).toContain(d.logic.detail);
+	}
+});
+
+test("mock set_slot_pack saves the choice and restarts the room", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const packs = PackInfo.array().parse(await mock.handle("list_packs", {}));
+	expect(packs.length).toBeGreaterThan(1);
+	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
+	const slot = async (name: string) =>
+		SlotDetail.parse(await mock.handle("get_slot", { name }));
+
+	await mock.handle("set_slot_pack", {
+		name: "Gravi_Emerald",
+		choice: { kind: "None" },
+	});
+	const none = await slot("Gravi_Emerald");
+	expect(none.choice).toEqual({ kind: "None" });
+	expect(none.logic).toEqual({ kind: "NoPack" });
+	expect(none.pack).toBeNull();
+	expect(Overview.parse(mock.tick()).runner).toBe(runner + 1);
+	expect(ChatEntry.array().parse(await mock.handle("get_chat", {}))).toEqual([
+		expect.objectContaining({ id: 0 }),
+	]);
+
+	const emerald = packs.find((p) => p.uid === "ap_emerald");
+	const variant = emerald?.variants[1].uid;
+	await mock.handle("set_slot_pack", {
+		name: "Gravi_Zelda",
+		choice: { kind: "Pack", detail: { uid: "ap_emerald", variant } },
+	});
+	const zelda = await slot("Gravi_Zelda");
+	expect(zelda.pack).toMatchObject({ uid: "ap_emerald", variant });
+	expect(zelda.logic.kind).toBe("Ready");
+
+	await mock.handle("set_slot_pack", {
+		name: "Gravi_Emerald",
+		choice: { kind: "Auto" },
+	});
+	expect((await slot("Gravi_Emerald")).pack?.uid).toBe("ap_emerald");
+	expect(Overview.parse(mock.tick()).runner).toBe(runner + 3);
+
+	expect(
+		await mock
+			.handle("set_slot_pack", { name: "Ash", choice: { kind: "Auto" } })
+			.catch((e) => e),
+	).toBeTypeOf("string");
 });
 
 test("ChatPart rejects a part without text", () => {
@@ -364,6 +551,25 @@ test("wrappers call the documented commands", async () => {
 	expect(calls[6][1]).toEqual({ id: "room-1" });
 	expect(calls[8][1]).toEqual({ text: "hi" });
 	expect(calls[9][1]).toEqual({ url: "https://h/room/x" });
+});
+
+test("slot and pack wrappers call get_slot, list_packs and set_slot_pack", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	expect((await getSlot("Gravi_Emerald"))?.logic.kind).toBe("Ready");
+	expect(await getSlot("Ash")).toBeNull();
+	expect((await listPacks()).map((p) => p.uid)).toContain("ap_emerald");
+	await setSlotPack("Gravi_Emerald", { kind: "None" });
+	expect(calls).toEqual([
+		["get_slot", { name: "Gravi_Emerald" }],
+		["get_slot", { name: "Ash" }],
+		["list_packs", {}],
+		["set_slot_pack", { name: "Gravi_Emerald", choice: { kind: "None" } }],
+	]);
 });
 
 test("sendChat resolves null when sent", async () => {

@@ -12,6 +12,7 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		total: 100,
 		goal_status: null,
 		last_sent: null,
+		logic: null,
 		...over,
 	};
 }
