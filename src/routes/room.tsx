@@ -352,7 +352,17 @@ export function RoomOverview() {
 								...g.rows.map((s) => (
 									<tr key={s.name}>
 										<th scope="row" className="p-2 font-medium">
-											{s.name}
+											{s.mine ? (
+												<Link
+													to="/room/$id/slot/$slot"
+													params={{ id, slot: s.name }}
+													className="underline"
+												>
+													{s.name}
+												</Link>
+											) : (
+												s.name
+											)}
 										</th>
 										<td className="p-2">{s.game}</td>
 										<td className="p-2">
