@@ -19,7 +19,7 @@ use crate::ap::slot::{
     ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, jittered, now_ms,
     spawn_slot,
 };
-use crate::logic::{self, LogicState, Outgoing};
+use crate::logic::{self, LogicState, Outgoing, SlotPack};
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
 use crate::rooms::{ProbeSlot, Room, RoomId};
@@ -322,7 +322,7 @@ impl RoomRunner {
         room: &Room,
         password: &str,
         cache_dir: &Path,
-        packs: BTreeMap<String, Pack>,
+        packs: BTreeMap<String, SlotPack>,
     ) -> Self {
         Self::start_with(room, password, cache_dir, packs, POLL, jittered)
     }
@@ -333,7 +333,7 @@ impl RoomRunner {
         room: &Room,
         password: &str,
         cache_dir: &Path,
-        mut packs: BTreeMap<String, Pack>,
+        mut packs: BTreeMap<String, SlotPack>,
         every: PollEvery,
         delay: fn(u32) -> Duration,
     ) -> Self {
@@ -378,7 +378,7 @@ impl RoomRunner {
             .map(|(s, mine)| {
                 let (out_tx, outbound) = mpsc::unbounded_channel();
                 let engine = packs.remove(&s.name).filter(|_| *mine).map(|p| {
-                    pack_names.insert(s.name.clone(), PackRef::of(&p));
+                    pack_names.insert(s.name.clone(), PackRef::of(&p.pack));
                     logic::spawn(p, out_tx.clone())
                 });
                 let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
@@ -1071,7 +1071,7 @@ pub(crate) mod tests {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
         // P1 runs minipack (no LOCATION_MAPPING: NoPack); a pack for P2 (not yours) is ignored.
         let packs = ["P1", "P2"]
-            .map(|n| (n.to_owned(), Pack::open(&dir).unwrap()))
+            .map(|n| (n.to_owned(), Pack::open(&dir).unwrap().into()))
             .into();
         let mut runner = RoomRunner::start_with(
             &room(&addr, &["P1", "P3"]),
@@ -1153,7 +1153,7 @@ pub(crate) mod tests {
             &room(&addr, &["P1"]),
             "",
             &cache_dir("bad-mapping"),
-            [("P1".to_owned(), pack)].into(),
+            [("P1".to_owned(), pack.into())].into(),
             POLL,
             jittered,
         );

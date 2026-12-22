@@ -217,6 +217,16 @@ impl PackEngine {
     pub fn click_section(&self, loc: usize, index: usize, clear: bool) -> SectionClick {
         tracker::click_section(&self.lua, loc, index, clear)
     }
+
+    /// Re-applies the item pin of `code`; `None` if no JSON item has it, else whether it changed.
+    pub fn apply_item_pin(&self, code: &str, pin: ItemPin) -> Option<bool> {
+        tracker::apply_item_pin(&self.lua, code, pin)
+    }
+
+    /// Re-applies the cleared count of section `full_id`; `None` if there is no such section.
+    pub fn apply_section_pin(&self, full_id: &str, cleared: i64) -> Option<bool> {
+        tracker::apply_section_pin(&self.lua, full_id, cleared)
+    }
 }
 
 /// A pack in a fresh temp dir whose only script is `scripts/init.lua` = `init` (one `ap`

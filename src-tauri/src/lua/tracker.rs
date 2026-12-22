@@ -449,6 +449,42 @@ pub fn click_section(lua: &Lua, loc: usize, index: usize, clear: bool) -> Sectio
     out
 }
 
+/// Re-applies a manual item pin to the JSON item `code` finds, like a Lua write (watches
+/// fire). `None` if no JSON item has `code`, else whether the state changed.
+pub fn apply_item_pin(lua: &Lua, code: &str, pin: ItemPin) -> Option<bool> {
+    let ItemKey::Json(i) = find_item(lua, code)? else {
+        return None;
+    };
+    let changed = state(lua).items[i].set_pin(pin);
+    if changed {
+        on_change(lua, i);
+    }
+    Some(changed)
+}
+
+/// Re-applies a manual section pin (`cleared` chests) to the section `full_id` names, like a
+/// Lua `.AvailableChestCount` write. `None` if there is no such section, else whether it changed.
+pub fn apply_section_pin(lua: &Lua, full_id: &str, cleared: i64) -> Option<bool> {
+    let changed = {
+        let mut st = state(lua);
+        let idx = st.locations.find_section(full_id)?;
+        let s = &mut st.locations.sections[idx];
+        let changed = s.set_available_chest_count(s.item_count - cleared);
+        st.stale |= changed;
+        changed.then_some(idx)
+    };
+    if let Some(idx) = changed {
+        section_changed(lua, idx);
+    }
+    Some(changed.is_some())
+}
+
+/// The index of the first location with full ID `path` (tests outside this module).
+#[cfg(test)]
+pub(crate) fn location_index(lua: &Lua, path: &str) -> Option<usize> {
+    state(lua).locations.find_location(path)
+}
+
 /// LuaItem `i` changed (its `onChange`, tracker.cpp:1210-1227): logic goes stale and its
 /// watches fire, or are queued during a bulk update.
 // ponytail: LuaItems are never composite parts (PopTracker links them); add if a pack needs it.

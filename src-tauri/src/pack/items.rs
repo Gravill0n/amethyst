@@ -485,6 +485,13 @@ impl Item {
         }
     }
 
+    /// Restores a pinned raw state (no clamping, like PopTracker's `setState`); returns whether it changed.
+    pub fn set_pin(&mut self, pin: ItemPin) -> bool {
+        let changed = self.set_state(pin.active, Some(pin.stage)) | (self.count != pin.count);
+        self.count = pin.count;
+        changed
+    }
+
     /// A click, ported from PopTracker 0.35.4 `JsonItem::_changeStateImpl`
     /// (jsonitem.cpp:200-370) and `changeState` (jsonitem.h:225-241, drops the icon
     /// override). Returns whether PopTracker emits `onChange`; a composite and a

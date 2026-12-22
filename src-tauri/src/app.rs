@@ -12,6 +12,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
+use crate::logic::SlotPack;
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
 use crate::room::{
@@ -665,11 +666,15 @@ async fn save_room(app: AppHandle, input: SaveRoomInput) -> Result<RoomId, SaveE
     .await
 }
 
-/// Your slots of `room` and their pack, by slot name, from each slot's saved choice: `Auto` takes
+/// Your slots of `room` and their pack with its saved overrides, by slot name, from each slot's saved choice: `Auto` takes
 /// the first pack of `catalog` matching the slot's game, `Pack` that uid and variant, `None`
 /// nothing. Slots left out (no match, a missing pack or variant, or `None`) show `NoPack`. Logs
 /// each of your slots' outcome. Opens pack manifests (zips): call on the blocking pool only.
-pub fn slot_packs(config_dir: &Path, room: &Room, catalog: &[PackInfo]) -> BTreeMap<String, Pack> {
+pub fn slot_packs(
+    config_dir: &Path,
+    room: &Room,
+    catalog: &[PackInfo],
+) -> BTreeMap<String, SlotPack> {
     let mut packs = BTreeMap::new();
     for s in room
         .slots
@@ -702,7 +707,26 @@ pub fn slot_packs(config_dir: &Path, room: &Room, catalog: &[PackInfo]) -> BTree
                     "slot {} ({}): pack {} {} ({})",
                     s.name, s.game, p.manifest.name, p.manifest.version, p.variant
                 );
-                packs.insert(s.name.clone(), p);
+                let uid = p.manifest.package_uid.clone();
+                let (dir, seed, slot) = (
+                    config_dir.to_owned(),
+                    room.seed_name.clone(),
+                    s.name.clone(),
+                );
+                let overrides = slots::load_overrides(&dir, &seed, &slot, &uid);
+                let save = Box::new(move |o: &slots::Overrides| {
+                    if let Err(e) = slots::save_overrides(&dir, &seed, &slot, &uid, o) {
+                        eprintln!("slot {slot}: saving overrides: {e}");
+                    }
+                });
+                packs.insert(
+                    s.name.clone(),
+                    SlotPack {
+                        pack: p,
+                        overrides,
+                        save,
+                    },
+                );
             }
             None => eprintln!("slot {} ({}): no pack", s.name, s.game),
         }
@@ -2173,7 +2197,7 @@ mod tests {
         let resolve = || -> Vec<(String, String)> {
             slot_packs(&config, &r, &catalog)
                 .into_iter()
-                .map(|(name, p)| (name, p.variant))
+                .map(|(name, p)| (name, p.pack.variant))
                 .collect()
         };
         let got = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -2240,7 +2264,7 @@ mod tests {
         let variant = || {
             slot_packs(&config, &file.rooms[0], &catalog)
                 .remove("Alice")
-                .map(|p| p.variant)
+                .map(|p| p.pack.variant)
         };
         assert_eq!(variant().as_deref(), Some("standard"));
 
@@ -2257,6 +2281,14 @@ mod tests {
         };
         save_slot_pack(&config, &file, "Alice", &alt.clone().into()).unwrap();
         assert_eq!(variant().as_deref(), Some("alt"));
+        // The runner gets them, and its saves land in the same file.
+        let slot = slot_packs(&config, &file.rooms[0], &catalog)
+            .remove("Alice")
+            .unwrap();
+        assert_eq!(slot.overrides, pins);
+        (slot.save)(&slots::Overrides::default());
+        assert!(slots::load_overrides(&config, "SEED", "Alice", "minipack").is_empty());
+        slots::save_overrides(&config, "SEED", "Alice", "minipack", &pins).unwrap();
         // A relaunch reads the same file.
         assert_eq!(slots::load(&config, "SEED", "Alice"), alt.into());
         assert_eq!(
