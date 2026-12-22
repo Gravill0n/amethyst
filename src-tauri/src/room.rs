@@ -280,8 +280,18 @@ pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe
     })
 }
 
-/// Hands out runner ids; 0 is left for "no runner".
-static NEXT_RUNNER: AtomicU64 = AtomicU64::new(1);
+/// The last runner id handed out (see [`next_runner_id`]).
+static NEXT_RUNNER: AtomicU64 = AtomicU64::new(0);
+
+/// A new runner id, never 0 ("no runner"): at least the unix time in ms, so ids stay unique
+/// across app restarts too (`pack:` image URLs hold them and are cached as immutable).
+fn next_runner_id() -> u64 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64);
+    NEXT_RUNNER.fetch_max(now, Ordering::Relaxed);
+    NEXT_RUNNER.fetch_add(1, Ordering::Relaxed) + 1
+}
 
 /// The connections of one active room.
 pub struct RoomRunner {
@@ -303,8 +313,9 @@ pub struct RoomRunner {
     chat_slot: Option<(String, mpsc::UnboundedSender<Outgoing>)>,
     /// Your slots that run a pack, with the pack.
     packs: BTreeMap<String, PackRef>,
-    /// Your slots that run a pack, with their engine's command sender.
-    engines: BTreeMap<String, std::sync::mpsc::Sender<Msg>>,
+    /// Your slots that run a pack, with their engine's command sender and the pack (its files
+    /// are served by the `pack:` scheme).
+    engines: BTreeMap<String, (std::sync::mpsc::Sender<Msg>, Pack)>,
     chat: watch::Receiver<ChatBuffer>,
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
@@ -384,8 +395,9 @@ impl RoomRunner {
                 let (out_tx, outbound) = mpsc::unbounded_channel();
                 let engine = packs.remove(&s.name).filter(|_| *mine).map(|p| {
                     pack_names.insert(s.name.clone(), PackRef::of(&p.pack));
+                    let pack = p.pack.clone();
                     let h = logic::spawn(p, out_tx.clone());
-                    engines.insert(s.name.clone(), h.commands());
+                    engines.insert(s.name.clone(), (h.commands(), pack));
                     h
                 });
                 let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
@@ -435,7 +447,7 @@ impl RoomRunner {
             )));
         }
         RoomRunner {
-            id: NEXT_RUNNER.fetch_add(1, Ordering::Relaxed),
+            id: next_runner_id(),
             room_id: room.id.clone(),
             seed_name: room.seed_name.clone(),
             server: room.server.clone(),
@@ -698,15 +710,21 @@ pub enum SectionButton {
 
 /// The pack UI commands. Every one refuses a slot that isn't yours or has no pack.
 impl RoomRunner {
-    fn engine(&self, name: &str) -> Result<&std::sync::mpsc::Sender<Msg>, String> {
+    fn engine(&self, name: &str) -> Result<&(std::sync::mpsc::Sender<Msg>, Pack), String> {
         if !self.slots.iter().any(|(s, mine)| *mine && s.name == name) {
             return Err("not one of your slots".into());
         }
         self.engines.get(name).ok_or_else(|| "no pack".into())
     }
 
+    /// Your slot `name`'s pack, to read its files from (a cheap clone).
+    pub fn pack(&self, name: &str) -> Result<Pack, String> {
+        Ok(self.engine(name)?.1.clone())
+    }
+
     fn send(&self, name: &str, msg: Msg) -> Result<(), String> {
         self.engine(name)?
+            .0
             .send(msg)
             .map_err(|_| "no pack".to_owned())
     }
@@ -836,6 +854,18 @@ pub(crate) mod tests {
     use std::time::{Duration, Instant};
     use tokio::net::TcpListener;
     use tokio_tungstenite::tungstenite::Message;
+
+    #[test]
+    fn runner_ids_grow_and_start_from_the_clock() {
+        let before = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as u64;
+        let (a, b) = (next_runner_id(), next_runner_id());
+        assert!(a >= before, "{a} < {before}");
+        assert!(b > a);
+        assert!(b < 1 << 53, "safe as a JS number");
+    }
 
     #[derive(Default, Debug)]
     pub(crate) struct Stats {

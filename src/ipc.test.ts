@@ -995,6 +995,14 @@ test("packImageUrl goes through convertFileSrc with the pack scheme", () => {
 	expect(packImageUrl(3, "P1", "images/a.png")).toBe(
 		"pack://localhost/3%2FP1%2Fimages%2Fa.png",
 	);
+	// The slot is encoded twice, so its "/" can't split the path (decoded twice in Rust).
+	expect(packImageUrl(3, "Al/ice é", "/images/a b.png")).toBe(
+		"pack://localhost/3%2FAl%252Fice%2520%25C3%25A9%2F%2Fimages%2Fa%20b.png",
+	);
+	mockConvertFileSrc("windows");
+	expect(packImageUrl(3, "a/b", "x.png")).toBe(
+		"http://pack.localhost/3%2Fa%252Fb%2Fx.png",
+	);
 	expect(mockPackImage("3/P1//images/maps/overworld.png")).toMatch(
 		/^data:image\/svg\+xml,/,
 	);

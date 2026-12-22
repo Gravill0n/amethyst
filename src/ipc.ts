@@ -549,11 +549,18 @@ export async function resetOverrides(name: string): Promise<void> {
 	await invoke("reset_overrides", { name });
 }
 
-/** A pack file of `runner`'s (`Overview.runner`) slot `slot`, served by the `pack:` scheme. */
+/**
+ * A pack image of `runner`'s (`Overview.runner`) slot `slot`, served by the `pack:` scheme
+ * (`pack_file` in src-tauri/src/app.rs). `convertFileSrc` encodes the whole path once; the slot is
+ * encoded once more since slot names may hold `/`.
+ */
 export function packImageUrl(
 	runner: number,
 	slot: string,
 	path: string,
 ): string {
-	return convertFileSrc(`${runner}/${slot}/${path}`, "pack");
+	return convertFileSrc(
+		`${runner}/${encodeURIComponent(slot)}/${path}`,
+		"pack",
+	);
 }
