@@ -2,7 +2,7 @@
 //!
 //! Live and replay share [`step`], so a recorded transcript replays through exactly the code
 //! the live connection ran. Output keys are the pack's `LOCATION_MAPPING` `@` codes, the same
-//! keys the PopTracker dump (`tools/poptracker-dump/autotracking.lua`) prints, so parity is a
+//! keys the PopTracker dump (`tools/poptracker-dump/dump.lua`) prints, so parity is a
 //! plain key-by-key compare.
 
 use std::collections::BTreeMap;
