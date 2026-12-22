@@ -112,10 +112,10 @@ covered by a test.
 - `"*"` watches and `RemoveWatchForCode`.
 - `Tracker:ProviderCountForCode("$func")`.
 - Location `parent` key, renaming of duplicate IDs, JSONC.
-- Lua instruction limit: PopTracker caps each call at 600,000 instructions; we
-  have no cap yet.
-- `CurrentStage = nil` raises an error in our engine. PopTracker's behaviour
-  here is unverified.
+- Lua instruction limit: PopTracker caps `$func` rules and frame handlers at
+  600,000 instructions; we match it since M2.
+- `CurrentStage = nil` raises an error in our engine. PopTracker raises too
+  (`jsonitem.cpp:474`, `luaL_checknumber`), checked in M2.
 - `items_only` variants.
 - Replay can't look up item or location names for other games.
 

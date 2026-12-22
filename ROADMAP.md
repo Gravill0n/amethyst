@@ -25,6 +25,9 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
 | Hints | Read **and request** (`!hint <item>` / `!hint_location`) from the app | One place to manage hints |
 | Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
+| Packs folder | `AMETHYST_PACKS_DIR`, else PopTracker's default folders; folders and zips; auto-matched per slot by game name, overridable per slot (saved per seed + slot) | No settings UI before M6 (decided in M2) |
+| In logic | Missing locations whose best section is `Normal`; overview column + a slot page with items, missing locations and levels, pack and variant chooser | Sequence break / Inspect shown on the slot page only (decided in M2) |
+| Instruction cap | 600k per `$func` rule and frame handler, like PopTracker; init, watches and handlers uncapped | Packs build big tables at init (FRLG) (decided in M2) |
 
 ## Target games & packs
 
@@ -104,6 +107,7 @@ Measured against the three target packs (E = Emerald, P = Platinum, C = Celeste)
 | Items | `toggle`, `progressive` | `consumable`, `static`, `progressive_toggle` (P), `composite_toggle` (C), `LuaItem` | `toggle_badged` |
 | Rules | AND `,` / OR list, `$func\|args`, `[]`, `{}`, `@loc/section` | `^$func` (P: 246, C: 745) | — |
 | Layouts (M3) | — | `array`, `itemgrid`, `group`, `dock`, `tabbed`, `map`, `layout`, `container`, `item`, `canvas` | — |
+| M2 extras | — | JSONC, zip packs (case-insensitive entries), `PopVersion`, `AutoTracker:GetConnectionState`, nested `LOCATION_MAPPING` entries (PMD EoS), nil watch callbacks | `JsonItem` `SetOverlay*`, `IgnoreUserInput` (logged stubs) |
 | Lua stdlib | Lua 5.3 (as PopTracker 0.35.4): `string`, `table` | `math` (incl. `random`), `require` | `io`, `os`, `debug` — none of the targets use them → sandbox can drop them |
 
 ## Milestones
@@ -132,6 +136,8 @@ Each milestone ends with something runnable.
 - **Done when:** a real multiworld stays connected for a session and every slot's counts match the web tracker.
 
 ### M2 — Pack engine
+**Status:** done (2026-12-22, branch feat/m2-pack-engine) — Emerald, Platinum and Celeste match PopTracker at 3 points (0 diffs) and live; other games show "no logic", see docs/m2-report.md
+
 - Full "must have" compat surface above; pack variant selection; pack auto-matched per slot.
 - In-logic count per slot added to the overview.
 - Games without a pack: items + missing locations only (labelled "no logic").
@@ -188,6 +194,6 @@ Each milestone ends with something runnable.
 
 ## Open questions
 
-- `RunScriptAsync` (Celeste): run on a worker Lua state, or synchronously on load as a first cut?
+- ~~`RunScriptAsync` (Celeste): run on a worker Lua state, or synchronously on load as a first cut?~~ → synchronously at the call in a sandboxed child state, callback after the evaluation (`settle()`); parity-tested, Celeste evaluates in ~250 ms (M2).
 - ~~Hint requests: confirm a `Tracker`-tagged connection may send `Say` (`!hint`)?~~ → yes: MultiServer only blocks text *to* `NoText` clients; Say and `!hint` round-trip verified on a 0.6.8 server (M1 Phase 7).
 - ~~Which PopTracker version to diff against in M0 (packs target 0.35.4)?~~ → 0.35.4 (runs Lua 5.3); fixtures need an AP server ≥ 0.6.1.
