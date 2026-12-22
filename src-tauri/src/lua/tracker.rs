@@ -13,7 +13,7 @@
 //! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
 //! read after any item, location or chest change, so changes are batched for free.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use mlua::{
     AppDataRefMut, Function, IntoLua, Lua, MetaMethod, Result, Table, UserData, UserDataMethods,
@@ -25,7 +25,7 @@ use super::{bind, record_unimplemented, record_used, report_error, stub};
 use crate::engine::{SectionState, Snapshot};
 use crate::pack::Pack;
 use crate::pack::items::{Item, ItemType, parse_items};
-use crate::pack::locations::Locations;
+use crate::pack::locations::{Locations, MapDef};
 use crate::pack::rules::{self, AccessibilityLevel, Env, Levels};
 
 /// Tracker data of one Lua state (stored as app data).
@@ -58,6 +58,12 @@ struct TrackerState {
     frame_handlers: Vec<Handler>,
     /// `ScriptHost:AddOnLocationSectionChangedHandler` handlers, in registration order.
     section_handlers: Vec<Handler>,
+    /// `Tracker:AddLayouts` layouts by key, raw JSON; a later key replaces the earlier one.
+    layouts: serde_json::Map<String, serde_json::Value>,
+    /// `Tracker:AddMaps` maps by name; a later name replaces the earlier one.
+    maps: BTreeMap<String, MapDef>,
+    /// Bumped by `AddLayouts`, `AddMaps` and `AddLocations`.
+    ui_rev: u64,
 }
 
 /// A JSON item (index into `TrackerState::items`) or a LuaItem (index in [`luaitem`]).
@@ -113,6 +119,9 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         bulk_sections: Vec::new(),
         frame_handlers: Vec::new(),
         section_handlers: Vec::new(),
+        layouts: serde_json::Map::new(),
+        maps: BTreeMap::new(),
+        ui_rev: 0,
     });
     luaitem::install(lua)?;
     let g = lua.globals();
@@ -138,15 +147,8 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     let api = |key, f| bind(lua, &tracker, "Tracker", key, f);
     api("AddItems", lua.create_function(add_items)?)?;
     api("AddLocations", lua.create_function(add_locations)?)?;
-    // UI only: nothing to evaluate in M0.
-    api(
-        "AddMaps",
-        lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
-    )?;
-    api(
-        "AddLayouts",
-        lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
-    )?;
+    api("AddMaps", lua.create_function(add_maps)?)?;
+    api("AddLayouts", lua.create_function(add_layouts)?)?;
     // PopTracker asks the user before opening an https link; we never open links.
     api(
         "OpenLink",
@@ -491,7 +493,10 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
     let json = state(lua).pack.read_json(&path);
     let added = json.and_then(|j| state(lua).locations.add_json(&j));
-    state(lua).stale = true;
+    let mut st = state(lua);
+    st.stale = true;
+    st.ui_rev += 1;
+    drop(st);
     match added {
         Ok(unsupported) => {
             for key in unsupported {
@@ -504,6 +509,76 @@ fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
             Ok(false)
         }
     }
+}
+
+/// PopTracker 0.35.4 `Tracker::AddMaps` (tracker.cpp:478-503): an array of maps, each
+/// replacing the map of the same name; entries without a string `name` are skipped.
+fn add_maps(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
+    let json = state(lua).pack.read_json(&path);
+    let Ok(serde_json::Value::Array(maps)) = json else {
+        eprintln!("Tracker:AddMaps({path}) failed: not a readable JSON array");
+        return Ok(false);
+    };
+    let mut st = state(lua);
+    for map in &maps {
+        match map["name"].as_str() {
+            Some(name) if map.is_object() => {
+                st.maps.insert(name.to_owned(), MapDef::from_json(map));
+            }
+            _ => eprintln!("Tracker:AddMaps({path}): bad map"),
+        }
+    }
+    st.ui_rev += 1;
+    Ok(true)
+}
+
+/// PopTracker 0.35.4 `Tracker::AddLayouts` (tracker.cpp:505-538): an object of layouts,
+/// each replacing the layout of the same key; non-object values are skipped. A legacy
+/// `{"layouts": {...}}` file is unwrapped, a legacy broadcast layout becomes
+/// `tracker_broadcast`.
+fn add_layouts(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
+    let json = state(lua).pack.read_json(&path);
+    let Ok(serde_json::Value::Object(mut layouts)) = json else {
+        eprintln!("Tracker:AddLayouts({path}) failed: not a readable JSON object");
+        return Ok(false);
+    };
+    if let Some(serde_json::Value::Object(inner)) = layouts.get("layouts") {
+        layouts = inner.clone();
+    } else if layouts.get("type").is_some_and(|t| t.is_string())
+        && layouts
+            .get("content")
+            .is_some_and(|c| c.is_array() || c.is_object())
+    {
+        layouts = serde_json::Map::from_iter([(
+            "tracker_broadcast".to_owned(),
+            serde_json::Value::Object(layouts),
+        )]);
+    }
+    let mut st = state(lua);
+    for (key, layout) in layouts {
+        if !layout.is_object() {
+            eprintln!("Tracker:AddLayouts({path}): bad layout {key}");
+            continue;
+        }
+        st.layouts.insert(key, layout);
+    }
+    st.ui_rev += 1;
+    Ok(true)
+}
+
+/// Layouts added so far, by key (raw JSON, in first-added order).
+pub fn layouts(lua: &Lua) -> serde_json::Map<String, serde_json::Value> {
+    state(lua).layouts.clone()
+}
+
+/// Maps added so far, by name.
+pub fn maps(lua: &Lua) -> BTreeMap<String, MapDef> {
+    state(lua).maps.clone()
+}
+
+/// Revision of the layouts, maps and locations; changes on every add.
+pub fn ui_rev(lua: &Lua) -> u64 {
+    state(lua).ui_rev
 }
 
 /// Replaces any watch of the same name; returns the name.
@@ -1839,5 +1914,125 @@ mod locations {
             .eval()
             .unwrap();
         assert!(!ok);
+    }
+}
+
+#[cfg(test)]
+mod ui {
+    use super::*;
+    use crate::engine::PackEngine;
+    use crate::pack::locations::Shape;
+    use std::path::PathBuf;
+
+    fn minipack() -> PackEngine {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        PackEngine::load(Pack::open(&dir).unwrap()).unwrap()
+    }
+
+    fn eval<T: mlua::FromLuaMulti>(lua: &Lua, code: &str) -> T {
+        lua.load(code).eval().unwrap()
+    }
+
+    #[test]
+    fn init_merges_layouts_and_replaces_maps_by_name() {
+        let e = minipack();
+        let layouts = layouts(e.lua());
+        let keys: Vec<_> = layouts.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["tracker_default", "shared_items", "settings_popup"]);
+        assert_eq!(layouts["tracker_default"]["type"], "container");
+        let maps = maps(e.lua());
+        assert_eq!(maps.keys().collect::<Vec<_>>(), ["inset", "world"]);
+        assert_eq!(
+            maps["world"],
+            MapDef {
+                img: "images/world.png".into(),
+                location_size: 24,
+                location_border_thickness: 2,
+                location_shape: Shape::Diamond,
+            }
+        );
+        assert_eq!(
+            maps["inset"],
+            MapDef {
+                img: "images/inset2.png".into(),
+                location_size: 40,
+                location_border_thickness: 8,
+                location_shape: Shape::Unspecified,
+            }
+        );
+    }
+
+    #[test]
+    fn watch_swaps_a_layout_and_bumps_ui_rev() {
+        let e = minipack();
+        let rev = ui_rev(e.lua());
+        let _: () = eval(
+            e.lua(),
+            r#"Tracker:FindObjectForCode("sword").Active = true"#,
+        );
+        assert!(ui_rev(e.lua()) > rev);
+        let layouts = layouts(e.lua());
+        assert_eq!(layouts["tracker_default"]["type"], "tabbed");
+        assert_eq!(layouts.len(), 3, "other keys kept");
+    }
+
+    #[test]
+    fn add_maps_layouts_and_locations_bump_ui_rev() {
+        let e = minipack();
+        for call in [
+            r#"Tracker:AddMaps("maps/maps.json")"#,
+            r#"Tracker:AddLayouts("layouts/swap.json")"#,
+            r#"Tracker:AddLocations("locations/commented.jsonc")"#,
+        ] {
+            let rev = ui_rev(e.lua());
+            assert!(eval::<bool>(e.lua(), &format!("return {call}")), "{call}");
+            assert!(ui_rev(e.lua()) > rev, "{call}");
+        }
+    }
+
+    #[test]
+    fn bad_layout_and_map_files_return_false() {
+        let e = minipack();
+        let (rev, errors) = (ui_rev(e.lua()), e.errors());
+        for call in [
+            r#"Tracker:AddLayouts("layouts/broken.json")"#,
+            r#"Tracker:AddLayouts("layouts/nope.json")"#,
+            r#"Tracker:AddLayouts("maps/maps.json")"#,
+            r#"Tracker:AddMaps("layouts/swap.json")"#,
+            r#"Tracker:AddMaps("maps/nope.json")"#,
+        ] {
+            assert!(!eval::<bool>(e.lua(), &format!("return {call}")), "{call}");
+        }
+        assert_eq!(ui_rev(e.lua()), rev);
+        assert_eq!(layouts(e.lua())["tracker_default"]["type"], "container");
+        assert_eq!(e.errors(), errors, "logged, not script errors");
+    }
+
+    #[test]
+    fn legacy_layouts_wrapper_and_broadcast_layout() {
+        let lua = crate::lua::new_state().unwrap();
+        let pack = crate::engine::temp_pack("legacy-layouts", "");
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-legacy-layouts-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("wrapped.json"),
+            r#"{"layouts": {"tracker_default": {"type": "array"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("broadcast.json"),
+            r#"{"type": "array", "content": []}"#,
+        )
+        .unwrap();
+        install(&lua, pack).unwrap();
+        let _: () = eval(
+            &lua,
+            r#"assert(Tracker:AddLayouts("wrapped.json"))
+            assert(Tracker:AddLayouts("broadcast.json"))"#,
+        );
+        let keys: Vec<_> = layouts(&lua).keys().cloned().collect();
+        assert_eq!(keys, ["tracker_default", "tracker_broadcast"]);
     }
 }

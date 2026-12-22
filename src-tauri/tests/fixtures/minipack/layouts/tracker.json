@@ -1,0 +1,25 @@
+// Minipack layouts (JSONC on purpose).
+{
+  "tracker_default": {
+    "type": "container",
+    "background": "#00000000",
+    "content": {
+      "type": "dock",
+      "dropshadow": true,
+      "content": [
+        { "type": "layout", "key": "shared_items", "dock": "left" },
+        { "type": "map", "maps": ["world"] }
+      ]
+    }
+  },
+  "shared_items": {
+    "type": "itemgrid",
+    "item_margin": "2,2",
+    "rows": [["sword", "shield", "bow"], ["mode", "glove1", "rupee"]]
+  },
+  "settings_popup": {
+    "type": "array",
+    "content": [{ "type": "item", "item": "mode" }]
+  },
+  "not_a_layout": 42,
+}

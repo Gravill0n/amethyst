@@ -59,6 +59,13 @@ struct RawManifest {
     variants: serde_json::Map<String, serde_json::Value>, // ordered (preserve_order)
 }
 
+/// Image scaling flags from `settings.json` (see [`Pack::smooth`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Smooth {
+    pub items: bool,
+    pub maps: bool,
+}
+
 /// A pack (extracted directory or `.zip`) with a selected variant.
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -177,6 +184,17 @@ impl Pack {
         parse_jsonc(&self.read_text(rel)?)
     }
 
+    /// `settings.json` `smooth_scaling` / `smooth_map_scaling`, with PopTracker 0.35.4's
+    /// defaults (`trackerview.cpp:287-296`, `trackerview.h:77-78`): items pixelated, maps smooth.
+    pub fn smooth(&self) -> Smooth {
+        let settings = self.read_json("settings.json").unwrap_or_default();
+        let flag = |key: &str, dflt| settings.get(key).and_then(|v| v.as_bool()).unwrap_or(dflt);
+        Smooth {
+            items: flag("smooth_scaling", false),
+            maps: flag("smooth_map_scaling", true),
+        }
+    }
+
     /// Whether the AP slot `game` is this pack's `game_name` (accent/case-insensitive).
     pub fn matches_game(&self, ap_game: &str) -> bool {
         normalize_game_name(ap_game) == normalize_game_name(&self.manifest.game_name)
@@ -277,6 +295,26 @@ pub(crate) mod tests {
 
     fn minipack() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack")
+    }
+
+    #[test]
+    fn smooth_reads_settings_with_poptracker_defaults() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert_eq!(
+            pack.smooth(),
+            Smooth {
+                items: true,
+                maps: true
+            }
+        );
+        let bare = crate::engine::temp_pack("smooth", "");
+        assert_eq!(
+            bare.smooth(),
+            Smooth {
+                items: false,
+                maps: true
+            }
+        );
     }
 
     #[test]

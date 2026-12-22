@@ -283,18 +283,42 @@ fn map_location(j: &Value) -> MapLocation {
         y: to_int(&j["y"], 0),
         size: to_int(&j["size"], -1),
         border_thickness: to_int(&j["border_thickness"], -1),
-        shape: match j["shape"].as_str() {
-            Some("rect") => Shape::Rect,
-            Some("diamond") => Shape::Diamond,
-            Some("trapezoid") => Shape::Trapezoid,
-            _ => Shape::Unspecified,
-        },
+        shape: parse_shape(&j["shape"]),
         restrict_visibility_rules: rules(&j["restrict_visibility_rules"]),
         force_invisibility_rules: rules(&j["force_invisibility_rules"]),
     }
 }
 
 /// PopTracker's `to_int`: an integer, or a string `strtol` reads completely; else `dflt`.
+fn parse_shape(v: &Value) -> Shape {
+    match v.as_str() {
+        Some("rect") => Shape::Rect,
+        Some("diamond") => Shape::Diamond,
+        Some("trapezoid") => Shape::Trapezoid,
+        _ => Shape::Unspecified,
+    }
+}
+
+/// One entry of a `Tracker:AddMaps` file (PopTracker 0.35.4 `map.cpp:19-27`, defaults `map.h:18-21`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapDef {
+    pub img: String,
+    pub location_size: i64,
+    pub location_border_thickness: i64,
+    pub location_shape: Shape,
+}
+
+impl MapDef {
+    pub fn from_json(j: &Value) -> MapDef {
+        MapDef {
+            img: j["img"].as_str().unwrap_or("").to_owned(),
+            location_size: to_int(&j["location_size"], 65),
+            location_border_thickness: to_int(&j["location_border_thickness"], 8),
+            location_shape: parse_shape(&j["location_shape"]),
+        }
+    }
+}
+
 fn to_int(v: &Value, dflt: i64) -> i64 {
     match v {
         Value::Number(n) => n.as_i64().unwrap_or(dflt),

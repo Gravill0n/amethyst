@@ -1,0 +1,6 @@
+[
+  { "name": "world", "img": "images/world.png", "location_size": 24, "location_border_thickness": 2, "location_shape": "diamond" },
+  { "name": "inset", "img": "images/inset.png" },
+  { "img": "images/nameless.png" },
+  { "name": "inset", "img": "images/inset2.png", "location_size": "40" }
+]

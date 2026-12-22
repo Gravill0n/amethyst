@@ -11,5 +11,6 @@ LOADED = {
   missing = ScriptHost:LoadScript("scripts/missing.lua"),
   broken = ScriptHost:LoadScript("scripts/broken.lua"),
 }
-ScriptHost:AddWatchForCode("sword watch", "sword", function() end)
+-- Swaps a layout at runtime, like Platinum and Celeste do.
+ScriptHost:AddWatchForCode("sword watch", "sword", function() Tracker:AddLayouts("layouts/swap.json") end)
 return "variant"

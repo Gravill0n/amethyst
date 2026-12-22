@@ -44,6 +44,7 @@ fn celeste_init_and_autotracking_run_without_unimplemented_apis() {
             println!("API usage (Celeste init + autotracking + logic):\n{usage}");
         }
         assert_eq!(engine.errors(), Vec::<String>::new(), "{point}");
+        assert!(amethyst::lua::tracker::layouts(engine.lua()).contains_key("tracker_default"));
         assert_eq!(
             usage.unimplemented.len(),
             0,

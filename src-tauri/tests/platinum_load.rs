@@ -24,5 +24,6 @@ fn platinum_init_runs_without_unimplemented_apis() {
     println!("API usage (Platinum init + logic):\n{usage}");
     assert_eq!(engine.errors(), Vec::<String>::new());
     assert_eq!(usage.unimplemented.len(), 0, "{:?}", usage.unimplemented);
+    assert!(amethyst::lua::tracker::layouts(engine.lua()).contains_key("tracker_default"));
     assert!(!snap.sections.is_empty());
 }
