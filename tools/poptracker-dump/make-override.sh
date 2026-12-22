@@ -2,6 +2,9 @@
 # Writes a PopTracker user override that is a pack's own script plus the Amethyst dump block.
 #   make-override.sh <pack.zip|pack dir> <pack uid> <pack file> <out dir>
 # Output: <out dir>/<uid>/<pack file> = the pack file, byte for byte, then dump.lua.
+# A .lua target also gets the same content as <name>.LUA: PopTracker's `require` tries .LUA
+# first (src/luasandbox/require.h) and zip lookups ignore case (src/core/zip.cpp, miniz
+# flags 0), so without it the pack's own zipped file wins over the override's .lua.
 # Pick the last script the pack's init loads, so LOCATION_MAPPING and Tracker exist.
 # Nothing is written outside <out dir>. See docs/m2-fixtures.md.
 set -euo pipefail
@@ -38,3 +41,7 @@ else
     { unzip -p "$src" "${hits[0]}"; cat -- "$dump_lua"; } >"$dest"
 fi
 echo "$dest"
+case "$dest" in *.lua)
+    cp -- "$dest" "${dest%.lua}.LUA"
+    echo "${dest%.lua}.LUA" ;;
+esac
