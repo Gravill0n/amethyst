@@ -677,6 +677,7 @@ mod tests {
             total: 10,
             goal_status: None,
             last_sent: None,
+            logic: None,
         }
     }
 

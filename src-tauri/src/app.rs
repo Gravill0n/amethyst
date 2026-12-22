@@ -1586,9 +1586,14 @@ mod tests {
                 ok: Duration::from_secs(60),
                 err: Duration::from_secs(60),
             };
-            RoomRunner::start_with(room, pw, &cache_dir("port"), every, |_| {
-                Duration::from_millis(40)
-            })
+            RoomRunner::start_with(
+                room,
+                pw,
+                &cache_dir("port"),
+                Default::default(),
+                every,
+                |_| Duration::from_millis(40),
+            )
         };
         let runner = start(&file.rooms[0], "");
         assert!(!runner.stuck(), "connecting is not stuck");

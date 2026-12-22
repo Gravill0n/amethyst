@@ -27,8 +27,9 @@ use tokio::task::JoinHandle;
 
 use super::net::{self, NetError};
 use super::print::ChatLine;
-use super::protocol::ClientMessage;
 use super::session::{HandlerEvent, Session};
+use crate::logic::{EngineHandle, LogicReport, Msg, Outgoing};
+use crate::lua::archipelago::SessionInfo;
 
 /// Connection state of one slot. Serialised as `{"kind": "Connecting"}`,
 /// `{"kind": "Reconnecting", "detail": {"attempt", "retry_at"}}`,
@@ -66,6 +67,13 @@ pub struct SlotStatus {
     /// Failed attempts in a row (as `Reconnecting.attempt` + 1), kept while the next attempt is
     /// `Connecting`; 0 once connected. Read by `RoomRunner::stuck`.
     pub failures: u32,
+    /// The slot's missing locations (full slots), as of the last `Connected` or `RoomUpdate`.
+    pub missing: Arc<BTreeSet<i64>>,
+    /// The pack engine's latest report; None without an engine.
+    pub logic: Option<LogicReport>,
+    /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
+    /// packets for it are tagged with.
+    pub epoch: u64,
 }
 
 /// Every slot's status, keyed by slot name. The caller creates the entries.
@@ -110,8 +118,6 @@ pub struct TextLink {
     pub mine: BTreeSet<i64>,
     /// Every chat line is pushed here.
     pub chat: watch::Sender<ChatBuffer>,
-    /// Packets to send (`Say`). Anything still queued when a connection starts is dropped.
-    pub outbound: mpsc::Receiver<ClientMessage>,
 }
 
 pub struct SlotConfig {
@@ -128,6 +134,12 @@ pub struct SlotConfig {
     pub retry_invalid_slot: bool,
     /// Some: the text connection (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
+    /// Packets to send (`Say`, the pack's `Get`/`SetNotify`), tagged with the epoch of the
+    /// connection they are for ([`SlotStatus::epoch`]); others are dropped. Full slots only.
+    pub outbound: Option<mpsc::UnboundedReceiver<Outgoing>>,
+    /// The slot's pack engine: fed every event, `SessionInfo` at each `Connected`; its
+    /// reports land in [`SlotStatus::logic`]. Full slots only.
+    pub engine: Option<EngineHandle>,
 }
 
 /// No password in debug output.
@@ -207,16 +219,30 @@ async fn run_slot(
         Session::status_only(&cfg.name, &cfg.password, &uuid)
     }
     .expect_seed(&cfg.seed_name);
-    let (chat, mut outbound) = match cfg.text {
+    let chat = match cfg.text {
         Some(t) => {
             session = session.with_text(t.mine);
-            (Some(t.chat), Some(t.outbound))
+            Some(t.chat)
         }
-        None => (None, None),
+        None => None,
     };
+    // Status-only connections send nothing after Connect and run no pack.
+    let mut outbound = cfg.outbound.filter(|_| cfg.full);
+    let engine = cfg.engine.filter(|_| cfg.full);
+    if let Some(e) = &engine {
+        tokio::spawn(copy_reports(
+            e.reports(),
+            shared.clone(),
+            cfg.name.clone(),
+            changed.clone(),
+        ));
+    }
     let mut tracker = Tracker::default();
     let mut attempt = 0;
+    // One per connection attempt: packets queued for an earlier one are never sent.
+    let mut epoch = 0;
     loop {
+        epoch += 1;
         tracker.connected_at = None;
         let mut permit = tokio::select! {
             p = gate.clone().acquire_owned() => Some(p.expect("the gate is never closed")),
@@ -230,14 +256,10 @@ async fn run_slot(
             .or_default()
             .state = ConnState::Connecting;
         changed.send_replace(());
-        // Never send what was queued for an earlier connection.
-        if let Some(rx) = &mut outbound {
-            while rx.try_recv().is_ok() {}
-        }
         let res = net::run(
             &cfg.server,
             &mut session,
-            outbound.as_mut(),
+            outbound.as_mut().map(|rx| (rx, epoch)),
             |s, ev| {
                 if matches!(ev, HandlerEvent::Clear(_)) {
                     permit = None;
@@ -246,7 +268,15 @@ async fn run_slot(
                 if let (HandlerEvent::Print(line), Some(chat)) = (ev, &chat) {
                     chat.send_modify(|c| c.push(line.clone(), now));
                 }
-                tracker.apply(&mut shared.lock().unwrap(), &cfg.name, s, ev, now);
+                if let Some(e) = &engine {
+                    feed(e, epoch, s, ev);
+                }
+                let mut map = shared.lock().unwrap();
+                tracker.apply(&mut map, &cfg.name, s, ev, now);
+                if let (HandlerEvent::Clear(_), Some(st)) = (ev, map.get_mut(&cfg.name)) {
+                    st.epoch = epoch;
+                }
+                drop(map);
                 changed.send_replace(());
             },
             cancel.as_mut(),
@@ -291,6 +321,43 @@ async fn run_slot(
         tokio::select! {
             () = tokio::time::sleep(wait) => {}
             () = cancel.as_mut() => return,
+        }
+    }
+}
+
+/// Hands `ev` to the pack (chat lines and errors have no pack handler), with the session's
+/// info first at `Connected`.
+fn feed(engine: &EngineHandle, epoch: u64, s: &Session, ev: &HandlerEvent) {
+    match ev {
+        HandlerEvent::Print(_) | HandlerEvent::Error(_) => return,
+        HandlerEvent::Clear(_) => {
+            if let Some(info) = SessionInfo::of(s) {
+                engine.send(Msg::Session { epoch, info });
+            }
+        }
+        _ => {}
+    }
+    engine.send(Msg::Event(ev.clone()));
+}
+
+/// Copies every engine report into `name`'s status until the engine ends.
+async fn copy_reports(
+    mut reports: watch::Receiver<LogicReport>,
+    shared: Shared,
+    name: String,
+    changed: watch::Sender<()>,
+) {
+    loop {
+        let r = reports.borrow_and_update().clone();
+        shared
+            .lock()
+            .unwrap()
+            .entry(name.clone())
+            .or_default()
+            .logic = Some(r);
+        changed.send_replace(());
+        if reports.changed().await.is_err() {
+            return;
         }
     }
 }
@@ -340,6 +407,9 @@ impl Tracker {
             }
             _ => {}
         }
+        if matches!(ev, HandlerEvent::Clear(_) | HandlerEvent::Location { .. }) {
+            status.missing = Arc::new(slot.missing.clone());
+        }
         let checked = slot.checked.len();
         status.checked = checked;
         status.total = checked + slot.missing.len();
@@ -349,6 +419,7 @@ impl Tracker {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::ap::protocol::{ClientMessage, Get};
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
@@ -447,6 +518,8 @@ pub(crate) mod tests {
             seed_name: "1".into(),
             retry_invalid_slot: false,
             text: None,
+            outbound: None,
+            engine: None,
         }
     }
 
@@ -736,6 +809,130 @@ pub(crate) mod tests {
         task.abort();
     }
 
+    /// Minipack plus: missing locations 3 and 4 need `sword`, which Potion (13) gives; a `Get`
+    /// queued at load (before any connection) and one per `Clear`.
+    const PACK: &str = r#"
+        LOCATION_MAPPING = { [3] = "@Forms/Str/S", [4] = "@Forms/Arr/S" }
+        Archipelago:Get({ "init" })
+        Archipelago:AddClearHandler("t", function()
+            Tracker:FindObjectForCode("sword").Active = false
+            Archipelago:Get({ "pack" })
+        end)
+        Archipelago:AddItemHandler("t", function(_, id)
+            if id == 13 then Tracker:FindObjectForCode("sword").Active = true end
+        end)"#;
+
+    fn in_logic(s: &SlotStatus) -> Option<usize> {
+        let r = s.logic.as_ref()?;
+        (r.state == crate::logic::LogicState::Ready).then(|| {
+            s.missing
+                .iter()
+                .filter(|id| {
+                    r.location_levels.get(id)
+                        == Some(&crate::pack::rules::AccessibilityLevel::Normal)
+                })
+                .count()
+        })
+    }
+
+    #[tokio::test]
+    async fn full_slot_feeds_its_pack_and_drops_packets_of_an_older_connection() {
+        // `Say` drives the server: "item" sends a Potion, "drop" closes the connection.
+        let (addr, seen) = mock(|_, p| match p["cmd"].as_str().unwrap() {
+            "GetDataPackage" => Some(vec![data_package()]),
+            "Connect" => Some(vec![connected(1)]),
+            "Get" => Some(vec![json!({"cmd": "Retrieved", "keys": {}})]),
+            "Say" if p["text"] == "item" => Some(vec![items(0, &[(13, 2)])]),
+            "Say" if p["text"] == "drop" => None,
+            _ => Some(vec![]),
+        })
+        .await;
+        let (tx, outbound) = mpsc::unbounded_channel();
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        let engine =
+            crate::logic::spawn_with(crate::pack::Pack::open(&dir).unwrap(), tx.clone(), |e| {
+                e.lua().load(PACK).exec().unwrap()
+            });
+        let mut cfg = cfg(&addr, "Alice", true);
+        cfg.outbound = Some(outbound);
+        cfg.engine = Some(engine);
+        let shared = shared(&["Alice", "Bob"]);
+        let task = tokio::spawn(run_slot(
+            cfg,
+            shared.clone(),
+            watch::channel(()).0,
+            Arc::new(Semaphore::new(4)),
+            std::future::pending(),
+            |_| Duration::from_millis(1),
+        ));
+        let say = |text: &str| ClientMessage::Say { text: text.into() };
+        let pack_get_on = |conn: usize| {
+            let seen = seen.clone();
+            move |_: &SlotStatus| {
+                (seen.lock().unwrap().iter()).any(|(c, p)| *c == conn && p["keys"][0] == "pack")
+            }
+        };
+
+        let s = wait_for(&shared, "Alice", |s| {
+            s.state == ConnState::Connected && s.missing.len() == 2
+        })
+        .await;
+        assert_eq!(s.epoch, 1);
+        let s = wait_for(&shared, "Alice", |s| in_logic(s).is_some()).await;
+        assert_eq!(in_logic(&s), Some(0), "no sword yet");
+        wait_for(&shared, "Alice", pack_get_on(0)).await;
+        tx.send((1, say("item"))).unwrap();
+        wait_for(&shared, "Alice", |s| in_logic(s) == Some(2)).await;
+
+        // Forced reconnect: what was queued for connection 1 never reaches connection 2.
+        tx.send((1, say("drop"))).unwrap();
+        wait_for(&shared, "Alice", |s| {
+            s.epoch == 2 && s.state == ConnState::Connected
+        })
+        .await;
+        wait_for(&shared, "Alice", pack_get_on(1)).await;
+        let stale = ClientMessage::Get(Get {
+            keys: vec!["stale".into()],
+        });
+        tx.send((1, stale)).unwrap();
+        tx.send((2, say("fresh"))).unwrap();
+        wait_for(&shared, "Alice", |_| {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|(_, p)| p["text"] == "fresh")
+        })
+        .await;
+        task.abort();
+
+        let log: Vec<(usize, String)> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, p)| p["cmd"] != "Get" || p["keys"][0] != "_read_client_status_0_1")
+            .map(|(c, p)| {
+                let what = p["text"].as_str().or(p["keys"][0].as_str()).unwrap_or("");
+                (*c, format!("{} {what}", p["cmd"].as_str().unwrap()))
+            })
+            .collect();
+        let want: Vec<(usize, String)> = [
+            (0, "GetDataPackage "),
+            (0, "Connect "),
+            (0, "SetNotify _read_client_status_0_1"),
+            (0, "Get pack"),
+            (0, "Say item"),
+            (0, "Say drop"),
+            (1, "Connect "),
+            (1, "SetNotify _read_client_status_0_1"),
+            (1, "Get pack"),
+            (1, "Say fresh"),
+        ]
+        .iter()
+        .map(|(c, w)| (*c, w.to_string()))
+        .collect();
+        assert_eq!(log, want);
+    }
+
     fn chat_line(n: usize) -> Value {
         json!({"cmd": "PrintJSON", "type": "Chat", "slot": 2, "team": 0, "message": n.to_string(),
             "data": [{"text": format!("Bob: {n}")}]})
@@ -770,12 +967,10 @@ pub(crate) mod tests {
         .await;
         let shared = shared(&["Alice", "Bob"]);
         let (chat, chat_rx) = watch::channel(ChatBuffer::default());
-        let (_say, outbound) = mpsc::channel(1);
         let mut cfg = cfg(&addr, "Alice", true);
         cfg.text = Some(TextLink {
             mine: BTreeSet::from([1]),
             chat,
-            outbound,
         });
         let task = tokio::spawn(run_slot(
             cfg,

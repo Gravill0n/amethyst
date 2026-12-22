@@ -32,6 +32,9 @@ const MAX_MESSAGE: usize = 16 << 20;
 
 type Ws = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
+/// A connection's outbound queue of `(epoch, packet)`, and that connection's epoch.
+pub type Outbound<'a> = (&'a mut mpsc::UnboundedReceiver<(u64, ClientMessage)>, u64);
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum NetError {
     /// `ConnectionRefused` with the server's reasons. Terminal.
@@ -60,12 +63,13 @@ impl NetError {
 
 /// Connects to `server`, feeds every server packet to `session`, sends what it answers and hands
 /// each event to `on_event` (with the session as it is after that packet). Packets from
-/// `outbound` are sent as they come. Runs until the connection ends (an error) or `cancel`
-/// completes (`Ok`).
+/// `outbound` are sent as they come if they carry its epoch; any other is dropped (it was queued
+/// for another connection). Runs until the connection ends (an error) or `cancel` completes
+/// (`Ok`).
 pub async fn run(
     server: &str,
     session: &mut Session,
-    outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
+    outbound: Option<Outbound<'_>>,
     on_event: impl FnMut(&Session, &HandlerEvent),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
@@ -77,7 +81,7 @@ pub async fn run(
 async fn run_with_timeouts(
     server: &str,
     session: &mut Session,
-    outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
+    outbound: Option<Outbound<'_>>,
     timeouts: (Duration, Duration),
     on_event: impl FnMut(&Session, &HandlerEvent),
     cancel: impl Future<Output = ()>,
@@ -91,7 +95,7 @@ async fn run_with_timeouts(
 async fn pump(
     server: &str,
     session: &mut Session,
-    mut outbound: Option<&mut mpsc::Receiver<ClientMessage>>,
+    mut outbound: Option<Outbound<'_>>,
     (idle, connect_timeout): (Duration, Duration),
     mut on_event: impl FnMut(&Session, &HandlerEvent),
 ) -> Result<(), NetError> {
@@ -102,9 +106,14 @@ async fn pump(
         let next = tokio::select! {
             n = tokio::time::timeout_at(deadline, ws.next()) => n,
             Some(msg) = async {
-                match outbound.as_deref_mut() {
-                    Some(rx) => rx.recv().await,
-                    None => std::future::pending().await,
+                let Some((rx, epoch)) = outbound.as_mut() else {
+                    return std::future::pending().await;
+                };
+                loop {
+                    match rx.recv().await? {
+                        (e, msg) if e == *epoch => return Some(msg),
+                        _ => {} // another connection's
+                    }
                 }
             } => {
                 ws.send(Message::text(encode_frame(&[msg])))
@@ -344,16 +353,18 @@ mod tests {
             room_info(),
         )
         .await;
-        let (tx, mut rx) = mpsc::channel(1);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let say = |text: &str| ClientMessage::Say { text: text.into() };
         let mut session = Session::status_only("Test_Slot", "", "0123");
         let err = run(
             &format!("ws://{addr}"),
             &mut session,
-            Some(&mut rx),
+            Some((&mut rx, 7)),
             |_, e| {
                 if matches!(e, HandlerEvent::Clear(_)) {
-                    tx.try_send(ClientMessage::Say { text: "hi".into() })
-                        .unwrap();
+                    // Only this connection's epoch goes out.
+                    tx.send((6, say("stale"))).unwrap();
+                    tx.send((7, say("hi"))).unwrap();
                 }
             },
             std::future::pending(),

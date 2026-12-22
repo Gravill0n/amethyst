@@ -2,6 +2,7 @@
 //! status-only). Hosted rooms connect your slots only and read the others from the WebHost tracker
 //! API. Passwords come in as parameters; this module never touches the keyring.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -18,6 +19,9 @@ use crate::ap::slot::{
     ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, jittered, now_ms,
     spawn_slot,
 };
+use crate::logic::{self, LogicState, Outgoing};
+use crate::pack::Pack;
+use crate::pack::rules::AccessibilityLevel;
 use crate::rooms::{ProbeSlot, Room, RoomId};
 use crate::webtracker::{self, WebTracker};
 
@@ -117,6 +121,23 @@ pub struct SlotRow {
     pub goal_status: Option<i64>,
     /// Unix ms of the slot's last item send (self-finds included), null until seen.
     pub last_sent: Option<u64>,
+    /// Your slots' logic; null for the others'.
+    pub logic: Option<SlotLogic>,
+}
+
+/// Serialised as `{"kind": "Loading"}`, `{"kind": "Ready", "detail": {"in_logic", "pack"}}`,
+/// `{"kind": "NoPack"}`, `{"kind": "Failed", "detail": "…"}`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum SlotLogic {
+    Loading,
+    /// `in_logic`: missing locations whose best section level is `Normal`; `pack`: its name.
+    Ready {
+        in_logic: usize,
+        pack: String,
+    },
+    NoPack,
+    Failed(String),
 }
 
 /// Connects once as `slot` (status-only), stops at `Connected` and closes.
@@ -187,7 +208,9 @@ pub struct RoomRunner {
     /// Pings `changed` for runner-level changes ([`Self::set_notice`]).
     ping: watch::Sender<()>,
     /// Name of the slot with the text connection, and its outbound queue.
-    chat_slot: Option<(String, mpsc::Sender<ClientMessage>)>,
+    chat_slot: Option<(String, mpsc::UnboundedSender<Outgoing>)>,
+    /// Your slots that run a pack, with the pack's name.
+    packs: BTreeMap<String, String>,
     chat: watch::Receiver<ChatBuffer>,
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
@@ -203,14 +226,16 @@ impl RoomRunner {
     /// With `room.web_tracker`, only your slots connect; one task polls the tracker API for the
     /// others. Their rows stay `Connecting` until the first successful poll.
     pub fn start(room: &Room, password: &str, cache_dir: &Path) -> Self {
-        Self::start_with(room, password, cache_dir, POLL, jittered)
+        Self::start_with(room, password, cache_dir, BTreeMap::new(), POLL, jittered)
     }
 
-    /// [`Self::start`] with the tracker poll intervals and the reconnect delay given.
+    /// [`Self::start`] with each of your slots' pack (by slot name; others are ignored), the
+    /// tracker poll intervals and the reconnect delay given.
     pub(crate) fn start_with(
         room: &Room,
         password: &str,
         cache_dir: &Path,
+        mut packs: BTreeMap<String, Pack>,
         every: PollEvery,
         delay: fn(u32) -> Duration,
     ) -> Self {
@@ -244,6 +269,7 @@ impl RoomRunner {
             .collect();
         let (chat_tx, chat) = watch::channel(ChatBuffer::default());
         let mut chat_slot = None;
+        let mut pack_names = BTreeMap::new();
         let mut order: Vec<_> = slots
             .iter()
             .filter(|(_, mine)| *mine || room.web_tracker.is_none())
@@ -252,13 +278,16 @@ impl RoomRunner {
         let mut tasks: Vec<_> = order
             .into_iter()
             .map(|(s, mine)| {
+                let (out_tx, outbound) = mpsc::unbounded_channel();
+                let engine = packs.remove(&s.name).filter(|_| *mine).map(|p| {
+                    pack_names.insert(s.name.clone(), p.manifest.name.clone());
+                    logic::spawn(p, out_tx.clone())
+                });
                 let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
-                    let (say_tx, outbound) = mpsc::channel(8);
-                    chat_slot = Some((s.name.clone(), say_tx));
+                    chat_slot = Some((s.name.clone(), out_tx));
                     TextLink {
                         mine: my_numbers.clone(),
                         chat: chat_tx.clone(),
-                        outbound,
                     }
                 });
                 let cfg = SlotConfig {
@@ -270,6 +299,8 @@ impl RoomRunner {
                     seed_name: room.seed_name.clone(),
                     retry_invalid_slot: refreshable,
                     text,
+                    outbound: mine.then_some(outbound),
+                    engine,
                 };
                 spawn_slot(
                     cfg,
@@ -309,6 +340,7 @@ impl RoomRunner {
             changed,
             ping: tx,
             chat_slot,
+            packs: pack_names,
             chat,
             tracker_down,
             notice: Mutex::new(None),
@@ -370,16 +402,17 @@ impl RoomRunner {
         let Some((name, tx)) = &self.chat_slot else {
             return Err(SayError::NotConnected);
         };
-        let connected = self
+        let epoch = self
             .shared
             .lock()
             .unwrap()
             .get(name)
-            .is_some_and(|s| s.state == ConnState::Connected);
-        if !connected {
+            .filter(|s| s.state == ConnState::Connected)
+            .map(|s| s.epoch);
+        let Some(epoch) = epoch else {
             return Err(SayError::NotConnected);
-        }
-        tx.try_send(ClientMessage::Say { text: text.into() })
+        };
+        tx.send((epoch, ClientMessage::Say { text: text.into() }))
             .map_err(|_| SayError::NotConnected)
     }
 
@@ -404,6 +437,7 @@ impl RoomRunner {
             .iter()
             .map(|(s, mine)| {
                 let st = map.get(&s.name).cloned().unwrap_or_default();
+                let logic = mine.then(|| self.logic(&s.name, &st));
                 SlotRow {
                     name: s.name.clone(),
                     game: s.game.clone(),
@@ -413,6 +447,7 @@ impl RoomRunner {
                     total: st.total,
                     goal_status: st.goal_status,
                     last_sent: st.last_sent,
+                    logic,
                 }
             })
             .collect();
@@ -434,6 +469,33 @@ impl RoomRunner {
             notice: self.notice.lock().unwrap().clone(),
             chat_slot: self.chat_slot.as_ref().map(|(n, _)| n.clone()),
             slots,
+        }
+    }
+}
+
+impl RoomRunner {
+    /// Your slot `name`'s logic, from its status.
+    fn logic(&self, name: &str, st: &SlotStatus) -> SlotLogic {
+        let Some(pack) = self.packs.get(name) else {
+            return SlotLogic::NoPack;
+        };
+        let Some(report) = &st.logic else {
+            return SlotLogic::Loading;
+        };
+        match &report.state {
+            LogicState::Loading => SlotLogic::Loading,
+            LogicState::NoPack => SlotLogic::NoPack,
+            LogicState::Failed(e) => SlotLogic::Failed(e.clone()),
+            LogicState::Ready => SlotLogic::Ready {
+                in_logic: st
+                    .missing
+                    .iter()
+                    .filter(|id| {
+                        report.location_levels.get(id) == Some(&AccessibilityLevel::Normal)
+                    })
+                    .count(),
+                pack: pack.clone(),
+            },
         }
     }
 }
@@ -827,6 +889,73 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn your_rows_report_logic_and_the_others_none() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let dir =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        // P1 runs minipack (no LOCATION_MAPPING: NoPack); a pack for P2 (not yours) is ignored.
+        let packs = ["P1", "P2"]
+            .map(|n| (n.to_owned(), Pack::open(&dir).unwrap()))
+            .into();
+        let mut runner = RoomRunner::start_with(
+            &room(&addr, &["P1", "P3"]),
+            "",
+            &cache_dir("logic"),
+            packs,
+            POLL,
+            jittered,
+        );
+        assert_eq!(runner.packs.keys().collect::<Vec<_>>(), ["P1"]);
+        let logic = |r: &RoomRunner| -> Vec<_> {
+            r.snapshot()
+                .slots
+                .into_iter()
+                .map(|row| row.logic)
+                .collect()
+        };
+        wait_until("P1's pack loaded", || {
+            logic(&runner)[0].as_ref() == Some(&SlotLogic::NoPack)
+        })
+        .await;
+        let no = Some(SlotLogic::NoPack);
+        assert_eq!(logic(&runner), [no.clone(), None, no, None, None]);
+
+        // in_logic: missing ids whose level is Normal (SequenceBreak, Inspect don't count).
+        runner.stop();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        runner.packs.insert("P3".into(), "Mini".into());
+        {
+            let mut map = runner.shared.lock().unwrap();
+            let p3 = map.get_mut("P3").unwrap();
+            p3.missing = Arc::new([3, 4, 5, 6].into());
+            use AccessibilityLevel::*;
+            let levels = [
+                (3, Normal),
+                (4, SequenceBreak),
+                (5, Inspect),
+                (6, Normal),
+                (7, Normal),
+            ];
+            p3.logic = Some(logic::LogicReport {
+                state: LogicState::Ready,
+                location_levels: Arc::new(levels.into()),
+                errors: vec![],
+            });
+        }
+        let ready = SlotLogic::Ready {
+            in_logic: 2,
+            pack: "Mini".into(),
+        };
+        assert_eq!(logic(&runner)[2], Some(ready));
+        runner.shared.lock().unwrap().get_mut("P3").unwrap().logic = None;
+        assert_eq!(
+            logic(&runner)[2],
+            Some(SlotLogic::Loading),
+            "before the first report"
+        );
+    }
+
+    #[tokio::test]
     async fn only_the_chat_slot_drops_notext_and_say_reaches_it() {
         let (addr, stats) = mock(Duration::ZERO, |_| None).await;
         // known_slot P1 is not yours: the chat slot is your first slot in room order.
@@ -913,6 +1042,7 @@ pub(crate) mod tests {
             &hosted(&addr, &http.base, &["P1", "P3"]),
             "",
             &cache_dir("hosted"),
+            BTreeMap::new(),
             every,
             jittered,
         );
@@ -990,6 +1120,7 @@ pub(crate) mod tests {
             &hosted(&addr, &http.base, &["P1"]),
             "",
             &cache_dir("hosted-fail"),
+            BTreeMap::new(),
             every,
             jittered,
         );
@@ -1045,9 +1176,14 @@ pub(crate) mod tests {
             seed_name: "OTHER".into(),
             ..room(&addr, &["P1"])
         };
-        let runner = RoomRunner::start_with(&other, "pw", &cache_dir("seed"), POLL, |_| {
-            Duration::from_millis(20)
-        });
+        let runner = RoomRunner::start_with(
+            &other,
+            "pw",
+            &cache_dir("seed"),
+            BTreeMap::new(),
+            POLL,
+            |_| Duration::from_millis(20),
+        );
         wait_until("reconnecting", || {
             matches!(
                 runner.snapshot().slots[0].state,
@@ -1067,7 +1203,14 @@ pub(crate) mod tests {
         let mut hosted = hosted(&addr, &http.base, &["P1"]);
         hosted.web_tracker.as_mut().unwrap().room_id = Some("FakeRoom".into());
         let fast = |_| Duration::from_millis(20);
-        let runner = RoomRunner::start_with(&hosted, "", &cache_dir("hosted-slot"), POLL, fast);
+        let runner = RoomRunner::start_with(
+            &hosted,
+            "",
+            &cache_dir("hosted-slot"),
+            BTreeMap::new(),
+            POLL,
+            fast,
+        );
         wait_until("stuck", || runner.stuck()).await;
         assert!(!matches!(
             runner.snapshot().slots[0].state,
@@ -1078,6 +1221,7 @@ pub(crate) mod tests {
             &room(&addr, &["P1"]),
             "",
             &cache_dir("own-slot"),
+            BTreeMap::new(),
             POLL,
             fast,
         );
@@ -1119,6 +1263,10 @@ pub(crate) mod tests {
             total: 2,
             goal_status: Some(30),
             last_sent: Some(7),
+            logic: Some(SlotLogic::Ready {
+                in_logic: 4,
+                pack: "Mini".into(),
+            }),
         };
         let o = Overview {
             room_id: "r".into(),
@@ -1138,8 +1286,19 @@ pub(crate) mod tests {
                 "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
-                "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7}]})
+                "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
+                "logic": {"kind": "Ready", "detail": {"in_logic": 4, "pack": "Mini"}}}]})
         );
+        for (logic, want) in [
+            (SlotLogic::Loading, json!({"kind": "Loading"})),
+            (SlotLogic::NoPack, json!({"kind": "NoPack"})),
+            (
+                SlotLogic::Failed("x".into()),
+                json!({"kind": "Failed", "detail": "x"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(logic).unwrap(), want);
+        }
         assert_eq!(
             serde_json::to_value(ConnState::Reconnecting {
                 attempt: 1,

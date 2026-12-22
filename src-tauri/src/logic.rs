@@ -97,7 +97,7 @@ pub fn spawn(pack: Pack, outgoing: UnboundedSender<Outgoing>) -> EngineHandle {
 }
 
 /// [`spawn`], running `setup` on the engine right after the load (tests).
-fn spawn_with(
+pub(crate) fn spawn_with(
     pack: Pack,
     outgoing: UnboundedSender<Outgoing>,
     setup: impl FnOnce(&PackEngine) + Send + 'static,
