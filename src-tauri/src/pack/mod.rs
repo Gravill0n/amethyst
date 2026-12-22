@@ -1,5 +1,6 @@
 //! PopTracker pack loading: manifest, variants, file resolution.
 
+pub mod catalog;
 pub mod items;
 pub mod locations;
 pub mod rules;
@@ -40,6 +41,8 @@ pub struct Manifest {
     pub name: String,
     pub game_name: String,
     pub package_uid: String,
+    /// `package_version`, empty when absent.
+    pub version: String,
     pub variants: Vec<Variant>,
 }
 
@@ -50,6 +53,8 @@ struct RawManifest {
     #[serde(default)]
     game_name: String,
     package_uid: String,
+    #[serde(default)]
+    package_version: String,
     #[serde(default)]
     variants: serde_json::Map<String, serde_json::Value>, // ordered (preserve_order)
 }
@@ -104,6 +109,7 @@ impl Pack {
                 name: raw.name,
                 game_name: raw.game_name,
                 package_uid: raw.package_uid,
+                version: raw.package_version,
                 variants,
             },
             variant,
