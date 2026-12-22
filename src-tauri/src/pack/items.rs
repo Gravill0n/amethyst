@@ -140,6 +140,9 @@ pub struct Item {
     /// Lua `.BadgeText`/`.BadgeTextColor` (UI only).
     pub badge_text: String,
     pub badge_text_color: String,
+    /// Lua `:SetOverlayAlign`/`:SetOverlayFontSize` (UI only).
+    pub overlay_align: String,
+    pub overlay_font_size: i64,
     images: Images,
     /// Lua `.Icon = ...` override (`nil` stores an empty override).
     icon_override: Option<String>,
@@ -228,6 +231,8 @@ pub fn parse_items(json: &Value) -> Result<(Vec<Item>, Vec<String>)> {
             increment: int(&v["increment"], 1),
             badge_text: String::new(),
             badge_text_color: String::new(),
+            overlay_align: String::new(),
+            overlay_font_size: 0,
             images: Images::parse(v, true),
             icon_override: None,
             active,

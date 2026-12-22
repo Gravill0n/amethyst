@@ -1,0 +1,4864 @@
+{
+  "sections": {
+    "@Celestial Resort A - Cassette/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Crystal Heart/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Elevator Shaft/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Front Door Key/": {
+      "level": 5,
+      "available": 1
+    },
+    "@Celestial Resort A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Hallway Key 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Hallway Key 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Huge Mess Key/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Huge Mess/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Presidential Suite Key/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Presidential Suite/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 00-a Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 00-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 00-b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 00-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 00-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 00-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 01-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 01-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 02-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 02-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 02-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 02-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 03-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 03-b Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 03-b Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 03-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 04-b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 04-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 04-c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 04-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 04-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 05-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 05-c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 05-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-a Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-d Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 06-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 07-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 07-b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 07-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 08-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 08-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 08-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 08-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 08-x Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 08-x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 09-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 09-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 0x-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 0x-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 10-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 10-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 10-x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 10-y Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 10-y/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 10-z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-d Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-y/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 11-z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-y Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 12-y/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 13-a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 13-b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 13-b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 13-x Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room 13-x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof06 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof06 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof06b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room roof07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s0/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s1/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s2 Strawberry 1/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s2 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s2/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s3 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort A - Room s3/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Library/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Rooftop/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 12 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 14/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 16/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 17/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 18/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 19/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 20/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room 21/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room back Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Room back/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort B - Room end/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort B - Staff Quarters/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort C - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Celestial Resort C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort C - Room 02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestial Resort C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Car/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core A - Cassette/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Heart of the Mountain/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Hot and Cold/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Into the Core/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core A - Room 01/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core A - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room 0x/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core A - Room a-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-06 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room b-07b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-00b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-02 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-03b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-03b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-06 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-10b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-10c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room d-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core A - Room space/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Burning or Freezing/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Heartbeat/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Into the Core/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core B - Room 01/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core B - Room a-00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Core B - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room a-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room c-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core B - Room space/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Room 00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Room 01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Room 02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Core C - Room intro/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Epilogue - Room bridge/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Epilogue - Room outside/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Epilogue - Room secret/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Crystal Heart?/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Determination/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Event Horizon/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Farewell/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Internet Car/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Moon Berry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Power Source Key 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Power Source Key 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Power Source Key 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Power Source Key 4/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Power Source Key 5/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Power Source/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Reconciliation/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Remembered/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-04 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room a-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-06 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-alt-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room c-alt-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-00 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-03 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-04 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-05 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00y/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00yb Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00yb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-00z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-04 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-05b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-05c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-08 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room e-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room end-golden Binoculars 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room end-golden Binoculars 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room end-golden Binoculars 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room end-golden/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-06 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-07 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-08 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-09 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room f-door/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-00 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-04 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-06 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room g-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-03b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-03b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-04 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-04b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-05 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-06b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-06b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-07 Binoculars 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-07 Binoculars 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-08 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-09 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room h-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-00b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-04 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-05 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room i-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room intro-00-past/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Farewell - Room intro-01-future/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Farewell - Room intro-02-launch/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room intro-03-space/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-14/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-14b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-16 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-16/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-17/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-18/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-19 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Room j-19/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Secret Car/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Singular/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Farewell - Stubbornness/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Cassette/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Chasm/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Crossing/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Crystal Heart/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 1/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 10a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 10z/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 10zb Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 10zb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 11 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 11/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 11z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 12/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 12a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 12z Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 12z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 2 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 2/": {
+      "level": 5,
+      "available": 1
+    },
+    "@Forsaken City A - Room 3 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 3/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 3b Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 3b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 4/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 5 Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 5/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 5a Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 5a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 5z Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 5z/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 6 Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 6/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 6a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 6b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 6c/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 6z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 6zb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 7/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 7a Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 7a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 7z Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 7z/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 7zb Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 7zb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 8/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 8b Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 8b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 8z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 8zb Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 8zb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 9 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 9/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 9b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 9b/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 9c Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room 9c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 9z Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room 9z/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room end/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room s0/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Room s1 Strawberry/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Forsaken City A - Room s1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City A - Winged Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Contraption/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Forsaken City B - Room 01/": {
+      "level": 5,
+      "available": 1
+    },
+    "@Forsaken City B - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 03 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 05b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 08b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 09 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room 11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Room end/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City B - Scrap Pit/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City C - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Forsaken City C - Room 01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City C - Room 02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Forsaken City C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Cassette/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Cliff Face/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Crystal Heart/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Old Trail/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-01x Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-01x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-02 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-04 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-06 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-09 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-10 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-11 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room a-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-01 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-01 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-02 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-02 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-04 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-08 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-08b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-sec/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-secb Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room b-secb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-00 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-01 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-05 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-06 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-06b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-06b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-08 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-10 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room c-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-00b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-00b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-01 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-04 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-09 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Room d-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge A - Shrine/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Eye of the Storm/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Gusty Canyon/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room a-00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Golden Ridge B - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room b-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room c-03 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room d-01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room end Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Room end/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge B - Stepping Stones/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge C - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Golden Ridge C - Room 01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge C - Room 02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Golden Ridge C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Cassette/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Crystal Heart/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Depths Key/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Depths/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Entrance Key/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Rescue/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-00b/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-00c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-00d/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-00x Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-00x/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-01 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-01 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-02 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-04 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-05 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-06 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-11 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-14 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-14/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-15 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room a-15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-01b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-01c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-01c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-05 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-10 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-12 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-14/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-16/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-17 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-17 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-17/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-18 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-18/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-19/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-20 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-20 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-20/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-21 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-21/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-22 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room b-22/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-01b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-01c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-08 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-08b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room c-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-04 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-04 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-13 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-15 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-15 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-19 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-19/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-19b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room d-20/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-06 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room e-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Room void/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Search Key 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Search Key 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Search Key 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Search/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple A - Unravelling/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Central Chamber Key 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Central Chamber Key 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Central Chamber/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Mix Master/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room a-00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Mirror Temple B - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-09 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room b-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple B - Room start/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Mirror Temple B - Through the Mirror/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple C - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Mirror Temple C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple C - Room 02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mirror Temple C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Awake/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Cassette/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Old Site A - Crystal Heart/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Intervention/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Old Site A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 0/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room 1 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 1/": {
+      "level": 7,
+      "available": 0
+    },
+    "@Old Site A - Room 10 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 12b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 12c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 12c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 12d Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 12d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 2/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 3x/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 4 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 4/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 5 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 5/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 6/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 7/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 8 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 8/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 9 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 9/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 9b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room 9b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d0 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d0/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room d1 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d1/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room d2 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d2 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d2/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room d3 Binoculars/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room d3 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d3/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room d4 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d4/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d5 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d5/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d6 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d6/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site A - Room d7/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d8/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room d9/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_0/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_3b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_3c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_3c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_3cb/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_4/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_5/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_6/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_s0/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room end_s1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room s0/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room s1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room s2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site A - Room start/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site B - Combination Lock/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Dream Altar/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site B - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 01b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 08b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 10 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 11 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room 11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room end/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site B - Room start/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site C - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Old Site C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site C - Room 02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Site C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Prologue - Car/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Level Clear/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Room -1/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Room 0/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Room 0b/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Room 1/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Room 2/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Prologue - Room 3/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Reflection A - Cassette/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Crystal Heart/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Hollows/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Reflection/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Resolution/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Rock Bottom/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Reflection A - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 04b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 04c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 04d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 04e Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 04e/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 08a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 08b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 10a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 10b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 12a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 12b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 14a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 14b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 16a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 16b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 17/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 18a/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 18b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 19/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room 20/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room after-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room after-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-00c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-14/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-15/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-16/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-17/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-18/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-19/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection A - Room boss-20/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Reflection/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Reprieve/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Rock Bottom/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Reflection B - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-06 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room a-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room b-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection B - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection C - Room 00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@Reflection C - Room 01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection C - Room 02 Binoculars 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection C - Room 02 Binoculars 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@Reflection C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 1000 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 1500 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 2000 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 2500 M Key/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 2500 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 3000 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - 500 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Cassette/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Crystal Heart/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Gem 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Gem 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Gem 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Gem 4/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Gem 5/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Gem 6/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-02b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-04b Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-04b Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-04b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-05 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room a-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02e Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-02e/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-04 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-08 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-09 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room b-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-03b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-03b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-03b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-05 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-05 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-06b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-06b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-06c Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-06c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-07b Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-07b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-07b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-08 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-09 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room c-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-00 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-01b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-01c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-01c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-01d Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-01d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-03b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-04 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-05b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-08 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-10b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-10b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room d-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-01b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-01c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-02 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-05 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-09 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-10 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-10b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-11 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-12 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-12/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-13 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room e-13/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-00 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-01 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-02b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-04/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-05/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-06/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-07 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-07/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-08/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-08b Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-08b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-08c Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-08c/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-08d/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-09/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-10/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-10b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-11 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-11 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-11 Strawberry 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room f-11/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-00b Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-00b Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-00b Strawberry 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-00b/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-01 Strawberry 1/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-01 Strawberry 2/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-01 Strawberry 3/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-03 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-03 Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit A - Room g-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - 1000 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - 1500 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - 2000 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - 2500 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - 3000 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - 500 M/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room a-00/": {
+      "level": 6,
+      "available": 1
+    },
+    "@The Summit B - Room a-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room a-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room a-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room b-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room b-01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room b-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room b-02 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room b-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room b-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room c-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room c-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room c-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room c-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room d-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room d-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room d-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room d-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room e-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room e-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room e-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room e-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room f-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room f-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room f-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room f-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room g-00/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room g-01/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room g-02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit B - Room g-03/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit C - Golden Strawberry/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit C - Level Clear/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit C - Room 01 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit C - Room 01/": {
+      "level": 6,
+      "available": 1
+    },
+    "@The Summit C - Room 02/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit C - Room 03 Binoculars/": {
+      "level": 0,
+      "available": 1
+    },
+    "@The Summit C - Room 03/": {
+      "level": 0,
+      "available": 1
+    }
+  }
+}

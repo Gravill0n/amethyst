@@ -678,6 +678,25 @@ struct ItemRef(usize);
 
 impl UserData for ItemRef {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // jsonitem.h:274-288: UI-only overlay settings that still emit onChange.
+        methods.add_method("SetOverlayAlign", |lua, this, align: String| {
+            record_used(lua, "JsonItem:SetOverlayAlign");
+            let changed = align
+                != std::mem::replace(&mut state(lua).items[this.0].overlay_align, align.clone());
+            if changed {
+                on_change(lua, this.0);
+            }
+            Ok(())
+        });
+        methods.add_method("SetOverlayFontSize", |lua, this, size: i64| {
+            record_used(lua, "JsonItem:SetOverlayFontSize");
+            let changed =
+                size != std::mem::replace(&mut state(lua).items[this.0].overlay_font_size, size);
+            if changed {
+                on_change(lua, this.0);
+            }
+            Ok(())
+        });
         // PopTracker 0.35.4 src/core/jsonitem.cpp:372-438 (get) and 440-564 (set).
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
             let full = format!("JsonItem.{key}");
@@ -1284,6 +1303,36 @@ mod items {
             .eval()
             .unwrap();
         assert_eq!(fired, 2);
+    }
+
+    // jsonitem.h:274-288: SetOverlayAlign/SetOverlayFontSize store the value and emit
+    // onChange only when it differs (Celeste's hint and death-counter items call them).
+    #[test]
+    fn overlay_align_and_font_size_fire_watches_on_change() {
+        let lua = typed_state();
+        let fired: i64 = lua
+            .load(
+                r##"
+                local fired = 0
+                ScriptHost:AddWatchForCode("w", "marker", function() fired = fired + 1 end)
+                local m = Tracker:FindObjectForCode("marker")
+                m:SetOverlayAlign("left")
+                m:SetOverlayAlign("left")
+                m:SetOverlayFontSize(14)
+                m:SetOverlayFontSize(14)
+                return fired
+                "##,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(fired, 2);
+        let u = api_usage(&lua);
+        assert!(u.used.contains("JsonItem:SetOverlayAlign"));
+        assert!(
+            !u.unimplemented.iter().any(|n| n.starts_with("JsonItem")),
+            "{:?}",
+            u.unimplemented
+        );
     }
 
     // jsonitem.cpp:373-404 (get) and 441-535 (set).

@@ -24,6 +24,13 @@ pub fn platinum_pack() -> PathBuf {
         .expect("set AMETHYST_PLATINUM_PACK=<extracted Platinum 2.2.1 dir> to run the pack tests")
 }
 
+/// Extracted Celeste (Open World) 2.1.3 pack from `AMETHYST_CELESTE_PACK`; see [`emerald_pack`].
+pub fn celeste_pack() -> PathBuf {
+    std::env::var_os("AMETHYST_CELESTE_PACK")
+        .map(PathBuf::from)
+        .expect("set AMETHYST_CELESTE_PACK=<extracted Celeste 2.1.3 dir> to run the pack tests")
+}
+
 pub const SHOWN: usize = 50;
 
 /// `None` when equal, else the mismatch count plus the first [`SHOWN`] differing codes. A code
@@ -82,20 +89,7 @@ pub fn fixture(pack: &str, name: &str) -> String {
 pub fn parity_report(pack: &str, dir: &Path, point: &str) -> Option<String> {
     let t = Instant::now();
     let engine = PackEngine::load(Pack::open(dir).unwrap()).unwrap();
-    // A fresh cache dir: the user's real data package cache is never read or written.
-    let cache = std::env::temp_dir().join(format!(
-        "amethyst-parity-{}-{pack}-{point}",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&cache);
-    let replayed = replay(
-        &engine,
-        &fixture(pack, &format!("{point}.jsonl")),
-        &fixture(pack, "datapackage.json"),
-        &cache,
-    );
-    let _ = std::fs::remove_dir_all(&cache);
-    replayed.unwrap();
+    replay_fixture(&engine, pack, point);
     let ours = Dump::of(&engine).unwrap();
     let expected: Dump =
         serde_json::from_str(&fixture(pack, &format!("{point}.expected.json"))).unwrap();
@@ -106,4 +100,22 @@ pub fn parity_report(pack: &str, dir: &Path, point: &str) -> Option<String> {
     );
     assert_eq!(engine.errors(), Vec::<String>::new(), "pack errors");
     diff_report(&ours, &expected)
+}
+
+/// Replays `tests/fixtures/<pack>/<point>.jsonl` into `engine` (Session, no network).
+pub fn replay_fixture(engine: &PackEngine, pack: &str, point: &str) {
+    // A fresh cache dir: the user's real data package cache is never read or written.
+    let cache = std::env::temp_dir().join(format!(
+        "amethyst-parity-{}-{pack}-{point}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&cache);
+    let replayed = replay(
+        engine,
+        &fixture(pack, &format!("{point}.jsonl")),
+        &fixture(pack, "datapackage.json"),
+        &cache,
+    );
+    let _ = std::fs::remove_dir_all(&cache);
+    replayed.unwrap();
 }
