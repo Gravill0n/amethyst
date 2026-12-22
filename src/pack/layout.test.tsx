@@ -1,0 +1,69 @@
+import { renderToStaticMarkup } from "react-dom/server";
+import { expect, test, vi } from "vitest";
+import { MOCK_PACK_UI, mockPackState, seedPack } from "../mock/pack.ts";
+import { Layout } from "./layout.tsx";
+
+function render(layouts: Record<string, unknown>, root: string) {
+	const ui = { ...MOCK_PACK_UI, layouts };
+	return renderToStaticMarkup(
+		<Layout
+			ctx={{ ui, state: mockPackState(seedPack()), tabs: new Map() }}
+			root={root}
+		/>,
+	);
+}
+
+test("a self-referencing layout key renders once with one warning", () => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const html = render(
+		{
+			loop: {
+				type: "group",
+				header: "Loop",
+				content: [
+					{ type: "layout", key: "loop" },
+					{ type: "layout", key: "loop" },
+				],
+			},
+		},
+		"loop",
+	);
+	expect(html.match(/<h3/g)).toHaveLength(1);
+	expect(warn).toHaveBeenCalledTimes(1);
+	expect(warn.mock.calls[0][0]).toMatch(/"loop" includes itself/);
+	warn.mockRestore();
+});
+
+test("only the active tab is rendered, and unknown types warn once per kind", () => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	const html = render(
+		{
+			root: {
+				type: "tabbed",
+				tabs: [
+					{ title: "A", content: { type: "item", item: "lamp" } },
+					{ title: "B", content: { type: "item", item: "sword" } },
+				],
+			},
+		},
+		"root",
+	);
+	expect(html.match(/role="tabpanel"/g)).toHaveLength(1);
+	expect(html).toContain('aria-label="Lantern"');
+	expect(html).not.toContain('aria-label="Sword"');
+
+	render(
+		{
+			root: {
+				type: "array",
+				content: [{ type: "fancy" }, { type: "fancy" }, { type: "text" }],
+			},
+		},
+		"root",
+	);
+	expect(warn.mock.calls.map((c) => c[0])).toEqual([
+		'Unsupported layout node type "fancy", not rendered',
+		'Unsupported layout node type "text", not rendered',
+	]);
+	warn.mockRestore();
+});

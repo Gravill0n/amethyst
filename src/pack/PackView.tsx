@@ -7,6 +7,7 @@ import {
 	type PackUi,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
+import { Layout } from "./layout.tsx";
 
 /** Slot `name`'s tracker: its pack UI, and its state pulled on every overview event. The UI is
  * fetched again only when `PackState.ui_rev` changes. */
@@ -17,6 +18,7 @@ export function PackView({ name }: { name: string }) {
 	// Refs, not state: StrictMode's second effect run and overlapping polls must see them at once.
 	const rev = useRef<number | null>(null);
 	const uiRev = useRef<number | null>(null);
+	const tabs = useRef(new Map<string, number>());
 
 	useEffect(() => {
 		let live = true;
@@ -58,6 +60,13 @@ export function PackView({ name }: { name: string }) {
 		);
 	if (!ui.root)
 		return <p className="text-sm text-neutral-500">{m.pack_no_layout()}</p>;
-	// Task 16 renders `ui.layouts[ui.root]` here.
-	return <div data-layout={ui.root} />;
+	// PopTracker's window is black with white text; pack backgrounds paint over it.
+	return (
+		<div
+			data-layout={ui.root}
+			className="flex h-[75vh] min-h-96 flex-col overflow-auto bg-black text-sm text-white"
+		>
+			<Layout ctx={{ ui, state, tabs: tabs.current }} root={ui.root} />
+		</div>
+	);
 }

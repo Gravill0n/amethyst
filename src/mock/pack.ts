@@ -107,12 +107,14 @@ export const MOCK_PACK_UI: PackUi = {
 	layouts: {
 		tracker_default: {
 			type: "container",
+			background: "#202020",
 			content: {
 				type: "dock",
 				content: [
 					{ type: "layout", key: "item_column", dock: "left" },
 					{
 						type: "tabbed",
+						background: "#ff1e293b",
 						tabs: [
 							{
 								title: "Overworld",
@@ -155,6 +157,8 @@ export const MOCK_PACK_UI: PackUi = {
 						content: [{ ...item("key"), canvas_left: 4, canvas_top: 4 }],
 					},
 				},
+				// Deliberately unsupported: renders nothing and warns once.
+				{ type: "recentpins" },
 			],
 		},
 		settings_popup: {
