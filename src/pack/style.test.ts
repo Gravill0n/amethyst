@@ -3,9 +3,11 @@ import {
 	color,
 	hAlign,
 	int,
+	itemSize,
 	margin,
 	maxSize,
 	type Spacing,
+	size,
 	spacing,
 	vAlign,
 } from "./style.ts";
@@ -83,4 +85,16 @@ test("max sizes and integers", () => {
 	expect(maxSize({ max_width: 1.5, max_height: "12px" })).toEqual({});
 	expect(int(" 7", 0)).toBe(7);
 	expect(int(null, 3)).toBe(3);
+});
+
+test("item sizes follow to_size and to_pixel", () => {
+	expect(size("2,3", [9, 9])).toEqual([2, 3]);
+	expect(size(" 48, 40", [9, 9])).toEqual([48, 40]);
+	expect(size("1.5,7", [9, 9])).toEqual([1, 7]);
+	expect(size(true, [9, 9])).toEqual([9, 9]);
+	expect(itemSize({})).toEqual([-1, -1]);
+	expect(itemSize({ item_size: 3 })).toEqual([32, 32]);
+	expect(itemSize({ item_size: "4,7" })).toEqual([48, 128]);
+	expect(itemSize({ item_size: 40, item_height: 20 })).toEqual([40, 20]);
+	expect(itemSize({ item_width: 3 })).toEqual([3, -1]);
 });

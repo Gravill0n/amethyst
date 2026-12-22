@@ -111,3 +111,26 @@ export function maxSize(node: Record<string, unknown>): {
 		...(h > 0 && { maxHeight: h }),
 	};
 }
+
+/** `LayoutClass::to_size`: a number, or `"x[,y]"` where y defaults to x. */
+export function size(v: unknown, dflt: [number, number]): [number, number] {
+	if (typeof v === "number") return [Math.trunc(v), Math.trunc(v)];
+	if (typeof v !== "string" || !v) return dflt;
+	const [x, r] = strtol(v);
+	let rest = r;
+	if (rest[0] === ".") {
+		const i = rest.indexOf(",");
+		rest = i < 0 ? "" : rest.slice(i);
+	}
+	return [x, rest ? strtol(rest.slice(1))[0] : x];
+}
+
+/** `to_pixel`: 0-7 pick an icon size (3 is 32, 4 is 48), negative and larger values stay. */
+const pixel = (n: number) =>
+	n >= 0 && n < 8 ? [8, 16, 24, 32, 48, 64, 96, 128][n] : n;
+
+/** A node's `item_size` (through `to_pixel`), then `item_width` / `item_height`; -1 is unset. */
+export function itemSize(node: Record<string, unknown>): [number, number] {
+	const [x, y] = size(node.item_size, [-1, -1]).map(pixel);
+	return [int(node.item_width, x), int(node.item_height, y)];
+}

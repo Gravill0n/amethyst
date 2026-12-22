@@ -35,6 +35,8 @@ pub struct PackUi {
     /// Raw layouts reachable from `root` and `settings`, in the pack's order.
     pub layouts: Map<String, Value>,
     pub smooth: Smooth,
+    /// `settings.json` `disabled_image_filter`: the filters `@disabled` stands for.
+    pub disabled_filter: String,
     /// The maps those layouts show.
     pub maps: BTreeMap<String, MapUi>,
     /// Per map, its pins in PopTracker's order (`Tracker::getMapLocations`).
@@ -152,13 +154,15 @@ pub struct Hint {
 /// One engine's [`PackUi`], rebuilt when its `ui_rev` changes.
 pub struct UiCache {
     smooth: Smooth,
+    disabled_filter: String,
     built: Option<(u64, Arc<PackUi>)>,
 }
 
 impl UiCache {
-    pub fn new(smooth: Smooth) -> UiCache {
+    pub fn new(smooth: Smooth, disabled_filter: String) -> UiCache {
         UiCache {
             smooth,
+            disabled_filter,
             built: None,
         }
     }
@@ -173,7 +177,7 @@ impl UiCache {
         match &self.built {
             Some((r, ui)) if *r == rev => ui.clone(),
             _ => {
-                let ui = Arc::new(build_ui(engine, self.smooth));
+                let ui = Arc::new(build_ui(engine, self.smooth, &self.disabled_filter));
                 self.built = Some((rev, ui.clone()));
                 ui
             }
@@ -181,7 +185,7 @@ impl UiCache {
     }
 }
 
-pub fn build_ui(engine: &PackEngine, smooth: Smooth) -> PackUi {
+pub fn build_ui(engine: &PackEngine, smooth: Smooth, disabled_filter: &str) -> PackUi {
     let lua = engine.lua();
     let layouts = tracker::layouts(lua);
     let defs = tracker::maps(lua);
@@ -270,6 +274,7 @@ pub fn build_ui(engine: &PackEngine, smooth: Smooth) -> PackUi {
             .filter(|(k, _)| keys.contains(k))
             .collect(),
         smooth,
+        disabled_filter: disabled_filter.to_owned(),
         maps: ui_maps,
         pins,
         locations,
@@ -465,7 +470,7 @@ mod tests {
     #[test]
     fn minipack_ui_holds_reachable_layouts_every_code_and_aligned_pins() {
         let e = minipack();
-        let ui = build_ui(&e, smooth());
+        let ui = build_ui(&e, smooth(), "grey");
         assert_eq!(ui.root.as_deref(), Some("tracker_default"));
         assert_eq!(ui.settings.as_deref(), Some("settings_popup"));
         assert_eq!(
@@ -618,7 +623,7 @@ mod tests {
     #[test]
     fn the_cache_rebuilds_only_when_the_registries_change() {
         let e = minipack();
-        let mut cache = UiCache::new(smooth());
+        let mut cache = UiCache::new(smooth(), "grey".into());
         let first = cache.get(&e);
         e.lua()
             .load(r#"Tracker:FindObjectForCode("bow").CurrentStage = 1"#)
@@ -650,7 +655,7 @@ mod tests {
         assert_eq!(pack.variant, "map_tracker");
         let e = PackEngine::load(pack.clone()).unwrap();
         e.settle();
-        let ui = build_ui(&e, pack.smooth());
+        let ui = build_ui(&e, pack.smooth(), &pack.disabled_filter());
         let start = Instant::now();
         let state = build_state(&e, &ui, &Overrides::default());
         let took = start.elapsed();

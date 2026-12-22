@@ -263,6 +263,8 @@ export const PackUi = z.object({
 	/** Raw PopTracker layouts reachable from `root` and `settings`, by key. */
 	layouts: z.record(z.string(), z.unknown()),
 	smooth: z.object({ items: z.boolean(), maps: z.boolean() }),
+	/** `settings.json` `disabled_image_filter` (default `grey`): what `@disabled` stands for. */
+	disabled_filter: z.string(),
 	maps: z.record(
 		z.string(),
 		z.object({

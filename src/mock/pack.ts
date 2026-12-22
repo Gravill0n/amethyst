@@ -122,7 +122,7 @@ export const MOCK_PACK_UI: PackUi = {
 							},
 							{
 								title: "Cave",
-								icon: "lamp",
+								icon: "images/items/lamp.png",
 								content: { type: "map", maps: ["cave"] },
 							},
 						],
@@ -168,6 +168,7 @@ export const MOCK_PACK_UI: PackUi = {
 		},
 	},
 	smooth: { items: true, maps: true },
+	disabled_filter: "grey",
 	maps: {
 		overworld: {
 			img: "images/maps/overworld.png",

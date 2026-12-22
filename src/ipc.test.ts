@@ -880,6 +880,7 @@ const packUi = {
 	settings: null,
 	layouts: { tracker_default: { type: "array" } },
 	smooth: { items: true, maps: false },
+	disabled_filter: "greyscale, dim",
 	maps: {
 		world: {
 			img: "images/w.png",
@@ -938,6 +939,7 @@ test("PackUi and PackState parse Rust's samples and reject malformed ones", () =
 		expect(schema.safeParse(v).success).toBe(false);
 	const loc = packUi.locations["Map/Hut"];
 	bad(PackUi, { ...packUi, smooth: undefined });
+	bad(PackUi, { ...packUi, disabled_filter: null });
 	bad(PackUi, {
 		...packUi,
 		maps: { world: { ...packUi.maps.world, location_shape: "circle" } },

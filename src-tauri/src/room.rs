@@ -1365,6 +1365,7 @@ pub(crate) mod tests {
                 items: true,
                 maps: false,
             },
+            disabled_filter: "greyscale, dim".into(),
             maps: [(
                 "world".into(),
                 MapUi {
@@ -1411,6 +1412,7 @@ pub(crate) mod tests {
             json!({"rev": 1, "root": "tracker_default", "settings": null,
                 "layouts": {"tracker_default": {"type": "array"}},
                 "smooth": {"items": true, "maps": false},
+                "disabled_filter": "greyscale, dim",
                 "maps": {"world": {"img": "images/w.png", "location_size": 16,
                     "location_border_thickness": 2, "location_shape": "diamond"}},
                 "pins": {"world": [{"location": "Map/Hut", "x": 1, "y": 2, "size": 16,

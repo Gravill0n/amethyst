@@ -202,6 +202,17 @@ impl Pack {
         }
     }
 
+    /// `settings.json` `disabled_image_filter`, what `@disabled` in image mods means: a
+    /// comma-separated filter list, `grey` when absent or not a string (`pack.cpp:333-334`).
+    pub fn disabled_filter(&self) -> String {
+        let settings = self.read_json("settings.json").unwrap_or_default();
+        (settings
+            .get("disabled_image_filter")
+            .and_then(|v| v.as_str()))
+        .unwrap_or("grey")
+        .to_owned()
+    }
+
     /// Whether the AP slot `game` is this pack's `game_name` (accent/case-insensitive).
     pub fn matches_game(&self, ap_game: &str) -> bool {
         normalize_game_name(ap_game) == normalize_game_name(&self.manifest.game_name)
@@ -337,6 +348,28 @@ pub(crate) mod tests {
                 maps: true
             }
         );
+    }
+
+    #[test]
+    fn disabled_filter_reads_settings_with_poptracker_default() {
+        let bare = crate::engine::temp_pack("disabled-filter", "");
+        assert_eq!(bare.disabled_filter(), "grey");
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-disabled-filter-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{ "disabled_image_filter": "greyscale, dim" }"#,
+        )
+        .unwrap();
+        assert_eq!(bare.disabled_filter(), "greyscale, dim");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{ "disabled_image_filter": 1 }"#,
+        )
+        .unwrap();
+        assert_eq!(bare.disabled_filter(), "grey");
     }
 
     #[test]

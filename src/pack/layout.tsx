@@ -1,5 +1,5 @@
 // PopTracker 0.35.4 layout nodes (`TrackerView::addLayoutNode`, ui/trackerview.cpp:685-1124) as
-// React: containers here, item and map leaves as placeholders until Tasks 17 and 18.
+// React: containers and items here, map leaves as placeholders until Task 18.
 import {
 	type CSSProperties,
 	createContext,
@@ -9,8 +9,18 @@ import {
 	useId,
 	useState,
 } from "react";
-import type { PackState, PackUi } from "../ipc.ts";
-import { color, int, margin, maxSize } from "./style.ts";
+import type { ItemButton, PackState, PackUi } from "../ipc.ts";
+import { Item, type ItemProps } from "./item.tsx";
+import {
+	color,
+	hAlign,
+	int,
+	itemSize,
+	margin,
+	maxSize,
+	size,
+	vAlign,
+} from "./style.ts";
 
 type Node = Record<string, unknown>;
 
@@ -20,6 +30,9 @@ export type LayoutCtx = {
 	ui: PackUi;
 	state: PackState;
 	tabs: Map<string, number>;
+	/** A pack image path as a URL. */
+	img: (path: string) => string;
+	click: (code: string, button: ItemButton) => void;
 };
 const Ctx = createContext<LayoutCtx | null>(null);
 const useLayout = () => useContext(Ctx) as LayoutCtx;
@@ -53,6 +66,8 @@ type At = {
 	depth: number;
 	/** Layout keys being expanded above this node. */
 	keys: readonly string[];
+	/** `dropshadow`, inherited from the parent unless the node sets it. */
+	shadow: boolean;
 };
 
 /** The root: layout `root` of the pack, filling the area it is given. */
@@ -61,7 +76,7 @@ export function Layout({ ctx, root }: { ctx: LayoutCtx; root: string }) {
 		<Ctx.Provider value={ctx}>
 			<LayoutNode
 				node={{ type: "layout", key: root }}
-				at={{ parent: "", path: "", depth: 0, keys: [] }}
+				at={{ parent: "", path: "", depth: 0, keys: [], shadow: false }}
 			/>
 		</Ctx.Provider>
 	);
@@ -97,6 +112,8 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 	}
 
 	const kids = children(node);
+	const shadow =
+		typeof node.dropshadow === "boolean" ? node.dropshadow : at.shadow;
 	const sub = (n: Node, i: number) => (
 		<LayoutNode
 			key={i}
@@ -106,6 +123,7 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 				path: `${at.path}/${i}`,
 				depth: at.depth + 1,
 				keys: at.keys,
+				shadow,
 			}}
 		/>
 	);
@@ -142,7 +160,7 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 			);
 		case "group":
 			return (
-				<Group node={node} style={style}>
+				<Group node={node} style={style} shadow={shadow}>
 					{kids.map(sub)}
 				</Group>
 			);
@@ -178,25 +196,81 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 				</div>
 			);
 		}
-		case "item":
-			return <ItemLeaf code={str(node.item)} style={style} />;
-		case "itemgrid":
+		case "item": {
+			// `item_size`, else `max_*`, unless `width` and `height` are both set.
+			let [w, h] = itemSize(node);
+			const mw = int(node.max_width, -1);
+			const mh = int(node.max_height, -1);
+			if (mw > 0 && w < 1) w = mw;
+			if (mh > 0 && h < 1) h = mh;
+			const lw = int(node.width, -1);
+			const lh = int(node.height, -1);
+			if (lw > 0 && lh > 0) [w, h] = [lw, lh];
 			return (
-				<div className="flex flex-col" style={style} data-node={type}>
-					{(Array.isArray(node.rows) ? node.rows : []).map((row, y) => (
-						// biome-ignore lint/suspicious/noArrayIndexKey: rows never reorder
-						<div key={y} className="flex">
-							{(Array.isArray(row) ? row : []).map((code, x) => (
+				<ItemLeaf
+					code={iconOf(node)}
+					width={w}
+					height={h}
+					align={[hAlign(node.item_h_alignment), vAlign(node.item_v_alignment)]}
+					style={{ ...style, ...maxSize(node) }}
+				/>
+			);
+		}
+		case "itemgrid": {
+			let [w, h] = itemSize(node);
+			if (w === -1 && h === -1) [w, h] = [32, 32];
+			if (w < 1 || h < 1) {
+				warnOnce(
+					`item_size:${w},${h}`,
+					`item_size ${w}, ${h} in itemgrid not implemented`,
+				);
+				[w, h] = [32, 32];
+			}
+			const [sx, sy] = size(node.item_margin, [5, 5]);
+			const rows = (Array.isArray(node.rows) ? node.rows : []).map((r) =>
+				Array.isArray(r) ? r.map(str) : [],
+			);
+			const cols = Math.max(0, ...rows.map((r) => r.length));
+			const align = [
+				hAlign(node.item_h_alignment),
+				vAlign(node.item_v_alignment),
+			] as const;
+			// Short rows: centred unless `h_alignment` is left or right.
+			const justify =
+				node.h_alignment === "left"
+					? "flex-start"
+					: node.h_alignment === "right"
+						? "flex-end"
+						: "center";
+			return (
+				<div
+					className="flex shrink-0 flex-col"
+					style={{ ...style, width: cols * (w + 2 * sx) }}
+					data-node={type}
+				>
+					{rows.map((row, y) => (
+						<div
+							// biome-ignore lint/suspicious/noArrayIndexKey: rows never reorder
+							key={y}
+							className="flex"
+							style={{ height: h + 2 * sy, justifyContent: justify }}
+						>
+							{row.map((code, x) => (
 								<ItemLeaf
 									// biome-ignore lint/suspicious/noArrayIndexKey: an item code may repeat
 									key={x}
-									code={str(code)}
+									code={code}
+									width={w}
+									height={h}
+									align={[...align]}
+									style={{ margin: `${sy}px ${sx}px` }}
 								/>
 							))}
 						</div>
 					))}
 				</div>
 			);
+		}
 		case "map":
 			return <MapLeaf node={node} style={style} />;
 		default:
@@ -277,10 +351,12 @@ function Dock({
 function Group({
 	node,
 	style,
+	shadow,
 	children,
 }: {
 	node: Node;
 	style: CSSProperties;
+	shadow: boolean;
 	children: ReactNode;
 }) {
 	const header = str(node.header) || str(node.title);
@@ -291,9 +367,7 @@ function Group({
 				...style,
 				backgroundColor:
 					style.backgroundColor ??
-					(node.dropshadow === true
-						? "rgba(0, 0, 0, 0.498)"
-						: "rgba(0, 0, 0, 0.29)"),
+					(shadow ? "rgba(0, 0, 0, 0.498)" : "rgba(0, 0, 0, 0.29)"),
 			}}
 			aria-label={header || undefined}
 			data-node="group"
@@ -305,6 +379,9 @@ function Group({
 		</section>
 	);
 }
+
+/** A tab's `icon`, a pack image path (`Tabs::setTabIcon`); `item` wins, the same field. */
+const iconOf = (t: Node) => (typeof t.item === "string" ? t.item : str(t.icon));
 
 /** `Ui::Tabs`, as the ARIA tabs pattern (arrow keys move and activate). Only the active tab is
  * mounted, the lazy-tabs mitigation. */
@@ -319,7 +396,7 @@ function Tabbed({
 	at: At;
 	sub: (n: Node, i: number) => ReactNode;
 }) {
-	const { tabs: store } = useLayout();
+	const { tabs: store, img } = useLayout();
 	const ids = useId();
 	const tabs = (Array.isArray(node.tabs) ? node.tabs : []).filter(isNode);
 	const [saved, setSaved] = useState(() => store.get(at.path) ?? 0);
@@ -362,8 +439,11 @@ function Tabbed({
 						tabIndex={i === active ? 0 : -1}
 						onClick={() => pick(i)}
 						onKeyDown={onKey}
-						className={`px-3 py-1 text-xs font-bold ${i === active ? "bg-neutral-600" : "bg-neutral-800 text-neutral-400 hover:text-neutral-100"}`}
+						className={`flex items-center gap-1 px-3 py-1 text-xs font-bold ${i === active ? "bg-neutral-600" : "bg-neutral-800 text-neutral-400 hover:text-neutral-100"}`}
 					>
+						{iconOf(t) && (
+							<img src={img(iconOf(t))} alt="" className="h-4 w-auto" />
+						)}
 						{str(t.title) || str(t.header)}
 					</button>
 				))}
@@ -383,16 +463,18 @@ function Tabbed({
 	);
 }
 
-/** Placeholder until Task 17. */
-function ItemLeaf({ code, style }: { code: string; style?: CSSProperties }) {
-	const { state } = useLayout();
+function ItemLeaf(
+	props: Pick<ItemProps, "code" | "width" | "height" | "align" | "style">,
+) {
+	const { ui, state, img, click } = useLayout();
 	return (
-		<span
-			role="img"
-			aria-label={state.items[code]?.name ?? code}
-			data-item={code}
-			className="inline-block size-8 shrink-0"
-			style={style}
+		<Item
+			{...props}
+			item={state.items[props.code]}
+			img={img}
+			click={click}
+			smooth={ui.smooth.items}
+			disabled={ui.disabled_filter}
 		/>
 	);
 }

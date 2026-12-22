@@ -7,7 +7,13 @@ function render(layouts: Record<string, unknown>, root: string) {
 	const ui = { ...MOCK_PACK_UI, layouts };
 	return renderToStaticMarkup(
 		<Layout
-			ctx={{ ui, state: mockPackState(seedPack()), tabs: new Map() }}
+			ctx={{
+				ui,
+				state: mockPackState(seedPack()),
+				tabs: new Map(),
+				img: (p) => p,
+				click: () => {},
+			}}
 			root={root}
 		/>,
 	);
@@ -66,4 +72,24 @@ test("only the active tab is rendered, and unknown types warn once per kind", ()
 		'Unsupported layout node type "text", not rendered',
 	]);
 	warn.mockRestore();
+});
+
+test("dropshadow is inherited from the parent unless a node sets it", () => {
+	const html = render(
+		{
+			root: {
+				type: "container",
+				dropshadow: true,
+				content: [
+					{ type: "group", header: "A" },
+					{ type: "group", header: "B", dropshadow: false },
+				],
+			},
+		},
+		"root",
+	);
+	expect(html.match(/rgba\(0, 0, 0, 0\.(\d+)\)/g)).toEqual([
+		"rgba(0, 0, 0, 0.498)",
+		"rgba(0, 0, 0, 0.29)",
+	]);
 });

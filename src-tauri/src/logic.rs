@@ -161,6 +161,7 @@ pub(crate) fn spawn_with(
     let slot = slot.into();
     let pack = slot.pack.clone();
     let smooth = pack.smooth();
+    let disabled_filter = pack.disabled_filter();
     let (tx, rx) = mpsc::channel();
     let (report_tx, reports) = watch::channel(LogicReport::state(LogicState::Loading));
     let stop = Arc::new(AtomicBool::new(false));
@@ -182,7 +183,7 @@ pub(crate) fn spawn_with(
                             overrides: slot.overrides,
                             save: slot.save,
                             missing: BTreeSet::new(),
-                            ui: UiCache::new(smooth),
+                            ui: UiCache::new(smooth, disabled_filter),
                         };
                         w.run(&load, &rx, &outgoing, &report_tx);
                     }
@@ -827,7 +828,7 @@ mod tests {
             overrides: pins.clone(),
             save: Box::new(|_| panic!("applying pins saves nothing")),
             missing: BTreeSet::new(),
-            ui: UiCache::new(minipack().smooth()),
+            ui: UiCache::new(minipack().smooth(), "grey".into()),
         };
         w.apply_pins();
         let lua = w.engine.lua();
