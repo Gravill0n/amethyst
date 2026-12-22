@@ -70,12 +70,15 @@ pack itself, where `<dir>` is (first existing wins) `./user-override` in the
 current directory, `~/PopTracker`, `~/Documents/PopTracker`, or the app folder.
 
 ```sh
-mkdir -p ~/PopTracker/user-override/ap_emerald/scripts
-cp tools/poptracker-dump/autotracking.lua ~/PopTracker/user-override/ap_emerald/scripts/autotracking.lua
+tools/poptracker-dump/make-override.sh \
+  ~/PopTracker/packs/Archipelago-Emerald-AP-Tracker-v.2.1.1.zip ap_emerald \
+  scripts/autotracking.lua ~/PopTracker/user-override
 ```
 
-(Run the `cp` from the repo root.) The file is the pack's own
-`scripts/autotracking.lua` plus the dump block, so the pack behaves as before.
+(Run it from the repo root.) It writes the pack's own `scripts/autotracking.lua`
+plus the dump block (`tools/poptracker-dump/dump.lua`), so the pack behaves as
+before. M0 used a hand-made copy of that file; since M2 the script builds it from
+the pack, so no pack code lives in this repo (docs/m2-fixtures.md).
 To uninstall: `rm -r ~/PopTracker/user-override/ap_emerald`.
 
 ## 4. Run PopTracker and connect (terminal 2)
