@@ -20,6 +20,7 @@ use mlua::{
     Value, Variadic,
 };
 
+use super::luaitem::{self, LuaItemRef};
 use super::{bind, record_unimplemented, record_used, report_error, stub};
 use crate::engine::{SectionState, Snapshot};
 use crate::pack::Pack;
@@ -44,7 +45,7 @@ struct TrackerState {
     /// (logic needs no deferral, it is lazy anyway).
     bulk_update: bool,
     /// Items changed during a bulk update, in change order (duplicates kept until replay).
-    bulk_items: Vec<usize>,
+    bulk_items: Vec<ItemKey>,
     /// `bulk_items` are being replayed; a nested `BulkUpdate = false` is then a no-op.
     replaying: bool,
     /// `Tracker.AllowDeferredLogicUpdate`; stored only (logic is lazy).
@@ -57,6 +58,13 @@ struct TrackerState {
     frame_handlers: Vec<Handler>,
     /// `ScriptHost:AddOnLocationSectionChangedHandler` handlers, in registration order.
     section_handlers: Vec<Handler>,
+}
+
+/// A JSON item (index into `TrackerState::items`) or a LuaItem (index in [`luaitem`]).
+#[derive(Clone, Copy, PartialEq)]
+enum ItemKey {
+    Json(usize),
+    Lua(usize),
 }
 
 struct Handler {
@@ -98,6 +106,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         frame_handlers: Vec::new(),
         section_handlers: Vec::new(),
     });
+    luaitem::install(lua)?;
     let g = lua.globals();
     let levels = lua.create_table()?;
     for (name, level) in AccessibilityLevel::ALL {
@@ -141,9 +150,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     )?;
     api(
         "ProviderCountForCode",
-        lua.create_function(|lua, (_, code): (Value, String)| {
-            Ok(provider_count(&state(lua).items, &code))
-        })?,
+        lua.create_function(|lua, (_, code): (Value, String)| Ok(provider_count(lua, &code)))?,
     )?;
     api(
         "FindObjectForCode",
@@ -162,7 +169,10 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
             }
             let item = st.items.iter().position(|i| i.can_provide(&code));
             drop(st);
-            item.map(ItemRef).into_lua(lua)
+            if let Some(i) = item {
+                return ItemRef(i).into_lua(lua);
+            }
+            luaitem::find(lua, &code).map(LuaItemRef).into_lua(lua)
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
@@ -327,8 +337,36 @@ fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
         .expect("tracker::install sets the state before binding the API")
 }
 
-fn provider_count(items: &[Item], code: &str) -> i64 {
-    items.iter().map(|i| i.provider_count(code)).sum()
+/// JSON items first, then LuaItems (tracker.cpp:571-617). LuaItem callbacks may use
+/// the tracker, so no state borrow is held across them.
+fn provider_count(lua: &Lua, code: &str) -> i64 {
+    let json: i64 = state(lua)
+        .items
+        .iter()
+        .map(|i| i.provider_count(code))
+        .sum();
+    json + luaitem::provider_count(lua, code)
+}
+
+fn can_provide(lua: &Lua, key: ItemKey, code: &str) -> bool {
+    match key {
+        ItemKey::Json(i) => state(lua).items[i].can_provide(code),
+        ItemKey::Lua(i) => luaitem::can_provide(lua, i, code),
+    }
+}
+
+/// LuaItem `i` changed (its `onChange`, tracker.cpp:1210-1227): logic goes stale and its
+/// watches fire, or are queued during a bulk update.
+// ponytail: LuaItems are never composite parts (PopTracker links them); add if a pack needs it.
+pub(super) fn lua_item_changed(lua: &Lua, i: usize) {
+    let mut st = state(lua);
+    st.stale = true;
+    if st.bulk_update {
+        st.bulk_items.push(ItemKey::Lua(i));
+    } else {
+        drop(st);
+        fire_watches(lua, ItemKey::Lua(i));
+    }
 }
 
 /// Recomputes the access levels if something changed since the last computation.
@@ -365,7 +403,7 @@ struct LuaEnv<'a> {
 
 impl Env for LuaEnv<'_> {
     fn count(&mut self, code: &str) -> i64 {
-        provider_count(&state(self.lua).items, code)
+        provider_count(self.lua, code)
     }
 
     fn call(&mut self, name: &str, args: &[String]) -> i64 {
@@ -522,10 +560,10 @@ fn on_change(lua: &Lua, idx: usize) {
     {
         let mut st = state(lua);
         if st.bulk_update {
-            st.bulk_items.push(idx);
+            st.bulk_items.push(ItemKey::Json(idx));
         } else {
             drop(st);
-            fire_watches(lua, idx);
+            fire_watches(lua, ItemKey::Json(idx));
         }
     }
     let linked: Vec<(usize, usize)> = state(lua)
@@ -559,23 +597,23 @@ fn on_change(lua: &Lua, idx: usize) {
 /// item's codes (PopTracker's `getCodesString`). Re-reads the list each
 /// step so callbacks may add watches or change items (nested firing).
 /// A failing callback is logged and stops this round, like PopTracker.
-fn fire_watches(lua: &Lua, idx: usize) {
+/// A LuaItem has no codes, so `"*"` gets `""` (baseitem.cpp:6-14).
+fn fire_watches(lua: &Lua, key: ItemKey) {
     let mut i = 0;
     loop {
-        let (code, arg, callback) = {
-            let st = state(lua);
-            let Some(w) = st.watches.get(i) else {
-                return;
-            };
-            i += 1;
-            let arg = if w.code == "*" {
-                codes_string(&st.items[idx])
-            } else if st.items[idx].can_provide(&w.code) {
-                w.code.clone()
-            } else {
-                continue;
-            };
-            (w.code.clone(), arg, w.callback.clone())
+        let Some((code, callback)) = state(lua)
+            .watches
+            .get(i)
+            .map(|w| (w.code.clone(), w.callback.clone()))
+        else {
+            return;
+        };
+        i += 1;
+        let arg = match key {
+            _ if code != "*" && !can_provide(lua, key, &code) => continue,
+            _ if code != "*" => code.clone(),
+            ItemKey::Json(idx) => codes_string(&state(lua).items[idx]),
+            ItemKey::Lua(_) => String::new(),
         };
         if let Err(e) = callback.call::<()>(arg) {
             report_error(lua, format!("watch callback for code {code} failed: {e}"));
@@ -837,11 +875,17 @@ impl UserData for LocationRef {
 /// Section `idx` as its Lua `.AccessibilityLevel` / `.AvailableChestCount` read it.
 fn section_state(lua: &Lua, idx: usize) -> SectionState {
     fresh_levels(lua);
+    let hosted = state(lua).locations.sections[idx].hosted_items.clone();
+    let counts: HashMap<String, i64> = hosted
+        .into_iter()
+        .map(|c| {
+            let n = provider_count(lua, &c);
+            (c, n)
+        })
+        .collect();
     let st = state(lua);
     SectionState {
-        level: rules::section_level(&st.locations, &st.levels, idx, |c| {
-            provider_count(&st.items, c)
-        }),
+        level: rules::section_level(&st.locations, &st.levels, idx, |c| counts[c]),
         available: st.locations.sections[idx].available_chest_count(),
     }
 }
@@ -1584,6 +1628,30 @@ mod locations {
         assert_eq!(call("has", &["shield", "2"]), 0);
         assert_eq!(call("missing", &[]), 0);
         assert_eq!(call("boom", &[]), 0);
+    }
+
+    /// Rule code counts include LuaItems (PopTracker v0.35.4 src/core/tracker.cpp:605-611).
+    #[test]
+    fn lua_item_counts_satisfy_rule_codes() {
+        let lua = rules_state(
+            r#"[{ "name": "L", "sections": [
+                { "name": "Two", "access_rules": ["x:2"] },
+                { "name": "Three", "access_rules": ["x:3"] }
+            ]}]"#,
+        );
+        let out: (i64, i64) = lua
+            .load(
+                r#"
+                local i = ScriptHost:CreateLuaItem()
+                i.PotentialCodes = {"x"}
+                i.ProvidesCodeFunc = function() return 2 end
+                return Tracker:FindObjectForCode("@L/Two").AccessibilityLevel,
+                    Tracker:FindObjectForCode("@L/Three").AccessibilityLevel
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (6, 0));
     }
 
     #[test]
