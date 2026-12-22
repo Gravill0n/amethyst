@@ -73,12 +73,11 @@ pub fn load_script(lua: &Lua, pack: &Pack, file: &str) -> bool {
             return false;
         }
     };
-    let run = super::capped(lua, || {
-        lua.load(text)
-            .set_name(file)
-            .set_mode(ChunkMode::Text)
-            .call::<()>(module_name(file))
-    });
+    let run = lua
+        .load(text)
+        .set_name(file)
+        .set_mode(ChunkMode::Text)
+        .call::<()>(module_name(file));
     match run {
         Ok(()) => true,
         Err(e) => {

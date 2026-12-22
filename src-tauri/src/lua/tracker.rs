@@ -67,15 +67,27 @@ enum ItemKey {
     Lua(usize),
 }
 
+/// Callbacks are kept as any value: PopTracker's LuaRef accepts nil too (it fails when called).
 struct Handler {
     name: String,
-    callback: Function,
+    callback: Value,
 }
 
 struct Watch {
     name: String,
     code: String,
-    callback: Function,
+    callback: Value,
+}
+
+/// Calls a stored callback, failing like `lua_pcall` on a value that isn't a function.
+fn call_ref(callback: &Value, args: impl mlua::IntoLuaMulti) -> Result<()> {
+    match callback {
+        Value::Function(f) => f.call(args),
+        v => Err(mlua::Error::runtime(format!(
+            "attempt to call a {} value",
+            v.type_name()
+        ))),
+    }
 }
 
 /// Binds the item API onto the (guarded) `Tracker` and `ScriptHost` globals.
@@ -83,11 +95,7 @@ struct Watch {
 pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     // PopTracker: on for `ap` variants of packs targeting the latest version.
     // ponytail: ignores settings.json `allow_deferred_logic_update` and `target_poptracker_version`; the value changes nothing here.
-    let allow_deferred_logic_update = pack
-        .manifest
-        .variants
-        .iter()
-        .any(|v| v.uid == pack.variant && v.is_ap());
+    let allow_deferred_logic_update = pack.is_ap();
     lua.set_app_data(TrackerState {
         pack,
         items: Vec::new(),
@@ -180,20 +188,20 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     host("AddWatchForCode", lua.create_function(add_watch)?)?;
     host(
         "AddOnFrameHandler",
-        lua.create_function(|lua, (_, name, callback): (Value, String, Function)| {
+        lua.create_function(|lua, (_, name, callback): (Value, String, Value)| {
             add_handler(&mut state(lua).frame_handlers, name, callback)
         })?,
     )?;
     host(
         "AddOnLocationSectionChangedHandler",
-        lua.create_function(|lua, (_, name, callback): (Value, String, Function)| {
+        lua.create_function(|lua, (_, name, callback): (Value, String, Value)| {
             add_handler(&mut state(lua).section_handlers, name, callback)
         })?,
     )
 }
 
 /// Replaces any handler of the same name (appending it); returns the name.
-fn add_handler(handlers: &mut Vec<Handler>, name: String, callback: Function) -> Result<String> {
+fn add_handler(handlers: &mut Vec<Handler>, name: String, callback: Value) -> Result<String> {
     handlers.retain(|h| h.name != name);
     handlers.push(Handler {
         name: name.clone(),
@@ -217,7 +225,7 @@ pub fn run_frames(lua: &Lua, elapsed: f64) {
             return;
         };
         i += 1;
-        if let Err(e) = super::capped(lua, || callback.call::<()>(elapsed)) {
+        if let Err(e) = super::capped(lua, || call_ref(&callback, elapsed)) {
             report_error(lua, format!("Error calling frame handler {name}: {e}"));
         }
     }
@@ -498,7 +506,7 @@ fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 /// Replaces any watch of the same name; returns the name.
 fn add_watch(
     lua: &Lua,
-    (_, name, code, callback): (Value, String, String, Function),
+    (_, name, code, callback): (Value, String, String, Value),
 ) -> Result<String> {
     let mut st = state(lua);
     st.watches.retain(|w| w.name != name);
@@ -621,7 +629,7 @@ fn fire_watches(lua: &Lua, key: ItemKey) {
             ItemKey::Json(idx) => codes_string(&state(lua).items[idx]),
             ItemKey::Lua(_) => String::new(),
         };
-        if let Err(e) = super::capped(lua, || callback.call::<()>(arg)) {
+        if let Err(e) = call_ref(&callback, arg) {
             report_error(lua, format!("watch callback for code {code} failed: {e}"));
             return;
         }
@@ -668,7 +676,7 @@ fn fire_section_handlers(lua: &Lua, idx: usize) {
             return;
         };
         i += 1;
-        if let Err(e) = super::capped(lua, || callback.call::<()>(SectionRef(idx))) {
+        if let Err(e) = call_ref(&callback, SectionRef(idx)) {
             report_error(
                 lua,
                 format!("Error calling LocationSection handler for {name}: {e}"),
@@ -1104,6 +1112,34 @@ mod items {
         assert!(
             errors[0].starts_with("watch callback for code sword failed:")
                 && errors[0].contains("boom"),
+            "{errors:?}"
+        );
+    }
+
+    // PopTracker v0.35.4 luaglue _luamethod.17.h:87-90 refs any value as a LuaRef (nil gives
+    // LUA_REFNIL, which LuaRef::valid() accepts, luaref.h:7), so scripthost.cpp:324-336 adds a
+    // watch with a nil callback (FRLG 4.1.3 watch.lua:42 does); calling it fails like any error.
+    #[test]
+    fn a_nil_callback_is_added_and_fails_when_called() {
+        let lua = minipack_state();
+        let name: String = lua
+            .load(
+                r#"local name = ScriptHost:AddWatchForCode("nil", "sword", undefined_function)
+                ScriptHost:AddOnFrameHandler("nil", nil)
+                ScriptHost:AddOnLocationSectionChangedHandler("nil", nil)
+                Tracker:FindObjectForCode("sword").Active = true
+                return name"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(name, "nil");
+        run_frames(&lua, 0.0);
+        let errors = crate::lua::script_errors(&lua);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.contains("attempt to call a nil value")),
             "{errors:?}"
         );
     }

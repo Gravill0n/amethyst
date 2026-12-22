@@ -151,7 +151,7 @@ pub fn pending(lua: &Lua) -> bool {
 
 fn call(lua: &Lua, f: &Value, arg: Value) {
     let res = match f {
-        Value::Function(f) => super::capped(lua, || f.call::<()>(arg)),
+        Value::Function(f) => f.call::<()>(arg),
         other => Err(mlua::Error::runtime(format!(
             "attempt to call a {} value",
             other.type_name()
@@ -280,24 +280,22 @@ mod tests {
     }
 
     // PopTracker v0.35.4 src/core/scripthost.cpp:690-693: the async thread's count hook only
-    // checks for pack unload, so the child has no instruction limit. Its callback is capped.
+    // checks for pack unload, so the child has no instruction limit; its callback goes through
+    // runLuaFunction without an exec limit (scripthost.cpp:495-504, scripthost.h:147).
     #[test]
-    fn async_scripts_are_not_capped_but_their_callbacks_are() {
+    fn async_scripts_and_their_callbacks_are_not_capped() {
         let e = engine();
-        crate::lua::capped(e.lua(), || {
-            e.lua()
-                .load(
-                    r#"ScriptHost:RunScriptAsync("scripts/async/spin.lua", nil, function(n) N = n end)
-                    ScriptHost:RunScriptAsync("scripts/async/levels.lua", nil, function() while true do end end)"#,
-                )
-                .exec()
-        })
-        .unwrap();
+        run(
+            &e,
+            r#"ScriptHost:RunScriptAsync("scripts/async/spin.lua", nil, function(n) N = n end)
+            ScriptHost:RunScriptAsync("scripts/async/levels.lua", nil, function()
+                for i = 1, 1000000 do end
+                CB_DONE = true
+            end)"#,
+        );
         e.settle();
-        assert_eq!(eval::<i64>(&e, "N"), 1_000_000);
-        let errors = new_errors(&e);
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert!(errors[0].contains("instruction limit"), "{errors:?}");
+        assert_eq!(eval::<(i64, bool)>(&e, "N, CB_DONE"), (1_000_000, true));
+        assert!(new_errors(&e).is_empty(), "{:?}", e.errors());
     }
 
     // PopTracker v0.35.4 src/core/scripthost.cpp:438-441, :495-504.

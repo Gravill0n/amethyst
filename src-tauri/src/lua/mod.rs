@@ -115,7 +115,13 @@ impl fmt::Display for ApiUsage {
 struct ScriptErrors(Vec<String>);
 
 /// Globals that get an unimplemented-stub guard.
-const GUARDED: [&str; 4] = ["Tracker", "ScriptHost", "Archipelago", "ImageReference"];
+const GUARDED: [&str; 5] = [
+    "Tracker",
+    "ScriptHost",
+    "Archipelago",
+    "ImageReference",
+    "AutoTracker",
+];
 
 /// `PopVersion`: the PopTracker version packs are checked against (Celeste gates its
 /// autotracking on it).
@@ -234,13 +240,13 @@ pub const EXEC_LIMIT: u32 = 600_000;
 /// Marks a [`capped`] call in progress, so nested calls share its budget.
 struct InCap;
 
-/// Runs `f`, a call from Rust into pack Lua, with at most [`EXEC_LIMIT`] instructions:
-/// past that the Lua code errors with "instruction limit reached". Nested calls (a watch
-/// fired from a handler, `$func` from a script) count against the outermost call, so the
-/// limit resets per top-level call.
-/// PopTracker sets this count hook around `$func` rules and frame handlers only
-/// (tracker.cpp:85-88 and 126-130, scripthost.cpp:525-528); we also cap init, watches,
-/// handlers and callbacks so a looping pack can't hang its engine thread.
+/// Runs `f`, a `$func` rule or frame handler call into pack Lua, with at most [`EXEC_LIMIT`]
+/// instructions: past that the Lua code errors with "instruction limit reached". Nested calls
+/// (`$func` from a frame handler) count against the outermost call, so the limit resets per
+/// top-level call.
+/// Like PopTracker, only those two are capped (tracker.cpp:126-130 and :153,
+/// scripthost.cpp:525-528); scripts, watches, AP handlers and callbacks run uncapped, so a
+/// pack looping there hangs its engine thread as it hangs PopTracker.
 // ponytail: the error is catchable, so `while true do pcall(loop) end` still hangs; needs a non-catchable abort (mlua has none for Lua 5.3).
 pub fn capped<R>(lua: &Lua, f: impl FnOnce() -> Result<R>) -> Result<R> {
     if lua.app_data_ref::<InCap>().is_some() {
@@ -409,32 +415,37 @@ mod tests {
             .count()
     }
 
+    // PopTracker v0.35.4 sets the count hook only for `$func` rules (tracker.cpp:126-130,
+    // :153 `_execLimit`) and frame handlers (scripthost.cpp:525-528 `getExecLimit()`); every
+    // other runLuaFunction (scripthost.h:147, execLimit=0 by default) and script load is uncapped.
     #[test]
-    fn endless_script_rule_and_watch_hit_the_limit_and_the_engine_keeps_working() {
+    fn only_rule_functions_and_frame_handlers_are_capped() {
         let e = engine();
         let lua = e.lua();
-        // Init path: `PackEngine::load` runs scripts/init.lua through `load_script`.
         let pack = crate::pack::Pack::open(
             &std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack"),
         )
         .unwrap();
-        assert!(!scripthost::load_script(lua, &pack, "scripts/loop.lua"));
-        assert_eq!(limit_errors(lua), 1, "{:?}", script_errors(lua));
+        assert!(scripthost::load_script(lua, &pack, "scripts/loop.lua"));
         lua.load(
-            r#"function endless() while true do end end
-            ScriptHost:AddWatchForCode("loop", "sword", function() while true do end end)
+            r#"ScriptHost:AddWatchForCode("spin", "sword", function()
+                for i = 1, 1000000 do end
+                WATCH_DONE = true
+            end)
             Tracker:FindObjectForCode("sword").Active = true"#,
         )
         .exec()
         .unwrap();
-        assert_eq!(limit_errors(lua), 2, "watch");
+        assert_eq!(limit_errors(lua), 0, "{:?}", script_errors(lua));
+        let done: (i64, bool) = lua.load("return LOOP_COUNT, WATCH_DONE").eval().unwrap();
+        assert_eq!(done, (1_000_000, true));
         assert_eq!(tracker::call_rule_func(lua, "endless", &[]), 0);
-        assert_eq!(limit_errors(lua), 3, "rule function");
-        let after: (bool, bool) = lua
-            .load(r#"return LOOP_STARTED, Tracker:FindObjectForCode("sword").Active"#)
-            .eval()
+        assert_eq!(limit_errors(lua), 1, "rule function");
+        lua.load(r#"ScriptHost:AddOnFrameHandler("loop", endless)"#)
+            .exec()
             .unwrap();
-        assert_eq!(after, (true, true));
+        e.run_frames(0.0);
+        assert_eq!(limit_errors(lua), 2, "frame handler");
         assert!(!e.snapshot().sections.is_empty(), "evaluation still runs");
     }
 

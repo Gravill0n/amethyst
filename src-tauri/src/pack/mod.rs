@@ -116,6 +116,14 @@ impl Pack {
         })
     }
 
+    /// Whether the selected variant has the `ap` flag.
+    pub fn is_ap(&self) -> bool {
+        self.manifest
+            .variants
+            .iter()
+            .any(|v| v.uid == self.variant && v.is_ap())
+    }
+
     /// Selects the variant `uid` instead of the default.
     pub fn with_variant(mut self, uid: &str) -> Result<Pack> {
         if !self.manifest.variants.iter().any(|v| v.uid == uid) {

@@ -29,6 +29,7 @@ use serde_json::Value as Json;
 use super::{bind, record_used, report_error, tracker};
 use crate::ap::protocol::{ClientMessage, Get, NetworkPlayer, SetNotify};
 use crate::ap::session::{HandlerEvent, Session};
+use crate::pack::Pack;
 
 /// What the `Archipelago` API knows about the connected slot, built from `Connected`.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -124,14 +125,17 @@ enum Kind {
 
 /// Archipelago data of one Lua state (stored as app data).
 struct ApState {
+    /// The selected variant has the `ap` flag (PopTracker gives it an AP backend).
+    ap_backend: bool,
     session: Option<SessionInfo>,
     handlers: Vec<(Kind, String, Function)>,
     outgoing: Vec<ClientMessage>,
 }
 
-/// Binds the API onto the (guarded) `Archipelago` global.
-pub fn install(lua: &Lua) -> Result<()> {
+/// Binds the API onto the (guarded) `Archipelago` global, and `AutoTracker:GetConnectionState`.
+pub fn install(lua: &Lua, pack: &Pack) -> Result<()> {
     lua.set_app_data(ApState {
+        ap_backend: pack.is_ap(),
         session: None,
         handlers: Vec::new(),
         outgoing: Vec::new(),
@@ -183,6 +187,20 @@ pub fn install(lua: &Lua) -> Result<()> {
         },
     )?;
     bind(lua, &ap, "Archipelago", "GetItemName", item)?;
+    // PopTracker autotracker.h:184-195: "AP" is ConsoleConnected (3) once the slot is
+    // connected, Disabled (0) before; a backend the pack doesn't have is Unavailable (-1).
+    // ponytail: no memory backends, so "SNES"/"UAT"/connector names say -1 where PopTracker
+    // says Disconnected (1) for a pack declaring them; both read as "not connected (== 3)".
+    let conn = lua.create_function(|lua, (_, backend): (Value, String)| {
+        let st = state(lua);
+        Ok(match (backend.as_str(), st.ap_backend, &st.session) {
+            ("AP", true, Some(_)) => 3,
+            ("AP", true, None) => 0,
+            _ => -1,
+        })
+    })?;
+    let at: Table = lua.globals().get("AutoTracker")?;
+    bind(lua, &at, "AutoTracker", "GetConnectionState", conn)?;
     bind_props(lua, &ap)
 }
 
@@ -310,7 +328,7 @@ pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
         .map(|(_, name, f)| (name.clone(), f.clone()))
         .collect();
     for (name, f) in handlers {
-        let result = args(lua, event).and_then(|a| super::capped(lua, || f.call::<()>(a)));
+        let result = args(lua, event).and_then(|a| f.call::<()>(a));
         if let Err(e) = result {
             report_error(
                 lua,
@@ -468,6 +486,34 @@ mod tests {
             return s.UNKNOWN, s.CONNECTED, s.READY, s.PLAYING, s.GOAL",
         );
         assert_eq!(status, (0, 5, 10, 20, 30));
+    }
+
+    // PopTracker v0.35.4 src/core/autotracker.h:184-195 (getState by backend name), :163-169
+    // (State: Unavailable -1, Disabled 0, ..., ConsoleConnected 3), :34-58 (an `ap` variant
+    // gets an AP backend, Disabled until connected, ConsoleConnected at SLOT_CONNECTED).
+    #[test]
+    fn get_connection_state_reports_the_ap_slot_only() {
+        let e = engine();
+        let states = |e: &PackEngine| -> (i64, i64, i64, i64) {
+            eval(
+                e,
+                r#"return AutoTracker:GetConnectionState("AP"), AutoTracker:GetConnectionState("SNES"),
+                    AutoTracker:GetConnectionState("UAT"), AutoTracker:GetConnectionState("")"#,
+            )
+        };
+        assert_eq!(states(&e), (0, -1, -1, -1));
+        e.set_session(p4());
+        assert_eq!(states(&e), (3, -1, -1, -1));
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        let map_only = PackEngine::load(
+            Pack::open(&dir)
+                .unwrap()
+                .with_variant("items_only")
+                .unwrap(),
+        )
+        .unwrap();
+        map_only.set_session(p4());
+        assert_eq!(states(&map_only).0, -1, "no AP backend without the ap flag");
     }
 
     // luaglue _luamethod.17.h:81-82: a `const char*` argument is luaL_checkstring.

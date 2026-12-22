@@ -47,7 +47,7 @@ impl PackEngine {
         let lua = lua::new_state()?;
         tracker::install(&lua, pack.clone())?;
         scripthost::install(&lua, pack.clone())?;
-        archipelago::install(&lua)?;
+        archipelago::install(&lua, &pack)?;
         asyncscript::install(&lua, pack.clone())?;
         scripthost::load_script(&lua, &pack, "scripts/init.lua");
         Ok(PackEngine {
@@ -122,7 +122,8 @@ impl PackEngine {
     }
 
     /// The pack's `LOCATION_MAPPING` global: AP location id → its `@` codes (values are code
-    /// lists, or one code string as in Celeste; other values are skipped). `None` if the
+    /// lists, one code string as in Celeste, or lists of `{code, ...}` tables as in the newer AP
+    /// template; other values are skipped). `None` if the
     /// global is not a table. Keys that are not integers are skipped.
     pub fn location_mapping(&self) -> Result<Option<BTreeMap<i64, Vec<String>>>> {
         self.lua
@@ -134,6 +135,7 @@ impl PackEngine {
                     if id then
                         local codes = {}
                         local function add(code)
+                            if type(code) == "table" then code = code[1] end
                             if type(code) == "string" and code:sub(1, 1) == "@" then
                                 codes[#codes + 1] = code
                             end
@@ -394,5 +396,34 @@ mod tests {
         e.section_for_code("@Cave/Chest").unwrap();
         let used = e.api_usage().used;
         assert!(!used.iter().any(|n| n.starts_with("Location")), "{used:?}");
+    }
+
+    // The pack's own onLocation reads it (pmd_eos 0.2.5 scripts/autotracking/archipelago.lua:417-424):
+    // each entry is a code string, a list of codes (Emerald) or a list of `{code, item_type}`
+    // tables whose first element is the code (newer AP template).
+    #[test]
+    fn location_mapping_reads_flat_and_nested_entries() {
+        let e = PackEngine::load(minipack()).unwrap();
+        e.lua()
+            .load(
+                r#"LOCATION_MAPPING = {
+                    [1] = "@A/B/C",
+                    [2] = { "@A/B/D", "sword" },
+                    [3] = { { "@A/B/E" }, { "sword", "toggle" }, { "@A/B/F", "x" } },
+                    ["x"] = { "@A/B/G" },
+                }"#,
+            )
+            .exec()
+            .unwrap();
+        let m = e.location_mapping().unwrap().unwrap();
+        let s = |v: &[&str]| v.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            m,
+            BTreeMap::from([
+                (1, s(&["@A/B/C"])),
+                (2, s(&["@A/B/D"])),
+                (3, s(&["@A/B/E", "@A/B/F"])),
+            ])
+        );
     }
 }
