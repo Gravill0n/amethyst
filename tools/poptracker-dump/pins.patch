@@ -1,0 +1,58 @@
+diff --git a/src/core/tracker.h b/src/core/tracker.h
+index 64bf572..f11ddb9 100644
+--- a/src/core/tracker.h
++++ b/src/core/tracker.h
+@@ -93,6 +93,7 @@ public:
+     std::list<std::string> getMapNames() const;
+     std::list< std::pair<std::string, Location::MapLocation> > getMapLocations(const std::string& mapname) const;
+     Location& getLocation(const std::string& name, bool partialMatch=false);
++    const std::deque<Location>& amethystLocations() const { return _locations; } // amethyst pin oracle
+     std::pair<Location&, LocationSection&> getLocationAndSection(const std::string& id);
+     LocationSection& getLocationSection(const std::string& id);
+     const std::vector<std::pair<std::reference_wrapper<const Location>, std::reference_wrapper<const LocationSection>>>&
+diff --git a/src/poptracker.cpp b/src/poptracker.cpp
+index d642f33..0688725 100644
+--- a/src/poptracker.cpp
++++ b/src/poptracker.cpp
+@@ -18,6 +18,7 @@
+ #include "luasandbox/require.h"
+ #include "uilib/imghelper.h"
+ #include "ui/maptooltip.h"
++#include "ui/trackerview.h" // amethyst pin oracle
+ #include "core/fs.h"
+ #ifdef _WIN32
+ #include <windows.h>
+@@ -1274,6 +1275,33 @@ bool PopTracker::loadTracker(const fs::path& pack, const std::string& variant, b
+     Tracker::Lua_Register(_L);
+     _tracker->Lua_Push(_L);
+     lua_setglobal(_L, "Tracker");
++    // amethyst pin oracle: AmethystPins() returns, as JSON, every map location's pin
++    // {"pins":{map:[[location,state,highlight],..]},"sections":{fullID:visible}},
++    // pins in pack order (getMapLocations), state/highlight as TrackerView draws them.
++    lua_pushlightuserdata(_L, _tracker);
++    lua_pushcclosure(_L, [](lua_State* L) -> int {
++        auto tracker = static_cast<Tracker*>(lua_touserdata(L, lua_upvalueindex(1)));
++        nlohmann::json pins = nlohmann::json::object();
++        nlohmann::json sections = nlohmann::json::object();
++        for (const auto& loc : tracker->amethystLocations()) {
++            for (const auto& mapLoc : loc.getMapLocations()) {
++                auto& list = pins[mapLoc.getMap()];
++                if (list.is_null())
++                    list = nlohmann::json::array();
++                list.push_back({loc.getID(),
++                        Ui::TrackerView::CalculateLocationState(tracker, loc.getID(), mapLoc),
++                        (int)Ui::TrackerView::CalculateLocationHighlight(tracker, loc.getID(), mapLoc)});
++            }
++            for (const auto& sec : loc.getSections()) {
++                if (!sections.contains(sec.getFullID()))
++                    sections[sec.getFullID()] = tracker->isVisible(loc, sec);
++            }
++        }
++        const auto s = nlohmann::json{{"pins", pins}, {"sections", sections}}.dump();
++        lua_pushstring(L, s.c_str());
++        return 1;
++    }, 1);
++    lua_setglobal(_L, "AmethystPins");
+     // store pack in registry for "private" use (in require)
+     lua_pushstring(_L, "Pack");
+     lua_pushlightuserdata(_L, _pack);

@@ -12,6 +12,55 @@ autosaves, `script` logging, per-point commands, fixtures policy). What changes 
 - All three packs are recorded again, transcripts included, so the M2 dumps, the UI
   dumps and the transcripts of a point all match one server state.
 
+## The patched PopTracker (pin oracle)
+
+`tools/poptracker-dump/pins.patch` adds lines only (29, against tag v0.35.4) and
+registers one Lua global, `AmethystPins()`, right after the `Tracker` global
+(`src/poptracker.cpp`), plus a read-only `Tracker::amethystLocations()` accessor
+(`src/core/tracker.h`). Nothing else changes. It returns one JSON string:
+
+```
+{"pins":{"<map>":[["<location id>",state,highlight],..],..},
+ "sections":{"<section full id>":true|false,..}}
+```
+
+- `pins`: every map location of every location, in pack order, grouped by its
+  `map` name (maps not defined in `maps.json` included), so each list is exactly
+  `Tracker::getMapLocations(map)` and the total is `ui-codes`' map-location count.
+  `state` is `TrackerView::CalculateLocationState(tracker, id, mapLoc)` (`-1`
+  hidden, else the bit set 1 reachable, 2 unreachable, 4 glitched, 8 inspect) and
+  `highlight` is `CalculateLocationHighlight(tracker, id, mapLoc)` (-1 avoid,
+  0 none, 1 no priority, 2 unspecified, 3 priority), the values the map pins are
+  drawn from (`src/ui/trackerview.cpp:1161-1288`). Both resolve the ID to its
+  first location, as PopTracker's UI does. These are `PackState.pins[map]`.
+- `sections`: `Tracker::isVisible(location, section)` for every section full ID
+  (`ref` sections resolve to their target, `src/core/tracker.cpp:1170`), first
+  occurrence kept.
+
+### YOU: install the build dependencies
+
+From PopTracker's BUILD.md (Ubuntu / Debian), on this Pop!_OS 24.04:
+
+```sh
+sudo apt install build-essential libsdl2-dev libsdl2-image-dev libsdl2-ttf-dev libssl-dev
+```
+
+`zenity` (dialog provider) is needed at run time. Then build (clones into
+`~/.cache/amethyst-m3/PopTracker`, installs nothing, prints the binary path):
+
+```sh
+tools/poptracker-dump/build-poptracker.sh
+```
+
+Run the binary with the source tree as working directory (that is where it finds
+its `assets/`), e.g. `cd ~/.cache/amethyst-m3/PopTracker && ./build/linux-x86_64/poptracker`
+(the exact path is what the script printed), with the same `script` logging as in
+m2-fixtures.md. Smoke check: load Emerald with its override, wait for the idle
+point, then `grep -c AMETHYST_PINS $LOG` is at least 1 and
+`grep AMETHYST_PINS $LOG | tail -1 | cut -d' ' -f2- | jq '[.pins[] | length] | add'`
+equals the map-location count `ui-codes` printed. The binary and the source tree
+are never committed.
+
 ## Override targets
 
 | Pack | uid | Variant | File |
