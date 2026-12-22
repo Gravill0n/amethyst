@@ -2244,6 +2244,13 @@ mod tests {
         };
         assert_eq!(variant().as_deref(), Some("standard"));
 
+        // Overrides saved before a pack switch survive it.
+        let pins = slots::Overrides {
+            sections: [("Loc/Sec".to_owned(), 1)].into(),
+            ..Default::default()
+        };
+        slots::save_overrides(&config, "SEED", "Alice", "minipack", &pins).unwrap();
+
         let alt = SlotChoice::Pack {
             uid: "minipack".into(),
             variant: "alt".into(),
@@ -2252,6 +2259,10 @@ mod tests {
         assert_eq!(variant().as_deref(), Some("alt"));
         // A relaunch reads the same file.
         assert_eq!(slots::load(&config, "SEED", "Alice"), alt.into());
+        assert_eq!(
+            slots::load_overrides(&config, "SEED", "Alice", "minipack"),
+            pins
+        );
 
         save_slot_pack(&config, &file, "Alice", &PackChoice::None).unwrap();
         assert_eq!(variant(), None);
