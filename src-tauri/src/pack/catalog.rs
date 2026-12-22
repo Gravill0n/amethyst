@@ -4,10 +4,13 @@ use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use serde::Serialize;
+
 use super::{Pack, Variant, normalize_game_name};
 
-/// One installed pack, as listed to the user and used for auto-matching.
-#[derive(Debug, Clone)]
+/// One installed pack, as listed to the user (`list_packs`, without `path`) and used for
+/// auto-matching.
+#[derive(Debug, Clone, Serialize)]
 pub struct PackInfo {
     pub uid: String,
     pub name: String,
@@ -15,6 +18,7 @@ pub struct PackInfo {
     pub version: String,
     /// `ap`-flagged variants only, in manifest order.
     pub variants: Vec<Variant>,
+    #[serde(skip)]
     pub path: PathBuf,
 }
 

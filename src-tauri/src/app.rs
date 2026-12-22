@@ -15,7 +15,8 @@ use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
 use crate::room::{
-    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError, SlotDetail,
+    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError,
+    SlotChoice, SlotDetail,
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
@@ -436,6 +437,29 @@ pub fn slot_detail(
         .map(|d| d.to_string_lossy().into_owned())
         .collect();
     r.slot_detail(name, choice.into(), dirs)
+}
+
+/// Saves `choice` for your slot `name` of the active room (`slots/<seed>/<slot>.json`); the caller
+/// then restarts the room so the choice applies. Refuses with no active room or a slot that isn't
+/// yours.
+pub fn save_slot_pack(
+    config_dir: &Path,
+    file: &RoomsFile,
+    name: &str,
+    choice: &PackChoice,
+) -> Result<(), String> {
+    let room = file
+        .active
+        .as_deref()
+        .and_then(|id| file.rooms.iter().find(|r| r.id == id))
+        .ok_or("no active room")?;
+    if !room.my_slots.iter().any(|s| s == name) {
+        return Err(format!("unknown slot {name}"));
+    }
+    slots::save(config_dir, &room.seed_name, name, choice).map_err(|e| {
+        eprintln!("could not save the pack choice of {name}: {e}");
+        "could not save the pack choice".to_owned()
+    })
 }
 
 /// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
@@ -923,6 +947,29 @@ async fn get_slot(app: AppHandle, name: String) -> Option<SlotDetail> {
     .await
 }
 
+/// Every installed pack (scanned now, in catalog order: the first match is the `Auto` one).
+#[tauri::command]
+async fn list_packs(app: AppHandle) -> Vec<PackInfo> {
+    blocking(app, |app, _| {
+        catalog::scan(&slots::pack_dirs(app.path().document_dir().ok()))
+    })
+    .await
+}
+
+/// Saves your slot's pack choice, then restarts the active room so it applies.
+#[tauri::command]
+async fn set_slot_pack(app: AppHandle, name: String, choice: SlotChoice) -> Result<(), String> {
+    blocking(app, move |app, state| {
+        let file = state.rooms.lock().unwrap();
+        save_slot_pack(&state.config_dir, &file, &name, &choice.into())?;
+        if let Some(id) = file.active.clone() {
+            run_room(app, state, &file, &id);
+        }
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
     blocking(app, |_, state| {
@@ -987,6 +1034,8 @@ pub fn run() {
             disconnect_room,
             get_overview,
             get_slot,
+            list_packs,
+            set_slot_pack,
             get_chat,
             send_chat,
             resolve_room_page
@@ -2163,5 +2212,93 @@ mod tests {
 
         std::fs::remove_dir_all(&packs_dir).unwrap();
         std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn set_slot_pack_saves_your_choice_for_the_restart_and_the_next_launch() {
+        use crate::pack::tests::{minipack_entries, temp_zip};
+        let packs_dir = temp_dir("set-pack-packs");
+        std::fs::create_dir_all(&packs_dir).unwrap();
+        let zip = temp_zip("set-pack", &minipack_entries("Minipack-v1"));
+        std::fs::rename(&zip, packs_dir.join("minipack.zip")).unwrap();
+        let catalog = catalog::scan(std::slice::from_ref(&packs_dir));
+        let config = temp_dir("set-pack");
+        let file = RoomsFile {
+            active: Some("a".into()),
+            rooms: vec![Room {
+                slots: vec![ProbeSlot {
+                    slot: 1,
+                    name: "Alice".into(),
+                    game: "Pokemon Minipack".into(),
+                }],
+                ..room("a", false)
+            }],
+            ..Default::default()
+        };
+        // The restart resolves packs with `slot_packs`, which reads the saved file.
+        let variant = || {
+            slot_packs(&config, &file.rooms[0], &catalog)
+                .remove("Alice")
+                .map(|p| p.variant)
+        };
+        assert_eq!(variant().as_deref(), Some("standard"));
+
+        let alt = SlotChoice::Pack {
+            uid: "minipack".into(),
+            variant: "alt".into(),
+        };
+        save_slot_pack(&config, &file, "Alice", &alt.clone().into()).unwrap();
+        assert_eq!(variant().as_deref(), Some("alt"));
+        // A relaunch reads the same file.
+        assert_eq!(slots::load(&config, "SEED", "Alice"), alt.into());
+
+        save_slot_pack(&config, &file, "Alice", &PackChoice::None).unwrap();
+        assert_eq!(variant(), None);
+        save_slot_pack(&config, &file, "Alice", &PackChoice::Auto).unwrap();
+        assert_eq!(variant().as_deref(), Some("standard"));
+
+        // Not your slot, or no active room: nothing is written.
+        assert!(save_slot_pack(&config, &file, "Bob", &PackChoice::None).is_err());
+        let inactive = RoomsFile {
+            active: None,
+            ..file.clone()
+        };
+        assert!(save_slot_pack(&config, &inactive, "Alice", &PackChoice::None).is_err());
+        assert!(!slots::path(&config, "SEED", "Bob").exists());
+        assert_eq!(slots::load(&config, "SEED", "Alice"), PackChoice::Auto);
+
+        std::fs::remove_dir_all(&packs_dir).unwrap();
+        std::fs::remove_dir_all(&config).unwrap();
+    }
+
+    #[test]
+    fn list_packs_and_set_slot_pack_match_the_ipc_shapes() {
+        use serde_json::json;
+        let catalog =
+            catalog::scan(&[PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures")]);
+        let mini = catalog.iter().find(|p| p.uid == "minipack").unwrap();
+        // No `path`; `ap` variants only, as {uid, display_name}.
+        assert_eq!(
+            serde_json::to_value(mini).unwrap(),
+            json!({"uid": "minipack", "name": "Minipack Tracker",
+                "game_name": "Pokémon Minipack", "version": "0.1.0",
+                "variants": [{"uid": "standard", "display_name": "Map Tracker"},
+                    {"uid": "alt", "display_name": "Alt Tracker"}]})
+        );
+        for (value, want) in [
+            (json!({"kind": "Auto"}), PackChoice::Auto),
+            (json!({"kind": "None"}), PackChoice::None),
+            (
+                json!({"kind": "Pack", "detail": {"uid": "u", "variant": "v"}}),
+                PackChoice::Pack {
+                    uid: "u".into(),
+                    variant: "v".into(),
+                },
+            ),
+        ] {
+            let got: SlotChoice = serde_json::from_value(value).unwrap();
+            assert_eq!(PackChoice::from(got), want);
+        }
+        assert!(serde_json::from_value::<SlotChoice>(json!("auto")).is_err());
     }
 }

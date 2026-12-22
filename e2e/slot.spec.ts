@@ -106,3 +106,93 @@ test("slot page in French", async ({ page }) => {
 	await expect(page.getByRole("alert")).toContainText("n'est pas à vous");
 	expect(errors).toEqual([]);
 });
+
+test("choose a slot's pack and variant: no pack, a listed pack, automatic; EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	const chat = page.getByRole("region", { name: "Room chat" });
+	const row = page.getByRole("row", { name: /^Gravi_Emerald/ });
+	const logicCell = row.getByRole("cell").nth(3);
+	await expect(chat.getByRole("listitem").first()).toBeVisible();
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+
+	const pack = page.getByLabel("Pack", { exact: true });
+	const variant = page.getByLabel("Variant", { exact: true });
+	const save = page.getByRole("button", { name: "Save" });
+	await expect(pack).toHaveValue("auto");
+	await expect(pack.locator("option").first()).toHaveText(
+		"Automatic (Pokémon Emerald AP Tracker)",
+	);
+	// The matching pack is listed first, the variant select only shows for a pack.
+	await expect(pack.locator("option").nth(2)).toHaveText(
+		"Pokémon Emerald AP Tracker",
+	);
+	await expect(variant).toHaveCount(0);
+	await expect(save).toBeDisabled();
+	// The header names the variant, not its uid.
+	await expect(
+		page.getByText(/^Pack: .+ · variant Map Tracker \(Horizontal\)$/),
+	).toBeVisible();
+
+	// No pack: the slot shows "No logic", here and in the overview; the room restarted.
+	await pack.selectOption({ label: "No pack" });
+	await save.click();
+	await expect(page.getByText("No logic").first()).toBeVisible();
+	await expect(save).toBeDisabled();
+	await page.getByRole("link", { name: "Back to the room" }).click();
+	await expect(logicCell).toHaveText("No logic");
+	await expect(chat).toContainText("No messages yet");
+
+	// A listed pack (not the game's) with its second variant, saved from the keyboard.
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await pack.selectOption({ label: "Pokemon Platinum Archipelago" });
+	await expect(variant).toHaveValue("standard");
+	await variant.selectOption({ label: "Map Tracker (Vertical)" });
+	await variant.focus();
+	await page.keyboard.press("Tab");
+	await expect(save).toBeFocused();
+	await page.keyboard.press("Enter");
+	const header = page.getByText(
+		/^Pack: Pokemon Platinum Archipelago 2\.2\.1 · variant Map Tracker \(Vertical\)$/,
+	);
+	await expect(header).toBeVisible();
+	await expect(page.getByText("No logic")).toHaveCount(0);
+	await noHorizontalScroll(page);
+
+	// Saved choices survive a reload.
+	await page.reload();
+	await expect(header).toBeVisible();
+	await expect(pack).toHaveValue("pokemon_platinum_ap");
+	await expect(variant).toHaveValue("var_vertical");
+
+	// French labels.
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await expect(page.getByLabel("Variante", { exact: true })).toHaveValue(
+		"var_vertical",
+	);
+	const packFr = page.getByLabel("Pack", { exact: true });
+	await expect(packFr.locator("option").first()).toHaveText(
+		"Automatique (Pokémon Emerald AP Tracker)",
+	);
+	await expect(
+		page.getByText(/· variante Map Tracker \(Vertical\)$/),
+	).toBeVisible();
+
+	// Automatic goes back to the matched pack.
+	await packFr.selectOption("auto");
+	await expect(page.getByLabel("Variante", { exact: true })).toHaveCount(0);
+	await page.getByRole("button", { name: "Enregistrer" }).click();
+	await expect(
+		page.getByText(
+			/^Pack : Pokémon Emerald AP Tracker .+ · variante Map Tracker \(Horizontal\)$/,
+		),
+	).toBeVisible();
+	expect(errors).toEqual([]);
+});

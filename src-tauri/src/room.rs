@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
@@ -162,8 +162,8 @@ impl PackRef {
 }
 
 /// A slot's saved [`PackChoice`], serialised as `{"kind": "Auto"}`, `{"kind": "None"}`,
-/// `{"kind": "Pack", "detail": {"uid", "variant"}}`.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+/// `{"kind": "Pack", "detail": {"uid", "variant"}}`; also `set_slot_pack`'s argument.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "detail")]
 pub enum SlotChoice {
     Auto,
@@ -177,6 +177,16 @@ impl From<PackChoice> for SlotChoice {
             PackChoice::Auto => SlotChoice::Auto,
             PackChoice::None => SlotChoice::None,
             PackChoice::Pack { uid, variant } => SlotChoice::Pack { uid, variant },
+        }
+    }
+}
+
+impl From<SlotChoice> for PackChoice {
+    fn from(c: SlotChoice) -> PackChoice {
+        match c {
+            SlotChoice::Auto => PackChoice::Auto,
+            SlotChoice::None => PackChoice::None,
+            SlotChoice::Pack { uid, variant } => PackChoice::Pack { uid, variant },
         }
     }
 }

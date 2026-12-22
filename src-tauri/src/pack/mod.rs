@@ -11,21 +11,21 @@ use std::io::{Error, ErrorKind, Result};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
 use source::{MAX_ENTRY_BYTES, Source, ZipPack, zip_key};
 
-/// One entry of the manifest's `variants` object.
-#[derive(Debug, Clone, Deserialize)]
+/// One entry of the manifest's `variants` object. Serialised (`list_packs`) as `{uid, display_name}`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct Variant {
     /// Key in `variants`; also the variant's directory name.
-    #[serde(skip)]
+    #[serde(skip_deserializing)]
     pub uid: String,
     #[serde(default)]
     pub display_name: String,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub flags: Vec<String>,
 }
 

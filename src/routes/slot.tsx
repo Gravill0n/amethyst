@@ -1,14 +1,19 @@
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { useEffect } from "react";
+import { useEffect, useId, useState } from "react";
 import {
 	type AccessibilityLevel,
 	getSlot,
+	listPacks,
 	onOverview,
+	type PackChoice,
+	type PackInfo,
 	type SlotDetail,
+	setSlotPack,
 } from "../ipc.ts";
 import { logicCell } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { loadOverview } from "./room.tsx";
+import { input, primary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
@@ -50,13 +55,169 @@ export function levelBadge(
 	}
 }
 
+// Like pack/mod.rs normalize_game_name: "Pokémon Emerald" matches "Pokemon Emerald".
+const norm = (g: string) =>
+	g.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/** `packs` (catalog order) with the ones for `game` first, and the one `Auto` picks: the first
+ * match, like pack/catalog.rs `for_game`. */
+export function packsFor(
+	packs: PackInfo[],
+	game: string,
+): { auto: PackInfo | null; sorted: PackInfo[] } {
+	const g = norm(game);
+	const matching = packs.filter((p) => norm(p.game_name) === g);
+	const rest = packs.filter((p) => norm(p.game_name) !== g);
+	return { auto: matching[0] ?? null, sorted: [...matching, ...rest] };
+}
+
+/** The pack choice a "Pack" select value and variant stand for. */
+export function choiceOf(pack: string, variant: string): PackChoice {
+	if (pack === "auto") return { kind: "Auto" };
+	if (pack === "none") return { kind: "None" };
+	return { kind: "Pack", detail: { uid: pack, variant } };
+}
+
 const badge = "rounded px-1.5 py-0.5 text-xs";
 const noLogic = `${badge} bg-slate-100 text-slate-800`;
+
+/** The "Pack" and "Variant" selects and their Save button; saving restarts the room. */
+function PackChooser({
+	slot,
+	packs,
+}: {
+	slot: SlotDetail;
+	packs: PackInfo[] | null;
+}) {
+	const router = useRouter();
+	const ids = useId();
+	const c = slot.choice;
+	const [pack, setPack] = useState(
+		c.kind === "Pack" ? c.detail.uid : c.kind.toLowerCase(),
+	);
+	const [variant, setVariant] = useState(
+		c.kind === "Pack" ? c.detail.variant : "",
+	);
+	const [pending, setPending] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	const { auto, sorted } = packsFor(packs ?? [], slot.game);
+	// A saved pack or variant that is no longer installed still shows as itself.
+	const options = sorted.map((p) => ({ uid: p.uid, name: p.name }));
+	if (c.kind === "Pack" && !options.some((o) => o.uid === c.detail.uid))
+		options.push({ uid: c.detail.uid, name: c.detail.uid });
+	const chosen = packs?.find((p) => p.uid === pack);
+	const variants = (chosen?.variants ?? []).map((v) => ({
+		uid: v.uid,
+		name: v.display_name || v.uid,
+	}));
+	if (variant && !variants.some((v) => v.uid === variant))
+		variants.push({ uid: variant, name: variant });
+
+	const choice = choiceOf(pack, variant);
+	const unchanged = JSON.stringify(choice) === JSON.stringify(c);
+
+	async function save() {
+		setPending(true);
+		setError(null);
+		try {
+			await setSlotPack(slot.name, choice);
+			await router.invalidate();
+		} catch (e) {
+			setError(String(e));
+		} finally {
+			setPending(false);
+		}
+	}
+
+	return (
+		<section aria-labelledby={`${ids}-h`} className="space-y-2">
+			<h3 id={`${ids}-h`} className="font-semibold">
+				{m.slot_choose_heading()}
+			</h3>
+			<form
+				className="flex flex-wrap items-end gap-3 text-sm"
+				aria-busy={pending}
+				onSubmit={(e) => {
+					e.preventDefault();
+					save();
+				}}
+			>
+				<div className="flex min-w-0 flex-col gap-1">
+					<label htmlFor={`${ids}-pack`}>{m.slot_choose_pack()}</label>
+					<select
+						id={`${ids}-pack`}
+						className={`${input} max-w-full`}
+						value={pack}
+						disabled={pending || !packs}
+						onChange={(e) => {
+							const uid = e.target.value;
+							setPack(uid);
+							setVariant(
+								packs?.find((p) => p.uid === uid)?.variants[0]?.uid ?? "",
+							);
+						}}
+					>
+						<option value="auto">
+							{auto
+								? m.slot_choose_auto({ pack: auto.name })
+								: m.slot_choose_auto_none()}
+						</option>
+						<option value="none">{m.slot_choose_none()}</option>
+						{options.map((o) => (
+							<option key={o.uid} value={o.uid}>
+								{o.name}
+							</option>
+						))}
+					</select>
+				</div>
+				{choice.kind === "Pack" && (
+					<div className="flex min-w-0 flex-col gap-1">
+						<label htmlFor={`${ids}-variant`}>{m.slot_choose_variant()}</label>
+						<select
+							id={`${ids}-variant`}
+							className={`${input} max-w-full`}
+							value={variant}
+							disabled={pending}
+							onChange={(e) => setVariant(e.target.value)}
+						>
+							{variants.map((v) => (
+								<option key={v.uid} value={v.uid}>
+									{v.name}
+								</option>
+							))}
+						</select>
+					</div>
+				)}
+				<button
+					type="submit"
+					className={primary}
+					disabled={
+						pending || unchanged || (choice.kind === "Pack" && !variant)
+					}
+				>
+					{pending ? m.slot_choose_saving() : m.slot_choose_save()}
+				</button>
+			</form>
+			{error && (
+				<p role="alert" className="text-sm text-red-700">
+					{m.slot_choose_failed({ error })}
+				</p>
+			)}
+		</section>
+	);
+}
 
 export function SlotPage() {
 	const { id } = route.useParams();
 	const s = route.useLoaderData();
 	const router = useRouter();
+	// Read once per visit: listing rescans the packs folders, and the page reloads on every
+	// overview event.
+	const [packs, setPacks] = useState<PackInfo[] | null>(null);
+	useEffect(() => {
+		listPacks().then(setPacks, (e) => console.warn("list_packs failed", e));
+	}, []);
 
 	// Items, locations and levels change with the room: reload on every overview event.
 	useEffect(() => {
@@ -101,7 +262,11 @@ export function SlotPage() {
 						{m.slot_pack({
 							name: s.pack.name,
 							version: s.pack.version,
-							variant: s.pack.variant,
+							variant:
+								packs
+									?.find((p) => p.uid === s.pack?.uid)
+									?.variants.find((v) => v.uid === s.pack?.variant)
+									?.display_name || s.pack.variant,
 						})}
 						{status && (
 							<span
@@ -125,6 +290,8 @@ export function SlotPage() {
 					</div>
 				)}
 			</div>
+
+			<PackChooser key={JSON.stringify(s.choice)} slot={s} packs={packs} />
 
 			{s.errors.length > 0 && (
 				<details className="rounded border border-red-200 bg-red-50 p-3 text-sm">
