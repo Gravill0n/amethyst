@@ -1,5 +1,8 @@
 # M0 ground truth: PopTracker dump against a local server
 
+For other packs (M2: Platinum, Celeste), the generic override and the one-sitting
+procedure are in [m2-fixtures.md](m2-fixtures.md).
+
 How to get PopTracker 0.35.4's own view of every Emerald location section, so our
 Rust evaluator can be compared against it. Nothing here touches your real game:
 the server hosts a scratch copy of the multiworld with saving disabled, and the

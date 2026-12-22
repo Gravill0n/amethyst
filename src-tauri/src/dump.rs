@@ -33,19 +33,24 @@ pub struct Dump {
 }
 
 impl Dump {
-    /// Every unique `@` code of the pack's `LOCATION_MAPPING` global, resolved like
-    /// `Tracker:FindObjectForCode`.
+    /// Every unique `@` code of the pack's `LOCATION_MAPPING` global (values are code lists,
+    /// or one code string as in Celeste), resolved like `Tracker:FindObjectForCode`.
     pub fn of(engine: &PackEngine) -> Result<Dump, String> {
         let codes: Option<Vec<String>> = engine
             .lua()
             .load(
                 r#"if type(LOCATION_MAPPING) ~= "table" then return nil end
                 local out = {}
-                for _, list in pairs(LOCATION_MAPPING) do
-                    for _, code in ipairs(list) do
-                        if type(code) == "string" and code:sub(1, 1) == "@" then
-                            out[#out + 1] = code
-                        end
+                local function add(code)
+                    if type(code) == "string" and code:sub(1, 1) == "@" then
+                        out[#out + 1] = code
+                    end
+                end
+                for _, v in pairs(LOCATION_MAPPING) do
+                    if type(v) == "table" then
+                        for _, code in ipairs(v) do add(code) end
+                    else
+                        add(v)
                     end
                 end
                 return out"#,
@@ -372,6 +377,39 @@ mod tests {
         );
         e.lua().load("LOCATION_MAPPING = nil").exec().unwrap();
         assert!(Dump::of(&e).is_err());
+    }
+
+    /// The PopTracker override block prints, after 3 s idle, a line `expected` reads back as
+    /// exactly `Dump::of`. Celeste maps an id to one code string instead of a list.
+    #[test]
+    fn dump_lua_line_parses_and_matches_dump_of() {
+        let e = engine();
+        e.lua()
+            .load(
+                r#"LOCATION_MAPPING[3] = "@Overworld/Cave/Chest"
+                LOCATION_MAPPING[4] = "@Str/Only"
+                OUT = {}
+                print = function(s) OUT[#OUT + 1] = s end"#,
+            )
+            .exec()
+            .unwrap();
+        e.lua()
+            .load(include_str!("../../tools/poptracker-dump/dump.lua"))
+            .exec()
+            .unwrap();
+        e.run_frames(5.0);
+        let out = || e.lua().load("return OUT").eval::<Vec<String>>().unwrap();
+        assert!(out().is_empty(), "no dump before any event");
+        e.dispatch(&HandlerEvent::Clear(json!({"list": [1]})));
+        e.run_frames(2.0);
+        assert!(out().is_empty(), "no dump before 3 s idle");
+        e.run_frames(1.0);
+        let lines = out();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with(r#"AMETHYST_DUMP {"_VERSION":"Lua 5.3","PlayerNumber":-1,"#));
+        let d = Dump::from_poptracker_log(&lines[0]).unwrap();
+        assert!(d.sections.contains_key("@Str/Only"));
+        assert_eq!(d, Dump::of(&e).unwrap());
     }
 
     #[test]
