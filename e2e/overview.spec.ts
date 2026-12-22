@@ -61,13 +61,14 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 		"Game",
 		"Connection",
 		"Checks",
+		"In logic",
 		"Status",
 		"Last item sent",
 	])
 		await expect(
 			page.getByRole("columnheader", { name: col, exact: true }),
 		).toBeVisible();
-	await expect(page.getByRole("columnheader")).toHaveCount(6 + 2);
+	await expect(page.getByRole("columnheader")).toHaveCount(7 + 2);
 	await expect(
 		page
 			.getByRole("columnheader", { name: "Last item sent" })
@@ -77,7 +78,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	const zeldaSent = page
 		.getByRole("row", { name: /^Gravi_Zelda/ })
 		.getByRole("cell")
-		.nth(4);
+		.nth(5);
 	await expect(zeldaSent).toHaveText("—");
 	await expect(page.getByRole("row", { name: /^Ash/ })).toContainText(
 		"Super Metroid",
@@ -97,13 +98,13 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 		"Refused: InvalidSlot",
 	);
 	await expect(
-		page.getByRole("row", { name: /^Gary/ }).getByRole("cell").nth(3),
+		page.getByRole("row", { name: /^Gary/ }).getByRole("cell").nth(4),
 	).toHaveText("Goal");
 	await expect(
 		page
 			.getByRole("row", { name: /^Gravi_Emerald/ })
 			.getByRole("cell")
-			.nth(4),
+			.nth(5),
 	).toHaveText("—");
 	await expect(zeldaSent).toHaveText(/ ago$|^now$/);
 	await expect(page.getByText("Connected 10/12")).toBeVisible();
@@ -155,6 +156,7 @@ test("French overview", async ({ page }) => {
 		"Jeu",
 		"Connexion",
 		"Vérifications",
+		"En logique",
 		"Statut",
 		"Dernier objet envoyé",
 	])
@@ -180,9 +182,9 @@ test("French overview", async ({ page }) => {
 
 /** Overview words that must not leak into the French table and summary. */
 const ENGLISH =
-	/\b(Player|Game|Connection|Checks|Status|Last|Your slots|Others|Connected|Connecting|Reconnecting|Refused|Unknown|Ready|Playing|Goal|Web tracker|ago|now)\b/;
+	/\b(Player|Game|Connection|Checks|Status|Last|Your slots|Others|Connected|Connecting|Reconnecting|Refused|Unknown|Ready|Playing|Goal|Web tracker|ago|now|In logic|No logic|Loading|Pack error)\b/;
 
-/** One atomic read of every slot row's cells: [player, game, state, checks, status, last sent]. */
+/** One atomic read of every slot row's cells: [player, game, state, checks, in logic, status, last sent]. */
 async function table(page: Page) {
 	return slotRows(page).evaluateAll((rows) =>
 		rows.map((r) =>
@@ -216,7 +218,7 @@ async function expectOrder(
 }
 
 /** Rows with a last item sent never follow one without. */
-const sentFirst = (a: string[], b: string[]) => !(a[5] === "—" && b[5] !== "—");
+const sentFirst = (a: string[], b: string[]) => !(a[6] === "—" && b[6] !== "—");
 
 test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
 	const errors = trackErrors(page);
@@ -254,7 +256,7 @@ test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
 	await expect
 		.poll(async () => {
 			await tick(page);
-			return (await table(page)).filter((r) => r[5] !== "—").length;
+			return (await table(page)).filter((r) => r[6] !== "—").length;
 		})
 		.toBeGreaterThan(1);
 	await header("Last item sent").getByRole("button").click();
@@ -362,5 +364,75 @@ test("hosted room: port changed notice, EN and FR, dismissible", async ({
 	await page.getByRole("button", { name: "Fermer" }).click();
 	await expect(page.getByText(/Port modifié/)).toHaveCount(0);
 	await expect(slotRows(page)).toHaveCount(12);
+	expect(errors).toEqual([]);
+});
+
+/** A slot row's "In logic" cell. */
+function logic(page: Page, player: RegExp) {
+	return page.getByRole("row", { name: player }).getByRole("cell").nth(3);
+}
+
+test("in logic column: count, labels, sort, pack error, EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(slotRows(page)).toHaveCount(12);
+
+	const emerald = logic(page, /^Gravi_Emerald/);
+	await expect(emerald).toHaveText(/^\d+$/);
+	await expect(emerald.getByTitle(/./)).toBeVisible();
+	await expect(logic(page, /^Gravi_Zelda/)).toHaveText("No logic");
+	const others = (await table(page)).filter((r) => !r[0].startsWith("Gravi_"));
+	expect(others.map((r) => r[4])).toEqual(others.map(() => "—"));
+
+	const before = Number(await emerald.textContent());
+	await tick(page);
+	await expect
+		.poll(async () => Number(await emerald.textContent()))
+		.toBeGreaterThan(before);
+
+	const header = page.getByRole("columnheader", {
+		name: "In logic",
+		exact: true,
+	});
+	await expect(header.getByRole("button")).toHaveAttribute(
+		"title",
+		/reach now/,
+	);
+	for (const dir of ["ascending", "descending"]) {
+		await header.getByRole("button").click();
+		await expect(header).toHaveAttribute("aria-sort", dir);
+		const rows = await table(page);
+		expect(rows.slice(0, 2).map((r) => r[0])).toEqual([
+			"Gravi_Emerald",
+			"Gravi_Zelda",
+		]);
+	}
+	await noHorizontalScroll(page);
+
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Failed");
+	await expect(emerald).toHaveText("Pack error");
+	await expect(
+		emerald.getByTitle(/attempt to index a nil value/),
+	).toBeVisible();
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
+	await expect(emerald).toHaveText("Loading…");
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(
+		page.getByRole("columnheader", { name: "En logique", exact: true }),
+	).toBeVisible();
+	await expect(emerald).toHaveText("Chargement…");
+	await expect(logic(page, /^Gravi_Zelda/)).toHaveText("Aucune logique");
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Failed");
+	await expect(emerald).toHaveText("Erreur de pack");
+	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await noHorizontalScroll(page);
+
 	expect(errors).toEqual([]);
 });

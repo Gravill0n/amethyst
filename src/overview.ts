@@ -1,4 +1,5 @@
-import type { SlotRow } from "./ipc.ts";
+import type { SlotLogic, SlotRow } from "./ipc.ts";
+import { m } from "./paraglide/messages.js";
 
 export type SortKey =
 	| "player"
@@ -6,7 +7,8 @@ export type SortKey =
 	| "done"
 	| "percent"
 	| "goal"
-	| "activity";
+	| "activity"
+	| "logic";
 export type SortDir = "asc" | "desc";
 export type Sort = { key: SortKey; dir: SortDir };
 
@@ -17,7 +19,27 @@ const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	percent: (r) => (r.total > 0 ? r.checked / r.total : null),
 	goal: (r) => r.goal_status,
 	activity: (r) => r.last_sent,
+	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
 };
+
+/** The "In logic" cell: count (title = pack), a state label, or "—" for others' slots. */
+export function logicCell(logic: SlotLogic | null): {
+	text: string;
+	title?: string;
+} {
+	switch (logic?.kind) {
+		case "Ready":
+			return { text: String(logic.detail.in_logic), title: logic.detail.pack };
+		case "NoPack":
+			return { text: m.overview_logic_none() };
+		case "Loading":
+			return { text: m.overview_logic_loading() };
+		case "Failed":
+			return { text: m.overview_logic_failed(), title: logic.detail };
+		default:
+			return { text: "—" };
+	}
+}
 
 function compare(a: string | number, b: string | number): number {
 	return typeof a === "string" && typeof b === "string"
