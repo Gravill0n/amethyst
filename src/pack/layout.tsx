@@ -1,5 +1,5 @@
 // PopTracker 0.35.4 layout nodes (`TrackerView::addLayoutNode`, ui/trackerview.cpp:685-1124) as
-// React: containers and items here, map leaves as placeholders until Task 18.
+// React: containers, items and maps.
 import {
 	type CSSProperties,
 	createContext,
@@ -11,6 +11,7 @@ import {
 } from "react";
 import type { ItemButton, PackState, PackUi } from "../ipc.ts";
 import { Item, type ItemProps } from "./item.tsx";
+import { MapView } from "./map.tsx";
 import {
 	color,
 	hAlign,
@@ -479,9 +480,9 @@ function ItemLeaf(
 	);
 }
 
-/** Placeholder until Task 18; no `maps` means every map. */
+/** Each map stacked in a row; no `maps` means every map. */
 function MapLeaf({ node, style }: { node: Node; style: CSSProperties }) {
-	const { ui } = useLayout();
+	const { ui, state, img } = useLayout();
 	const maps = Array.isArray(node.maps)
 		? node.maps.filter((x): x is string => typeof x === "string")
 		: Object.keys(ui.maps);
@@ -489,13 +490,13 @@ function MapLeaf({ node, style }: { node: Node; style: CSSProperties }) {
 	return (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-row" style={style}>
 			{maps.map((name, i) => (
-				<div
+				<MapView
 					// biome-ignore lint/suspicious/noArrayIndexKey: a map may repeat
 					key={i}
-					role="img"
-					aria-label={name}
-					data-map={name}
-					className="min-h-[200px] min-w-[200px] flex-1"
+					name={name}
+					ui={ui}
+					state={state}
+					img={img}
 				/>
 			))}
 		</div>

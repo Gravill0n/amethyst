@@ -709,6 +709,15 @@ export function createMock(
 			s.pack ??= seedPack();
 			mockPushHint(s.pack, name, value);
 		},
+		/** The ruins' vault becomes reachable (src/mock/pack.ts). Only explicit ticks do it, so
+		 * tests see the pin before and after. */
+		reach() {
+			s.pack ??= seedPack();
+			if (!s.pack.reached) {
+				s.pack.reached = true;
+				s.pack.rev++;
+			}
+		},
 		async emitTick() {
 			const o = this.tick();
 			if (o) await emit("overview", o);
@@ -765,8 +774,12 @@ export function installMockIpc() {
 		__mockIpcCalls: mock.calls,
 		/** Restarts the active room in place, like Rust's automatic port refresh. */
 		__mockRestart: mock.restart,
-		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
-		__mockTick: () => mock.emitTick(),
+		/** One tick now, without waiting for the 2 s interval: e2e tests use it. It also makes a
+		 * mock pack location reachable. */
+		__mockTick: () => {
+			mock.reach();
+			return mock.emitTick();
+		},
 		/** Pushes a `Tracker:UiHint` (ActivateTab, Zoom, Pan, reset) into the pack state. */
 		__mockHint: (name: string, value: string) => mock.hint(name, value),
 	});

@@ -188,6 +188,9 @@ export const MOCK_PACK_UI: PackUi = {
 			pin("Overworld/Hut", 150, 140),
 			pin("Overworld/Tower", 620, 220),
 			pin("Overworld/Grove", 400, 480),
+			pin("Overworld/Ruins", 250, 380),
+			pin("Overworld/Well", 560, 420),
+			pin("Overworld/Shrine", 700, 520),
 		],
 		cave: [{ ...pin("Cave/Depths", 300, 200), shape: "diamond" }],
 	},
@@ -210,6 +213,14 @@ export const MOCK_PACK_UI: PackUi = {
 		},
 		"Overworld/Grove": { name: "Grove", sections: [section("Stump", 1, 4)] },
 		"Cave/Depths": { name: "Depths", sections: [section("Chest", 2, 3)] },
+		// A split pin until a tick makes its vault reachable.
+		"Overworld/Ruins": {
+			name: "Ruins",
+			sections: [section("Gate", 1, 5), section("Vault", 1, 6)],
+		},
+		"Overworld/Well": { name: "Well", sections: [section("Bucket", 1, 7)] },
+		// Its only section is never visible: no pin.
+		"Overworld/Shrine": { name: "Shrine", sections: [section("Altar", 1, 8)] },
 	},
 };
 
@@ -221,6 +232,8 @@ export type MockPackState = {
 	/** Overridden items (`item:<code>`) and sections (`section:<index>`). */
 	pinned: string[];
 	hints: Hint[];
+	/** Set by `__mockTick`: the ruins' vault becomes reachable. */
+	reached?: boolean;
 };
 
 export function seedPack(): MockPackState {
@@ -232,7 +245,13 @@ export function seedPack(): MockPackState {
 	);
 	items.sword.active = true;
 	items.potion = { active: true, stage: 0, count: 2 };
-	return { rev: 2, items, cleared: [0, 0, 0, 0, 0], pinned: [], hints: [] };
+	return {
+		rev: 2,
+		items,
+		cleared: [0, 0, 0, 0, 0, 0, 0, 1, 0],
+		pinned: [],
+		hints: [],
+	};
 }
 
 // Levels as rules.rs numbers them: None 0, Inspect 3, SequenceBreak 5, Normal 6, Cleared 7.
@@ -248,6 +267,10 @@ const SECTIONS: {
 	{ count: 1, level: () => 5, visible: (st) => st.items.opt_hard.active },
 	{ count: 2, level: (st) => (st.items.lamp.active ? 6 : 0) },
 	{ count: 1, level: () => 3, highlight: 1 },
+	{ count: 1, level: () => 6 },
+	{ count: 1, level: (st) => (st.reached ? 6 : 0) },
+	{ count: 1, level: () => 6 },
+	{ count: 1, level: () => 6, visible: () => false },
 ];
 
 function itemUi(code: string, st: MockPackState): ItemUi {

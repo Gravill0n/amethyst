@@ -147,7 +147,7 @@ test("the mock layout renders its dock, group, tabs and canvas", async ({
 		"src",
 		/^data:image\/svg\+xml/,
 	);
-	await expect(layout.getByRole("img", { name: "overworld" })).toBeVisible();
+	await expect(layout.getByRole("group", { name: "overworld" })).toBeVisible();
 
 	// The dock's left column sits beside the tab area.
 	const column = await layout
@@ -162,7 +162,7 @@ test("the mock layout renders its dock, group, tabs and canvas", async ({
 	await cave.click();
 	await expect(cave).toHaveAttribute("aria-selected", "true");
 	await expect(panels).toHaveCount(1);
-	await expect(layout.getByRole("img", { name: "cave" })).toBeVisible();
+	await expect(layout.getByRole("group", { name: "cave" })).toBeVisible();
 	await expect(layout.locator("[data-map=overworld]")).toHaveCount(0);
 	await overworld.click();
 	await expect(layout.locator("[data-map=cave]")).toHaveCount(0);
@@ -327,6 +327,135 @@ test("items react to clicks and keys like PopTracker, and the overrides persist"
 	await expect(
 		page.getByRole("button", { name: "Potion 4, set manually" }),
 	).toBeVisible();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+/** Each visible pin's state fills (one when uniform, top/left/bottom/right when split), by location. */
+function pinFills(page: Page) {
+	return page.evaluate(() =>
+		Object.fromEntries(
+			[...document.querySelectorAll("[data-pin]")].map((g) => {
+				const polys = [...g.querySelectorAll("polygon")];
+				// The first is the black border, the last the focus ring.
+				return [
+					g.getAttribute("data-pin"),
+					polys.slice(1, -1).map((p) => p.getAttribute("fill")),
+				];
+			}),
+		),
+	);
+}
+
+/** A pin's centre in image px, from its box relative to the map image's box. */
+async function pinAt(page: Page, location: string, img: [number, number]) {
+	const map = await page.locator("[data-map] image").boundingBox();
+	const pin = await page
+		.locator(`[data-pin="${location}"] polygon`)
+		.first()
+		.boundingBox();
+	if (!map || !pin) throw new Error("not laid out");
+	return [
+		((pin.x + pin.width / 2 - map.x) / map.width) * img[0],
+		((pin.y + pin.height / 2 - map.y) / map.height) * img[1],
+	];
+}
+
+test("maps draw their pins in PopTracker's colours, shapes and places", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald/);
+	const layout = page.locator("[data-layout]");
+	await expect(layout.getByRole("tab", { name: "Overworld" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+
+	// mapwidget.cpp StateColors via triangleValues: green, red, blue, split, grey; hidden has no pin.
+	const GREEN = "#20ff20";
+	const RED = "#cf1010";
+	const hut = layout.getByRole("button", { name: "Hut: reachable" });
+	await expect(hut).toBeVisible();
+	expect(await pinFills(page)).toEqual({
+		"Overworld/Hut": [GREEN],
+		"Overworld/Tower": [RED],
+		"Overworld/Grove": ["#3040ff"],
+		"Overworld/Ruins": [RED, RED, GREEN, GREEN],
+		"Overworld/Well": ["#3f3f3f"],
+	});
+	await expect(layout.locator('[data-pin="Overworld/Shrine"]')).toHaveCount(0);
+	// The NO_PRIORITY glow, under the pins.
+	const glow = layout.locator("[data-glow]");
+	await expect(glow).toHaveCount(1);
+	await expect(glow).toHaveAttribute("data-glow", "Overworld/Grove");
+	await expect(glow).toHaveAttribute("fill", "rgba(106, 127, 248, 0.8)");
+
+	// Pins are named buttons in Tab order.
+	await hut.focus();
+	for (const name of [
+		"Tower: unreachable",
+		"Grove: can be inspected",
+		"Ruins: reachable, unreachable",
+		"Well: all checked",
+	]) {
+		await page.keyboard.press("Tab");
+		await expect(layout.getByRole("button", { name })).toBeFocused();
+	}
+
+	// At 1×, pins keep their image position whatever the viewport.
+	for (const size of [
+		{ width: 1440, height: 900 },
+		{ width: 900, height: 700 },
+	]) {
+		await page.setViewportSize(size);
+		await expect
+			.poll(async () => {
+				const [x, y] = await pinAt(page, "Overworld/Hut", [800, 600]);
+				return Math.abs(x - 150) <= 1 && Math.abs(y - 140) <= 1;
+			})
+			.toBe(true);
+	}
+
+	// A tick makes the ruins' vault reachable: the split pin turns green.
+	await tick(page);
+	await expect(
+		layout.getByRole("button", { name: "Ruins: reachable" }),
+	).toBeVisible();
+	expect((await pinFills(page))["Overworld/Ruins"]).toEqual([GREEN]);
+
+	// The cave's diamond pin, red until the lantern is on.
+	await layout.getByRole("tab", { name: "Cave" }).click();
+	const depths = layout.getByRole("button", { name: "Depths: unreachable" });
+	await expect(depths).toBeVisible();
+	expect(await pinFills(page)).toEqual({ "Cave/Depths": [RED] });
+	expect(
+		(await depths.locator("polygon").first().getAttribute("points"))?.split(
+			" ",
+		),
+	).toHaveLength(4);
+	for (const size of [
+		{ width: 900, height: 700 },
+		{ width: 1440, height: 900 },
+	]) {
+		await page.setViewportSize(size);
+		await expect
+			.poll(async () => {
+				const [x, y] = await pinAt(page, "Cave/Depths", [600, 400]);
+				return Math.abs(x - 300) <= 1 && Math.abs(y - 200) <= 1;
+			})
+			.toBe(true);
+	}
+	await layout.getByRole("button", { name: "Lantern" }).click();
+	await expect(
+		layout.getByRole("button", { name: "Depths: reachable" }),
+	).toBeVisible();
+
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
