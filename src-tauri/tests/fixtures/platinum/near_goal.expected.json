@@ -1,0 +1,4880 @@
+{
+  "sections": {
+    "@Amity Square/Gift from Man in Random Spot": {
+      "level": 0,
+      "available": 1
+    },
+    "@Amity Square/Left - Item Near Center Warp": {
+      "level": 0,
+      "available": 1
+    },
+    "@Amity Square/Left - Item on Middle of Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Amity Square/Right - Item Behind Bench": {
+      "level": 0,
+      "available": 1
+    },
+    "@Amity Square/Right - Item Reached with East Warps": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Canalave City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gift in First House": {
+      "level": 7,
+      "available": 0
+    },
+    "@Canalave City/Gym - Ace Trainer Breanna": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gym - Ace Trainer Cesar": {
+      "level": 7,
+      "available": 0
+    },
+    "@Canalave City/Gym - Badge from Byron": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gym - Black Belt David": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gym - Black Belt Ricky": {
+      "level": 7,
+      "available": 0
+    },
+    "@Canalave City/Gym - Gift from Byron": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gym - Leader Byron": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gym - Worker Gary": {
+      "level": 7,
+      "available": 0
+    },
+    "@Canalave City/Gym - Worker Gerardo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Gym - Worker Jackson": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Hidden Item in Southwest": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Item in Trees South of Canal": {
+      "level": 0,
+      "available": 1
+    },
+    "@Canalave City/Rival": {
+      "level": 7,
+      "available": 0
+    },
+    "@Celestic Town/Cave - Galactic Boss Cyrus": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestic Town/Cave - Item from Cynthias Grandmother": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestic Town/Celestic Town Fly Unlock": {
+      "level": 7,
+      "available": 0
+    },
+    "@Celestic Town/Galactic Grunt": {
+      "level": 7,
+      "available": 0
+    },
+    "@Celestic Town/Gift from Man in Pokemon Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestic Town/Hidden Item Above Shrine Left Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestic Town/Item Below Shrine Right Stairs": {
+      "level": 7,
+      "available": 0
+    },
+    "@Celestic Town/Item from Black Belt in Lower Left House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestic Town/Item from Man in Shop (Day)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Celestic Town/Item from Man in Shop (Morning)": {
+      "level": 7,
+      "available": 0
+    },
+    "@Celestic Town/Item from Man in Shop (Night)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Eterna City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/First Item from Cynthia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Gift from Old Woman in Condominiums": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna City/Gym - Aroma Lady Angela": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna City/Gym - Aroma Lady Jenna": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Gym - Badge from Gardenia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Gym - Gift from Gardenia": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna City/Gym - Lass Caroline": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Gym - Leader Gardenia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Hidden Item Above Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Hidden Item Behind Legendary Statue": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Item Behind Fence": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna City/Item Behind Gym": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Item from Rad Rickshaw": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna City/Item from Underground Man": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna City/Pokemon Center - Item from Woman in Pokemon Center": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna City/Third Item from Prof Oak": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Bug Catcher Donald": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Bug Catcher Jack": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Bug Catcher Phillip": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna Forest/Gift from Cheryl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Hidden Item Next to Old Chateau": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna Forest/Item Left of South Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Item Next to Old Chateau": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Item Past First Pair of Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna Forest/Item by Mossy Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Item in Bottom Left Corner of Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Item in Grass Patch by Old Chateau": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna Forest/Item in Southeast Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Lass Briana": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Psychic Elijah": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna Forest/Psychic Kody": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Psychic Lindsey": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Psychic Rachael": {
+      "level": 7,
+      "available": 0
+    },
+    "@Eterna Forest/Side Route - Accessory from Woman": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Side Route - Rocky Area Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Eterna Forest/Side Route - Rocky Area Right": {
+      "level": 7,
+      "available": 0
+    },
+    "@Fight Area/Elite Four Flint": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fight Area/Fight Area Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fight Area/Gift from Woman in Poke Mart": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fight Area/Item from Fisherman": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fight Area/Leader Volkner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Bottom Left Item Ball": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Meadow/Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Gift from Man after Grunts": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Meadow/Hidden Item Above House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Hidden Item Close to Top Left Item Ball": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Hidden Item Middle of Bottom Left 3 Path Split": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Meadow/Hidden Item between Yellow and Blue Flowers Above Hidden Item Above House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Hidden Item in Middle": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Hidden Item in Middle Left Red Flowers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Meadow/Hidden Item next to Bottom Left Item Ball": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Hidden Item on Red Flowers near Middle Top": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Item after Galactic Grunts": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Meadow/Middle Item Ball": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Right Most Hidden Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Right Most Item Ball": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Meadow/Second most Right Side Hidden Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Top Left Item Ball": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Meadow/Top Most Hidden Item": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Town/Floaroma Town Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Town/Flower Shop - Gift from NPC": {
+      "level": 0,
+      "available": 1
+    },
+    "@Floaroma Town/Flower Shop - Item from Left Lady": {
+      "level": 7,
+      "available": 0
+    },
+    "@Floaroma Town/Gift from Girl in Northwest House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Bottom Right Item in Front of Blue Crate": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Gift from Mr. Fuego": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Hidden Item in Short Dead End": {
+      "level": 7,
+      "available": 0
+    },
+    "@Fuego Ironworks/Hidden Item in Single Barrel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Item Behind Blue Crate": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Item at Furnace": {
+      "level": 7,
+      "available": 0
+    },
+    "@Fuego Ironworks/Item in Bottom Right Spinner Maze": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Item in Lower Right Dead End": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Item in Nook Near Furnace": {
+      "level": 7,
+      "available": 0
+    },
+    "@Fuego Ironworks/Item in Top Right Dead End": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Outside - Hidden Item Next to Building": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Outside - Hidden Item in Center of Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Top Left Item in Front of Blue Crate": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Top Right Item": {
+      "level": 7,
+      "available": 0
+    },
+    "@Fuego Ironworks/Worker Conrad": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Worker Dillan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Fuego Ironworks/Worker Holden": {
+      "level": 7,
+      "available": 0
+    },
+    "@Fullmoon Island/Item in Clearing after Cresselia has Fled": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/1F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/1F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/2F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/2F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/2F - Item Between Boxes": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/3F - Galactic Grunt": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/3F - Item Behind Machines": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/3F - Scientist Travon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/4F - Commander Jupiter": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/4F - Item By Jupiter": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/4F - Left Dead End Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Building/4F - Right Dead End Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/1F - Hidden Item Near Entrance in Green Warp Room": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Galactic Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Hidden Item in Bed": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Hidden Item in Room with Four Boxes": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Item in Room with Four Boxes": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Item in Room with Two Generators": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/2F - Scientist Darrius": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/3F - Galactic Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/3F - Galactic Grunt 4": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/3F - Hidden Item by Three Teleporters": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/3F - Hidden Item in Box in Room with Two Tables": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/3F - Item Behind Box": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/3F - Item in Room with Two Tables": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/Office - Galactic Boss Cyrus": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/Office - Gift from Cyrus": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/Office - Hidden Item in Room Next to Cyrus": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/Secret Lab - Commander Saturn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic HQ/Secret Lab - Item Next to Three Machines": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/1F - Galactic Grunt": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/1F - Item Next to Table": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/1F - Item in Room With Boxes and Green Warp": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/1F - Scientist Fredrick": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/2F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/3F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/3F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/3F - Hidden Item Near Team Galactic Credo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/3F - Item in Many Generators Room": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/B1F - Item By Machine": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/B2F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/B2F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/B2F - Item By Boxes": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/B2F - Item Next to Locked Door": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/B2F - Item Sitting in Puddle": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/Entrance - Item By Computer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Galactic Warehouse/Entrance - Item Found with Looker": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 1 - Hidden Item in Northwest Corner of Deep Mud": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 1 - Lower Item Between Mud Patches": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 1 - Upper Item Between Mud Patches": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 2 - Hidden Item in Deep Mud Behind Parasol Lady": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 2 - Item Above Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 3 - Hidden Item in Center of East Mud Puddle": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 3 - Item in Front of Man": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 4 - Hidden Item in SW Corner of Muddy Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 4 - Item Above Bug Catcher": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 4 - Item Below Bug Catcher": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 5 - Hidden Item in Bottom Right Corner of SW Muddy Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 5 - Item in Southwest Area": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 6 - Hidden Item in Southeast Deep Mud": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Area 6 - Item Below Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Great Marsh/Lobby - Item from Cowgirl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Accessory from Keira in Contest Hall": {
+      "level": 7,
+      "available": 0
+    },
+    "@Hearthome City/Gift from Woman in Hotel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Gym - Ace Trainer Allen": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Gym - Ace Trainer Catherine": {
+      "level": 7,
+      "available": 0
+    },
+    "@Hearthome City/Gym - Badge from Fantina": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Gym - Gift from Fantina": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Gym - Lass Molly": {
+      "level": 7,
+      "available": 0
+    },
+    "@Hearthome City/Gym - Leader Fantina": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Gym - School Kid Chance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Gym - School Kid Mackenzie": {
+      "level": 7,
+      "available": 0
+    },
+    "@Hearthome City/Gym - Youngster Donny": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Hearthome City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Hidden Item Behind Northwest Fence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Hearthome City/Item from Fan Club Chairman": {
+      "level": 7,
+      "available": 0
+    },
+    "@Iron Island/B1F Left - Camper Lawrence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Left - Item in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Left - Item on Raised Walkway": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Right - Hidden Item to Right of Center Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Right - Item Next to Lift": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Right - Item on Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Right - Item on Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B1F Right - Picnicker Summer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Ace Trainer Brenda": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Ace Trainer Jonah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Battle Girl Tyler": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Black Belt Kendal": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Hidden Item in Bottom Right Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Hidden Item in Rock Near Ace Trainer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Hidden Item on Raised Walkway Below Workers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Hiker Damon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Hiker Maurice": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Item Below Two Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Item Down Left Walkway": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Item North of Lift": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Item Up Right Walkway": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Item in Top Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Item on Raised Path Next to Workers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Worker Brendon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Left - Worker Quentin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Right - Hidden Item on Right Side of Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Right - Item in Top Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Right - Item on Left Side of Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Right - Worker Braden": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B2F Right - Worker Noel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/B3F - Item in Front of Iron Ruins": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/Byron's house - Gift from Byron": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/Iron Ruins - Hidden Item on Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/Iron Ruins - Item in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/Outside - Hidden Item on Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Iron Island/Outside - Item from Riley": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Accessory from Man in Jubilife TV 2F": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/First Item from CEO": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Fourth Item from CEO": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Galactic Grunt 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Jubilife City/Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Gate to Route 218 - Item from Fisherman": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Gift from Girl in Condominiums": {
+      "level": 7,
+      "available": 0
+    },
+    "@Jubilife City/Hidden Item Next to Entrance": {
+      "level": 5,
+      "available": 1
+    },
+    "@Jubilife City/Item Between Buildings": {
+      "level": 7,
+      "available": 0
+    },
+    "@Jubilife City/Item from Clown in front of Jubilife TV": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Item from Clown in front of Poketch HQ": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Item from East Clown": {
+      "level": 7,
+      "available": 0
+    },
+    "@Jubilife City/Item from Left DS Kid": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Item from Looker": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Item from Overalls Man After Grunts Battle After Oreburgh Gym": {
+      "level": 7,
+      "available": 0
+    },
+    "@Jubilife City/Item from Right DS Kid": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Item from Schoolboy in Southwest Corner": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Jubilife City Fly Unlock": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Poketch Company - Gift from CEO (1 Badge)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Poketch Company - Gift from CEO (3 Badges)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Poketch Company - Gift from CEO (5 Badges)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Poketch Company - Gift from CEO (7 Badges)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Second Item from CEO": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Third Item from CEO": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Trainers' School - Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Trainers' School - Item from Rival": {
+      "level": 0,
+      "available": 1
+    },
+    "@Jubilife City/Trainers' School - Item from Trainers School Students": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Trainers' School - School Kid Christine": {
+      "level": 6,
+      "available": 1
+    },
+    "@Jubilife City/Trainers' School - School Kid Harrison": {
+      "level": 6,
+      "available": 1
+    },
+    "@Lake Acuity/Lake - Item in NE Corner of Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Acuity/Lakefront - Item East of Lake Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Acuity/Lakefront - NE Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Valor/Cavern - Commander Saturn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Valor/Galactic Grunt 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Lake Valor/Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Valor/Galactic Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Valor/Hidden Item By Pile of Magikarp During Saturn Takeover": {
+      "level": 7,
+      "available": 0
+    },
+    "@Lake Valor/Item in SE Corner of Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Verity/Lake - Commander Mars": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Verity/Lake - Galactic Grunt 1": {
+      "level": 7,
+      "available": 0
+    },
+    "@Lake Verity/Lake - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Verity/Lake - Galactic Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Verity/Lake - Galactic Grunt 4": {
+      "level": 7,
+      "available": 0
+    },
+    "@Lake Verity/Lake - Item in Southwest Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lake Verity/Lakefront - Hidden Item in Flower Patch": {
+      "level": 5,
+      "available": 1
+    },
+    "@Lost Tower/2F - Hidden Item in Southeast Headstone": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/2F - Item in Front of Youngster": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/2F - Youngster Oliver": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/3F - Item in Southwest Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/3F - Pokefan Leonard": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/3F - Roughneck Kirby": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/4F - Belle And Pa Beth And Bob": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/4F - Hidden Item in Corner of Southwest Graves": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/4F - Item on South Path": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/4F - Pokefan Rebekah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/4F - Young Couple Mike And Nat": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/5F - Gift from Old Woman on Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Lost Tower/5F - Gift from Old Woman on Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Maniac Tunnel/Item Next to Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Hidden Item Above Item in Bottom Corridor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Hidden Item on Boulder Before Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Hidden Item on Center Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Hidden Item on Left Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Hidden Item on Right Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Item Behind Two Breakable Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Item Below East Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Item in Bottom Corridor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Item in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F North/Item in Corner Above Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F South/Hidden Item in Bottom Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F South/Hidden Item in Boulder in Top Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F South/Hidden Item on Center Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F South/Item Across Lower Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 1F South/Item Across Upper Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Gift from Looker": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Hidden Item on Center Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Hidden Item on Rock Down East Staircase After Mural": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Item Between White Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Item in Bottom Left Path": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Item in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/2F - Item in Top Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/3F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/3F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet 2F-3F/3F - Hidden Item in Top Left in Room After Mural": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Hidden Item Behind Breakable Rock West of Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Hidden Item Between White Rocks in North": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Hidden Item in Front of North Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Hidden Item in SW White Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Item Against East Wall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Item Behind Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Item Behind West Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Item in Middle of Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Item in Northeast Corner of Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet B1F/Item in SW Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/North - Hidden Item in Corner Behind Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/North - Hidden Item in Corner By NW Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/North - Hidden Item in Grass North of Strength Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/North - Hidden Item on Ledge Without Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/North - Hidden Item on Northmost Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/North - Hidden Item on Rock in Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/South - Hidden Item Behind Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/South - Hidden Item in Big Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/South - Hidden Item in Grass Above Upper Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/South - Hidden Item in SE Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Outside/South - Hidden Item on Rock in Grass Above Upper Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet R216 Path/Hidden Item on Left White Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet R216 Path/Iceberg Ruins - Hidden Item Up and Left of Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet R216 Path/Iceberg Ruins - Item in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Galactic Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Hidden Item Above Big White Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Hidden Item Before Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Hidden Item Behind Breakable Rock on Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Hidden Item in White Rock on South Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Hidden Item on Corner White Rock Before Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Tunnel/Hidden Item on Right Path": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item Before Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item Behind NW Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item in Corner Behind Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item in Rock Up Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item in Upper Middle": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item on Ledge Above Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Bottom - Hidden Item on Wall Behind Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Room Above Waterfall - Hidden Item in Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Room Above Waterfall - Left Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Room Above Waterfall - Right Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/4F Top - Hidden Item Before 5F": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/5F - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/5F - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/5F - Hidden Item Against East Wall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/5F - Hidden Item in Near Big Rock in SE": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/6F - Galactic Grunt": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/Distortion World - Galactic Boss Cyrus": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/Spear Pillar - Commander Jupiter": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/Spear Pillar - Commander Mars": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/Spear Pillar - Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/Spear Pillar - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Mt. Coronet Upper Floors/Spear Pillar - Item Before Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/1F - Hidden Item in Box in Kitchen": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/1F - Item on Left of Dining Area": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/1F - Item on Right of Dining Area": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/2F - Item in Easternmost Bedroom": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/2F - Item in Left Side Room": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/2F - Item in Right Side Room": {
+      "level": 0,
+      "available": 1
+    },
+    "@Old Chateau/2F - Item in Westernmost Bedroom": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Gift from Lass in Northwest Building": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh City/Gift from Worker by Mine Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Gift from Youngster in Southeast Building": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Gym - Badge from Roark": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh City/Gym - Gift from Roark": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Gym - Leader Roark": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Gym - Youngster Darius": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh City/Gym - Youngster Jonathon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Left hidden item by Slag Heap": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh City/Left item by Slag Heap": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Oreburgh City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Right hidden item by Slag Heap": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh City/Right item by Slag Heap": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh City/Show Geodude to Overalls Man in North House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Gate/1F - Camper Curtis": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh Gate/1F - Picnicker Diana": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Gate/B1F - Item After Ramps": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Gate/B1F - Item Next to Cyclist": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh Gate/B1F - Item in Pit North": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Gate/B1F - Item in Pit South": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Gate/B1F - Item on East Ledges": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh Gate/B1F - Veteran Grant": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Gate/Item from Hiker": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Mine/B1F - Item at Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Mine/B2F - Left item": {
+      "level": 7,
+      "available": 0
+    },
+    "@Oreburgh Mine/B2F - Right item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Mine/B2F - Worker Colin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Oreburgh Mine/B2F - Worker Mason": {
+      "level": 7,
+      "available": 0
+    },
+    "@Pal Park/Item from Guy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pal Park/Route 221 Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pal Park/Second Item from Prof Oak": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pal Park/Show Kecleon to Girl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pal Park/Show Snorlax to Girl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Accessory from Parasol Lady": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Gym - Badge from Crasher Wake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Gym - Fisherman Erick": {
+      "level": 7,
+      "available": 0
+    },
+    "@Pastoria City/Gym - Fisherman Walter": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Gym - Gift from Crasher Wake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Gym - Leader Wake": {
+      "level": 7,
+      "available": 0
+    },
+    "@Pastoria City/Gym - Sailor Damian": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Gym - Sailor Samson": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Gym - Tuber Caitlyn": {
+      "level": 7,
+      "available": 0
+    },
+    "@Pastoria City/Gym - Tuber Jacky": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Hidden Item in Southwest Puddle": {
+      "level": 7,
+      "available": 0
+    },
+    "@Pastoria City/Item from Wake (After Defeating Gym)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Item in Trees Above Boats": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Pastoria City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pastoria City/Rival": {
+      "level": 7,
+      "available": 0
+    },
+    "@Pokemon League/Champion Cynthia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Champion Cynthia Rematch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Aaron": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Aaron Rematch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Bertha": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Bertha Rematch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Flint": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Flint Rematch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Lucian": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Elite Four Lucian Rematch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Hidden Item Below SW Poke Ball Statue": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Pokemon League Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Pokemon League South Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon League/Rival": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon Mansion/Gift from Maid in Center Bedroom": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon Mansion/Hidden Item in East Bedroom Trash": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon Mansion/Item in Mr. Backlots Office": {
+      "level": 0,
+      "available": 1
+    },
+    "@Pokemon Mansion/Item in West Bedroom": {
+      "level": 0,
+      "available": 1
+    },
+    "@Ravaged Path/First Item": {
+      "level": 6,
+      "available": 1
+    },
+    "@Ravaged Path/Item Behind Long Boulder Trail": {
+      "level": 0,
+      "available": 1
+    },
+    "@Ravaged Path/Item Left of Breakable Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Ravaged Path/Item at Waters End": {
+      "level": 0,
+      "available": 1
+    },
+    "@Resort Area/Hidden Item in Front of Villa": {
+      "level": 0,
+      "available": 1
+    },
+    "@Resort Area/Item Across Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Resort Area/Resort Area Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 201/Gift from Poke Mart Employee": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 202/Item from Lucas or Dawn": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 202/Item in Northwest": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 202/Lass Natalie": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 202/Youngster Logan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 202/Youngster Tristan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 203/Item Above Pond": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 203/Item on East Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 203/Item on West Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 203/Lass Kaitlin": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 203/Lass Madeline": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 203/Rival": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 203/Youngster Dallas": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 203/Youngster Michael": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 203/Youngster Sebastian": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 204/North - Aroma Lady Taylor": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 204/North - Bug Catcher Brandon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 204/North - Item Above Cave Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 204/North - Item on Left": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 204/North - Twins Liv And Liz": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 204/North - Woman Behind Cut Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 204/South - Item Behind Eastern Pond": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 204/South - Item Behind Small Pond": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 204/South - Item Behind Southwest Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 204/South - Lass Samantha": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 204/South - Lass Sarah": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 204/South - Youngster Tyler": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 205 North/Fisherman Andrew": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 205 North/Fisherman Joseph": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 North/Fisherman Zachary": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 North/Hidden Item in Top Right": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 205 North/Item South of Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Aroma Lady Elizabeth": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Battle Girl Kelsey": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 205 South/Camper Jacob": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Camper Zackary": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Hidden Item Above Aroma Lady": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 205 South/Hiker Daniel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Hiker Nicholas": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Item Before First Hiker": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 205 South/Item Next to Battle Girl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Item South of House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Item Under Bridge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 205 South/Picnicker Karina": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 205 South/Picnicker Siena": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 North/Cyclist Axel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 North/Cyclist James": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 North/Cyclist Megan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 North/Cyclist Nicole": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 206 North/Hidden Item Below Berry Patch": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 206 North/Hiker Theodore": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 North/Item Above Berry Patch": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 206 North/Item Against East Wall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 North/North Gate - Reward For 35 Pokemon Seen": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 South/Cyclist John": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 206 South/Cyclist Kayla": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 South/Cyclist Rachel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 South/Cyclist Ryan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 South/Hidden Item Near Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 South/Item Behind Cut Tree Before Wooden Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 206 South/Item Under Split Cycling Road Section": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 206 South/South Gate - Accessory from NPC": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 207/Battle Girl Helen": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Camper Anthony": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 207/First Gift from Dawn or Lucas": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Hidden Item Above Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Hidden Item Behind Hiker Next to Wooden Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Hidden Item in Front of Cave Entrance": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 207/Hidden Item in Grass NE Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Hidden Item on Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Hiker Justin": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 207/Hiker Kevin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Item Above Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Item Across Wooden Bridge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 207/Item Below Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Item Between Vents": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Item in Grass NW Corner": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 207/Picnicker Lauren": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Second Gift from Dawn or Lucas": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 207/Youngster Austin": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 208/Aroma Lady Hannah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Artist William": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 208/Berry Searcher App from Berry Masters Daughter": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Black Belt Kyle": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Fisherman Cody": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Gift from Berry Master in House": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 208/Gift from Black Belt Near Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Hidden Item Above Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Hidden Item in Corner of Grass Patch": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 208/Hiker Alexander": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Hiker Jonathan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Hiker Robert": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 208/Item Above Waterfall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Item Behind Breakable Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 208/Item Next to Rock Climb Slope": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Breeder Albert": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Breeder Jennifer": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Cowgirl Shelley": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Hidden Item Next to Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Hidden Item in Center of Big Grass Patch": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Hidden Item in Front of Two Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Hidden Item on Rock in East Mud Slide Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Item Across from Pikachu Cosplayer": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Item Behind Cut Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Item Down River in Southeast": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Item from Fisherman": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Item in Corner Past West Mud Slide Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Item in Corner of Big Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Item in Pit Next to Honey Tree": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Jogger Raul": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Jogger Richard": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Poke Kid Danielle": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 209/Rival": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Twins Emma And Lil": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 209/Young Couple Ty And Sue": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 Center/Ace Trainer Alyssa": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Dragon Tamer Patrick": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Hidden Item in Long Grass Lower Left": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 Center/Hidden Item in Long Grass Lower Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Hidden Item in Long Grass Upper Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Hidden Item in Long Grass Upper Right": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 Center/Hidden Item on Ledge in Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Item in Center": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 Center/Item in Northeast Grass Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Item on Ledge Below Move Tutor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Item to Left of Grass": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 Center/Ninja Boy Brennan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Ninja Boy Bruce": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 Center/Ninja Boy Fabian": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 Center/Ninja Boy Joel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Ace Trainer Ernest": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Bird Keeper Brianna": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 North/Black Belt Adam": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 North/Double Team Zac And Jen": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Hidden Item up East Waterfall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Item Behind Breakable Rocks": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 North/Item Under Bridge Next to Hidden Ninja Boy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Item Under West Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Ninja Boy Davido": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 North/Ninja Boy Nathan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 North/Veteran Brian": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Belle And Pa Ava And Matt": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 South/Breeder Amber": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Breeder Kahlil": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Cafe Cabin - Collector Edwin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Cafe Cabin - Collector Fernando": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Cafe Cabin - Waitress Kati": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 South/Gift from Girl on Hill": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 South/Hidden Item in Grass Next to Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Item Near Bottom Left Tree in Long Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Item in Northwest Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Jogger Wyatt": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 210 South/Rancher Marco": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Third Item from Cynthia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 210 South/Twins Teri And Tia": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 211 East/Bird Keeper Katherine": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 East/Black Belt Sean": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 East/Gift from Ace Trainer": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 211 East/Hidden Item Up Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 East/Item Up Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 East/Item in Grass": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 211 East/Ninja Boy Nick": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 East/Ruin Maniac Harry": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 West/Bird Keeper Alexandra": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 211 West/Hidden Item in Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 West/Hiker Louis": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 211 West/Item Under Bridge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 211 West/Ninja Boy Zach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Gentleman Jeremy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Hidden Item in Bush By Mansion Entrance": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 North/Hidden Item in Bush Outside of Mansion Fences": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Item Behind Trainer Tips Sign": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Item Next to Mansion": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 North/Item Next to North Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Item in Flower Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Item on West Ledge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 North/Lady Melissa": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Policeman Alex": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Policeman Bobby": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 North/Policeman Caleb": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Policeman Dylan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 North/Rich Boy Jason": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 North/Socialite Reina": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Hidden Item in Bottom Right of Mud Near Pastoria": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Hidden Item in Deep Mud Far South of Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Hidden Item in Deep Mud South of Honey Tree": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-East/Hidden Item in Deep Mud West of Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Hidden Item in Left Side of Mud Near Pastoria": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Hidden Item in Top Right of Mud Near Pastoria": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-East/Item Below Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Item Near Scientist Between Cut Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Item Under Eastern Bike Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Item in SE Corner of Big Mud Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Item on Ledge Above Move Tutor": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-East/Parasol Lady Alexa": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Parasol Lady Sabrina": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-East/Ranger Taylor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-East/Scientist Shaun": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Collector Dean": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Fisherman Josh": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-West/Fisherman Juan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Fisherman Travis": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Hidden Item Below Two Trees on Corner": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-West/Hidden Item on SW Bike Bridge Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Item By Grass Patch in Water": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-West/Item in Bottom Left of West Grass Area": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-West/Item in Top Left of West Grass Area": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Item on Northeast Island Past Bike Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Policeman Danny": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Ranger Allison": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 212 South-West/Ranger Jeffrey": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 212 South-West/Scientist Stefano": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Gift from Clown in NW House": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Hidden Item By Reception": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Hidden Item Under Pool Umbrella": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Hidden Item in Grass After Rock Climb Slope": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Hidden Item in Rock Corner Behind Fisherman": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Hidden Item in Trash Can in Rock Climb House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Hidden Item on Beach Near Tubers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Hidden Item on Bottom Right of Eastern Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Hidden Item on Right side of Eastern Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Hidden Item on Sandy Island": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Hidden Item on Southeast White Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Item Behind Breakable Rock on Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Item By Grass After Rock Climb Slope": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Item Down East Rock Climb Slopes": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Item South of Pool": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Item from Rich Boy in Rock Climb House": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Item on Sandy Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Item on Small Island Above Swimmers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Item to Left of Hotel Entrance": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Sailor Paul": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Swimmer Evan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Swimmer Haley": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Swimmer Mary": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Swimmer Sheltin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 East/Tuber Chelsea": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 East/Tuber Jared": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 West/Beauty Cyndy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 West/Fisherman Kenneth": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 West/Hidden Item By the Coast Below Footsteps House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 213 West/Hidden Item Next to Honey Tree": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 213 West/Hidden Item SE Below Footsteps House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Beauty Devon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Collector Brady": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 214/Collector Douglas": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Collector Jamal": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Hidden Item in Corner Above Beauty": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 214/Hidden Item in Corner of Long Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Hidden Item in Ring of Grass Around Fence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Item Across Pond": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 214/Item Near Breakable Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Item in Fence Area With Trainers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Item in Fence Dead End Above Honey Tree": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 214/Item in Grass Near Honey Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Pi Carlos": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Psychic Abigail": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 214/Psychic Mitchell": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Ruin Maniac Bryan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 214/Ruin Maniac Ronald": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 215/Ace Trainer Dennis": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Ace Trainer Maya": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Black Belt Derek": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 215/Black Belt Gregory": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Black Belt Nathaniel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Gift from Black Belt": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 215/Hidden Item Northwest of Ace Trainers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Hidden Item in Northeast Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Hidden Item on Hill With Two Bridges": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 215/Item Above Northeast Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Item Behind Cut Trees Below Northeast Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Item Circled By Runner": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 215/Item Next to Black Belt Behind Cut Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Item South of Raised Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Item West of Ace Trainers": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 215/Jogger Craig": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Jogger Scott": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 215/Ruin Maniac Calvin": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 216/Ace Trainer Blake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Ace Trainer Garrett": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Ace Trainer Laura": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 216/Ace Trainer Maria": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Black Belt Philip": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Bottom Item on Rock Climb Ledge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 216/Hidden Item South of East Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Item North of Middle Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Item South of West Bridge": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 216/Left Item on Rock Climb Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Right Item on Rock Climb Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Skier Andrea": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 216/Skier Bradley": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Skier Edward": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 216/Skier Kaitlyn": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 216/Top Item on Rock Climb Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Ace Trainer Olivia": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 217 North/Black Belt Luke": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Gift from Ghost Woman": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Gift from Hiker": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 217 North/Hidden Item Below Ghosts House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Hidden Item Near Skier Above Hikers House": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 217 North/Hidden Item Near Skier Far East of Hikers House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Hidden Item North of Lower Left Pair of Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Hidden Item North of Middle Pair of Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Item Above Hikers House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Item Far East of Hikers House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Item Southeast of Hikers House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Skier Bjorn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 North/Skier Lexie": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Ace Trainer Dalton": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Hidden Item Above SW Group of Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Hidden Item North of Lower Right Pair of Trees": {
+      "level": 7,
+      "available": 0
+    },
+    "@Route 217 South/Hidden Item in Corner of SW Group of Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Hidden Item in South in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Item in Center Between Tree Pairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Item in South Far Below Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Ninja Boy Ethan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Ninja Boy Matthew": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/SE Hidden Item Between Ninja Boy and Skier": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/SE Item Between Ninja Boy and Skier": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Skier Madison": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 217 South/Skier Shawn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/East - Fisherman Luc": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/East - Fisherman Miguel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/East - Item Below Fisherman": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/East - Item in Northeast Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/East - Item on Pier": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 218/Gate to Canalave - Item from Dawn or Lucas Father": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/West - Guitarist Tony": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 218/West - Sailor Skyler": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 219/Hidden Item on Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 219/Item on Shore": {
+      "level": 6,
+      "available": 1
+    },
+    "@Route 219/Tuber Mariel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 219/Tuber Trenton": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Hidden Item in Southwest Rock Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Item on Shallow Water": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Lower Item on First Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Adrian": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Claire": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Erica": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Erik": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Jessica": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Katelyn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Swimmer Vincent": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 220/Upper Item on First Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Ace Trainer Jake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Ace Trainer Shannon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Collector Ivan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Fisherman Cory": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Hidden Item Near House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Hidden Item in East Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Item Between Grass Patches on Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Item Between Grass Patches on Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Item Next to House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Item on Corner of Land": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Left Hidden Item in South Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Middle Hidden Item in South Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Right Hidden Item in South Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Swimmer Dillon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 221/Swimmer Vanessa": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Beauty Nicola": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Fisherman Alec": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Fisherman Brett": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Fisherman Cole": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Fisherman George": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Gift from Rich Boy Above Pikachu House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item Below First Rock on Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item Between Fishermen": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item in Front of Pikachu House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item in Grass Below Fence on the Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item in Grass Below Fence on the Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item in Grass Below SE Fence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Hidden Item in Northern Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Item Behind Cut Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Item Next to Pikachu House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Item in Grass Below Fence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Item on Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Poke Kid Janet": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Policeman Thomas": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Rich Boy Trey": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Sailor Luther": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Sailor Marc": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Tuber Conner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 222/Tuber Holly": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Hidden Item to Left of Sailor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Item Behind Sailor": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Northeast Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Northwest Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Sailor Zachariah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Swimmer Cassandra": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Swimmer Crystal": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Swimmer Francisco": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Swimmer Gabrielle": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Swimmer Troy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 North/Swimmer Wesley": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Hidden Item on First Islet": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Item Surrounded by West Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Swimmer Aubree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Swimmer Colton": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Swimmer Miranda": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Swimmer Oscar": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Swimmer Paige": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 223 South/Swimmer Ricardo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Ace Trainer Jamie": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Black Belt Carl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Bottom Left Item on Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Dragon Tamer Hayden": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Hidden Item Below Berry Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Hidden Item on Near SE Rock on Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Hidden Item on North Side of Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Hidden Item on Rock in NE Corner of Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Hidden Item on Southwest Area of Beach": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Item at Waters End West of Berry Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Item in Grass Outside Victory Road": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Item in Northern Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Ruin Maniac Larry": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 East/Top Right Item on Island": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Ace Trainer Ruben": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Hidden Item Outside Victory Road Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Hidden Item at Top of Grass Outside Victory Road": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Item in NW Corner Between Two Psychics": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Item on Waters Edge South of Victory Road Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Psychic Brittney": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Psychic Maxwell": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 224 West/Veteran Armando": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Ace Trainer Deanna": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Ace Trainer Quinn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Ace Trainer Rodolfo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Bird Keeper Audrey": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Dragon Tamer Geoffrey": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Gift from Man in House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Hidden Item Between Two Bridges Below An Ace Trainer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Hidden Item in Center of Northernmost Grass Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Hidden Item in Corner of Grass Below House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Hidden Item in Grass NE in Bridge Section": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item Across Lake Above House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item Behind Cut Trees Near Trainer Trio": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item Behind Cut Trees Next to House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item SW in Bridge Section": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item West of Bridge Section": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item in Grass Corner on North Side": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item on Northern Rock Climb Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Item on SW Hill": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Psychic Daisy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Ranger Ashlee": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 225/Ranger Dwayne": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Ace Trainer Graham": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Bird Keeper Geneva": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Dragon Tamer Stanley": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Hidden Item in Tree Gap North of Meisters House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Hidden Item on Beach Below Rock Climb Area": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Hidden Item on Bottom Right of Grassy Plateau Near Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Hidden Item on Left Side of Grassy Plateau Near Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Hidden Item on Top Right of Grassy Plateau Near Lake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Item in SW Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Item on Ledge Below Ace Trainers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Item on Ledge Below Berry Patch": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Swimmer Lydia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 226/Swimmer Wade": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Ace Trainer Mikayla": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Ace Trainer Saul": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Black Belt Griffin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Hidden Item Northeast of West Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Hidden Item on Rock West of Grass on Ledges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Item Across from Ace Trainer on Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Item By Grass on Ledges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Item Next to East Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 227/Ranger Felicia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Ace Trainer Jose": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Ace Trainer Meagan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Ace Trainer Moira": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Black Belt Davon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Dragon Tamer Keegan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Hidden Item Above Rock Peak Ruins Left Bike Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Hidden Item By North Trainer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Hidden Item in Grass West of Move Tutors House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Hidden Item in SE Corner by Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Hidden Item in SW Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Hidden Item on Small Rock Near Two-Tree Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Item Across Bike Rail Above Vents": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Item Behind Breakable Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Item Northeast of Move Tutors House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Item Southwest of Two Trainers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Item in Northernmost Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Psychic Corbin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Ranger Krista": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Ranger Kyler": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Rock Peak Ruins - Hidden Item Near Top Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 228/Rock Peak Ruins - Item in Center": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Ace Trainer Dana": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Ace Trainer Felix": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Ace Trainer Sandra": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/First Gift from Nugget Man": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Hidden Item Southwest of Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Item Northeast of Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Item in Center Behind Cut Tree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Item in NE Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Ranger Deshawn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 229/Second Gift from Nugget Man": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Hidden Island on Island North Side": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Hidden Item on Island East Side Behind Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Item on Island East Side": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Item on Island West Side": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Swimmer Glenn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Swimmer Joanna": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Swimmer Kurt": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Swimmer Mallory": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Swimmer Sam": {
+      "level": 0,
+      "available": 1
+    },
+    "@Route 230/Swimmer Sophia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sandgem Town/Item from Prof Rowan (Outside)": {
+      "level": 6,
+      "available": 1
+    },
+    "@Sandgem Town/Lab - First Item from Prof Oak": {
+      "level": 3,
+      "available": 1
+    },
+    "@Sandgem Town/Lab - Item from Prof Rowan": {
+      "level": 6,
+      "available": 1
+    },
+    "@Sandgem Town/Lab - Item from Prof Rowan (After Regional Dex)": {
+      "level": 3,
+      "available": 1
+    },
+    "@Sandgem Town/Pokemon Center Basement - Item from Teala": {
+      "level": 6,
+      "available": 1
+    },
+    "@Sandgem Town/Sandgem Town Fly Unlock": {
+      "level": 6,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Ace Trainer Alicia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Ace Trainer Anton": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Ace Trainer Brenna": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Ace Trainer Isaiah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Ace Trainer Savannah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Ace Trainer Sergio": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Badge from Candice": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Gift from Candice": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Gym - Leader Candice": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Hidden Item Against Trees East of Gym": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Item Below Crane": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint City/Snowpoint City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint Temple/B1F - Bottom Right Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint Temple/B3F - Bottom Left Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint Temple/B3F - Hidden Item on Rock Between Staircases": {
+      "level": 0,
+      "available": 1
+    },
+    "@Snowpoint Temple/B4F - Item Past Ice Tile": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/2F - Unown File !": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/2F - Unown File ?": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Gift for Lending Defog to Hiker": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Hidden Item Down Top Left Staircase": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Unown File A": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Unown File B": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Unown File C": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Unown File D": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B1F - Unown File Z": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B2F - Ruin Maniac Karl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B2F - Unown File E": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B2F - Unown File F": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B2F - Unown File G": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B2F - Unown File H": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B2F - Unown File Y": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Hidden Item Down Bottom Left Staircase": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File I": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File J": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File K": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File L": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File Q": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File R": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File V": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B3F - Unown File X": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B4F - Unown File M": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B4F - Unown File N": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B4F - Unown File S": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B4F - Unown File T": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B4F - Unown File W": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B5F - Hidden Item Down Bottom Right Staircase": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B5F - Unown File O": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/B5F - Unown File P": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/Friendship Room - Bottom Left Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/Friendship Room - Bottom Right Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/Friendship Room - Top Left Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/Friendship Room - Top Right Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Ruins/Friendship Room - Unown File U": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Clifftop Item from Maniac Tunnel Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Hidden Item in Northeast Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Item from Man After Leaving a Pokemon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Item from Ruin Maniac": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Item from Woman in Far East House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Item on East Ledges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Solaceon Town/Solaceon Town Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Abel": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Jasmin": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Kassandra": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Keenan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Monique": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Natasha": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Skylar": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Ace Trainer Stefan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Bird Keeper Krystal": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Black Belt Jarrett": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Black Belt Ray": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Dragon Tamer Drake": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Dragon Tamer Kenny": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item Down SW Rock Climb Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item on Center East Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item on Central West Wall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item on NE Hill": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item on Rock Next to Center Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item on Rock in NW Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Hidden Item to Left of SE Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item Below West Trainers Past Strength Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item in Central Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item in East Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item in NE Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item in SE Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item in SW Pit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item on Ledge Above Old Man": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Item on Top of Central Rock Climb Hill": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Psychic Chelsey": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Psychic Sterling": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Cavern - Veteran Harlan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Exterior - Dragon Tamer Darien": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Exterior - Item in Top Right Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/Exterior - Item on Southwest Hill": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - Commander Jupiter": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - Commander Mars": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - Hidden Item Behind NE Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - NE Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - NW Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - SE Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Stark Mountain/First Room - SW Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/First Item from Developer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Ace Trainer Destiny": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Ace Trainer Zachery": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Badge from Volkner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Gift from Volkner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Guitarist Jerry": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Guitarist Lonnie": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Guitarist Preston": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Leader Volkner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - Poke Kid Meghan": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - School Kid Forrest": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Gym - School Kid Tiera": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Hidden Item Near Sunyshore Market": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Hidden Item in Front of Vista Lighthouse": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Item Down Stairs Behind Vista Lighthouse": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Item from Jasmine": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Item in Lighthouse": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Second Item from Developer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Sunyshore City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Sunyshore City/Third Item from Developer": {
+      "level": 0,
+      "available": 1
+    },
+    "@Survival Area/Gift from Man in Southern House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Survival Area/Hidden Item in Corner of SW Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Survival Area/Item Behind Poke Mart": {
+      "level": 0,
+      "available": 1
+    },
+    "@Survival Area/Item to Left of Move Tutors House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Survival Area/Rival": {
+      "level": 0,
+      "available": 1
+    },
+    "@Survival Area/Survival Area Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Twinleaf Town/Hidden Item in Pond": {
+      "level": 0,
+      "available": 1
+    },
+    "@Twinleaf Town/Item from Mom": {
+      "level": 6,
+      "available": 1
+    },
+    "@Twinleaf Town/Item from Mom (After Defeating Champion)": {
+      "level": 0,
+      "available": 1
+    },
+    "@Twinleaf Town/Item from Mom (After Visiting Rowan)": {
+      "level": 6,
+      "available": 1
+    },
+    "@Twinleaf Town/Item from Rivals Mom": {
+      "level": 6,
+      "available": 1
+    },
+    "@Twinleaf Town/Item in Player's Bedroom": {
+      "level": 6,
+      "available": 1
+    },
+    "@Twinleaf Town/Twinleaf Town Fly Unlock": {
+      "level": 6,
+      "available": 1
+    },
+    "@Valley Windworks/Building - Commander Mars": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Building - Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Building - Galactic Grunt 3": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Building - Item from Scientist After Defeating Mars": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/East Item Ball": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Hidden Item Beyond Fence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Item Behind Windworks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valley Windworks/Item Beyond Fence": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Bottom Item After Rock Climb Ledges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Galactic Grunt": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Gift from Locked Out Woman": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Hidden Item After Rock Climbing from Route 213": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Hidden Item in Corner of Route 222s NW Trees": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Hidden Item in Upper Corner of Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Item in Grass": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Second Item from Cynthia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Valor Lakefront/Top Item After Rock Climb Ledges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Accessory from Massage Girl": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Department Store 1F - Accessory from Socialite": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Department Store 2F - Item from Clerk": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Department Store 5F - Gift from Two Buff Guys Standing Side by Side": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Galactic Grunt 1": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Galactic Grunt 2": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gift from Roughneck Near Gym": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Badge from Maylene": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Black Belt Colby": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Black Belt Darren": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Black Belt Jeffery": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Black Belt Rafael": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Gift from Maylene": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Gym - Leader Maylene": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Hidden Item Between Trees and Dept. Store": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Hidden Item in Corner of Galactic Warehouses": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Hidden Item in Pit With Two Meteorites": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Item Between Galactic Warehouses": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Item Next to Galactic Building": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Item from Clown in House": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Item on Rock Climb Platform": {
+      "level": 0,
+      "available": 1
+    },
+    "@Veilstone City/Veilstone City Fly Unlock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Ace Trainer Mariah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Bird Keeper Hana": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Black Belt Miles": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Dragon Tamer Clinton": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - First Item on Left": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Hidden Item Before First Staircase to 2F": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Hidden Item Between Black Belt and Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Hidden Item on Rock Climb Hill Before Northern 2F Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Item Across Bridge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Item Down Rock-Filled Path": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Item from Southern B1F Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Item in Front of Foggy Basement Entrance": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Psychic Bryce": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/1F - Veteran Edgar": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Ace Trainer Omar": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Ace Trainer Sydney": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Double Team Al And Kay": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Hidden Item Between Ace Trainer and Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Hidden Item in SE Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Item Above Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Item from Northern 1F Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Item in NE": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - NW Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/2F - Veteran Clayton": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Ace Trainer Henry": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Double Team Jo And Pat": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Dragon Tamer Ondrej": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Hidden Item in Front of North Stairs": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Hidden Item on Rock Below Corner of Water": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Item in Bottom Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Item in Top Right": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Item on Ledge": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/B1F - Psychic Valencia": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Ace Trainer Arthur": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Ace Trainer Brandi": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Ace Trainer Clarice": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Ace Trainer Micah": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Bird Keeper Autumn": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Black Belt Eddie": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Black Belt Willie": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Dragon Tamer Joe": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Hidden Item Before Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Hidden Item in Bottom Right of Rock Maze": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Hidden Item in Top Middle of Rock Maze": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Hidden Item in Top Right Corner of SW Pool": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Hidden Item on Center Rock Below North Pool": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Item Above Stairs to Left of Exit": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Item in Bottom Right Corner of SW Pool": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - NW Strength Boulders Bottom Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - NW Strength Boulders Top Item": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Psychic Deandre": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Psychic Desiree": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Psychic Kendra": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Psychic Landon": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Veteran Brenden": {
+      "level": 0,
+      "available": 1
+    },
+    "@Victory Road/Side Cave B1F - Veteran Terrell": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Camper Diego": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Camper Parker": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Collector Terry": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hidden Item South of Hikers": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hidden Item in Center Boulder": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hidden Item in Corner With Breakable Rock": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hidden Item in Rock Below Picnicker on East Side": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hidden Item in Rock Next to Mira": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hidden Item in Southeast Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hiker Lorenzo": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Hiker Reginald": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Item Next to Five Rocks": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Item in Northwest Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Item in Southwest Corner": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Lass Cassidy": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Picnicker Ana": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Picnicker Tori": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Ruin Maniac Gerald": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/1F - Youngster Wayne": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/B1F - Hidden Item Against Northwest Wall": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/B1F - Hidden Item in Rock Before First Bike Slope": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/B1F - Item After Four Bike Jumps": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/B1F - Item Between Bike Bridges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/B1F - Item Next to Bike Ramp on Ledges": {
+      "level": 0,
+      "available": 1
+    },
+    "@Wayward Cave/Final Room - Item": {
+      "level": 0,
+      "available": 1
+    }
+  }
+}

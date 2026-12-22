@@ -14,6 +14,7 @@ use serde_json::Value;
 use crate::ap::protocol::{ClientMessage, GameData};
 use crate::ap::session::{HandlerEvent, Session};
 use crate::engine::PackEngine;
+use crate::lua::archipelago::SessionInfo;
 
 /// The prefix of the PopTracker dump line.
 pub const POPTRACKER_MARKER: &str = "AMETHYST_DUMP ";
@@ -32,28 +33,17 @@ pub struct Dump {
 }
 
 impl Dump {
-    /// Every unique `@` code of the pack's `LOCATION_MAPPING` global, resolved like
-    /// `Tracker:FindObjectForCode`.
+    /// Settles the engine ([`PackEngine::settle`]), then resolves every unique `@` code of
+    /// [`PackEngine::location_mapping`] like `Tracker:FindObjectForCode`.
     pub fn of(engine: &PackEngine) -> Result<Dump, String> {
-        let codes: Option<Vec<String>> = engine
-            .lua()
-            .load(
-                r#"if type(LOCATION_MAPPING) ~= "table" then return nil end
-                local out = {}
-                for _, list in pairs(LOCATION_MAPPING) do
-                    for _, code in ipairs(list) do
-                        if type(code) == "string" and code:sub(1, 1) == "@" then
-                            out[#out + 1] = code
-                        end
-                    end
-                end
-                return out"#,
-            )
-            .eval()
-            .map_err(|e| format!("reading LOCATION_MAPPING: {e}"))?;
-        let codes = codes.ok_or("the pack defines no LOCATION_MAPPING table")?;
-        let sections = codes
-            .into_iter()
+        engine.settle();
+        let mapping = engine
+            .location_mapping()
+            .map_err(|e| format!("reading LOCATION_MAPPING: {e}"))?
+            .ok_or("the pack defines no LOCATION_MAPPING table")?;
+        let sections = mapping
+            .into_values()
+            .flatten()
             .map(|code| {
                 let s = engine.section_for_code(&code).map(|s| Section {
                     level: s.level as i64,
@@ -82,7 +72,7 @@ impl Dump {
     }
 }
 
-/// Runs one server text frame through `session` and `engine`: the slot is set before its
+/// Runs one server text frame through `session` and `engine`: the session is set before its
 /// `Clear` is dispatched, every event goes to the pack's handlers, and the packets to send are
 /// the session's plus what the handlers queued (`Get`/`SetNotify`).
 pub fn step(
@@ -91,8 +81,8 @@ pub fn step(
     frame: &str,
 ) -> Result<Vec<ClientMessage>, String> {
     let mut out = session.handle_frame(frame, |s, ev| {
-        if let (HandlerEvent::Clear(_), Some(slot)) = (ev, s.slot()) {
-            engine.set_slot(slot.team, slot.slot);
+        if let (HandlerEvent::Clear(_), Some(info)) = (ev, SessionInfo::of(s)) {
+            engine.set_session(info);
         }
         engine.dispatch(ev);
     })?;
@@ -193,8 +183,9 @@ mod tests {
                 "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
                 GAME: {"item_name_to_id": {"Sword": 100}, "location_name_to_id": {"Chest": 7},
                     "checksum": "e1"}}}}]),
-            json!([{"cmd": "Connected", "team": 0, "slot": 4, "players": [],
-                "missing_locations": [], "checked_locations": [7],
+            json!([{"cmd": "Connected", "team": 0, "slot": 4,
+                "players": [{"team": 0, "slot": 4, "alias": "Pal", "name": "P"}],
+                "missing_locations": [9, 8], "checked_locations": [7],
                 "slot_info": {"4": {"name": "P", "game": GAME, "type": 1, "group_members": []}},
                 "slot_data": {"goal": 1, "list": [1, 2, 3, 4], "ratio": 0.5}},
                 {"cmd": "ReceivedItems", "index": 0, "items": [{"item": 100, "location": 7, "player": 4}]}]),
@@ -274,6 +265,64 @@ mod tests {
         assert_eq!(replayed.snapshot(), live.snapshot());
     }
 
+    fn eval<T: mlua::FromLuaMulti>(e: &PackEngine, code: &str) -> T {
+        e.lua().load(code).eval().unwrap()
+    }
+
+    #[test]
+    fn replayed_connected_gives_the_archipelago_api_the_session() {
+        let e = engine();
+        let frames = live_frames().join("\n");
+        let dp = json!({GAME: {"item_name_to_id": {"Sword": 100},
+            "location_name_to_id": {"Chest": 7}, "checksum": "e1"}})
+        .to_string();
+        replay(&e, &frames, &dp, &temp_dir("session")).unwrap();
+        let got: (String, String, String, String, String) = eval(
+            &e,
+            r#"local p = Archipelago.PlayerNumber
+            return Archipelago:GetPlayerGame(p), Archipelago:GetPlayerAlias(p),
+                Archipelago:GetItemName(100, Archipelago:GetPlayerGame(p)),
+                Archipelago:GetItemName(5, "Pokemon Minipack"), Archipelago.Seed"#,
+        );
+        assert_eq!(
+            got,
+            (
+                GAME.into(),
+                "Pal".into(),
+                "Sword".into(),
+                "Unknown".into(),
+                "1".into()
+            )
+        );
+    }
+
+    #[test]
+    fn checked_and_missing_locations_follow_room_updates() {
+        let e = engine();
+        let mut s = Session::new("P", "secret", "u", temp_dir("rooms"));
+        let mut frames = live_frames();
+        frames.push(json!([{"cmd": "RoomUpdate", "checked_locations": [8]}]).to_string());
+        frames.push(json!([{"cmd": "RoomUpdate", "checked_locations": [9, 8]}]).to_string());
+        let read = |e: &PackEngine| -> (Vec<i64>, Vec<i64>) {
+            eval(
+                e,
+                "return Archipelago.CheckedLocations, Archipelago.MissingLocations",
+            )
+        };
+        assert_eq!(read(&e), (vec![], vec![]), "before Connected");
+        for f in &frames {
+            step(&mut s, &e, f).unwrap();
+            if let Some(slot) = s.slot() {
+                let want = (
+                    slot.checked.iter().copied().collect(),
+                    slot.missing.iter().copied().collect(),
+                );
+                assert_eq!(read(&e), want, "after {f}");
+            }
+        }
+        assert_eq!(read(&e), (vec![7, 8, 9], vec![]));
+    }
+
     #[test]
     fn replay_without_connected_fails() {
         let frames = live_frames()[..1].join("\n");
@@ -312,6 +361,60 @@ mod tests {
         );
         e.lua().load("LOCATION_MAPPING = nil").exec().unwrap();
         assert!(Dump::of(&e).is_err());
+    }
+
+    /// The PopTracker override block prints, after 3 s idle, a line `expected` reads back as
+    /// exactly `Dump::of`. Celeste maps an id to one code string instead of a list.
+    #[test]
+    fn dump_lua_line_parses_and_matches_dump_of() {
+        let e = engine();
+        e.lua()
+            .load(
+                r#"LOCATION_MAPPING[3] = "@Overworld/Cave/Chest"
+                LOCATION_MAPPING[4] = "@Str/Only"
+                OUT = {}
+                print = function(s) OUT[#OUT + 1] = s end"#,
+            )
+            .exec()
+            .unwrap();
+        e.lua()
+            .load(include_str!("../../tools/poptracker-dump/dump.lua"))
+            .exec()
+            .unwrap();
+        e.run_frames(5.0);
+        let out = || e.lua().load("return OUT").eval::<Vec<String>>().unwrap();
+        assert!(out().is_empty(), "no dump before any event");
+        e.dispatch(&HandlerEvent::Clear(json!({"list": [1]})));
+        e.run_frames(2.0);
+        assert!(out().is_empty(), "no dump before 3 s idle");
+        e.run_frames(1.0);
+        let lines = out();
+        assert_eq!(lines.len(), 1);
+        assert!(lines[0].starts_with(r#"AMETHYST_DUMP {"_VERSION":"Lua 5.3","PlayerNumber":-1,"#));
+        let d = Dump::from_poptracker_log(&lines[0]).unwrap();
+        assert!(d.sections.contains_key("@Str/Only"));
+        assert_eq!(d, Dump::of(&e).unwrap());
+    }
+
+    // Celeste's `CanAccess` only knows its levels after a RunScriptAsync callback.
+    #[test]
+    fn dump_of_settles_async_scripts_first() {
+        let e = engine();
+        e.lua()
+            .load(
+                r#"assert(ScriptHost:LoadScript("scripts/async/logic.lua"))
+                LOCATION_MAPPING = { [1] = "@Async/Open" }"#,
+            )
+            .exec()
+            .unwrap();
+        let d = Dump::of(&e).unwrap();
+        assert_eq!(
+            d.sections["@Async/Open"],
+            Some(Section {
+                level: 6,
+                available: 1
+            })
+        );
     }
 
     #[test]

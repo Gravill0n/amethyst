@@ -67,6 +67,26 @@ export const ConnState = z.discriminatedUnion("kind", [
 ]);
 export type ConnState = z.infer<typeof ConnState>;
 
+/** Your slot's pack engine (room.rs `SlotLogic`). `in_logic`: missing locations at `Normal`;
+ * `errors`: how many errors the pack logged (a pack that maps nothing is `NoPack`). */
+export const SlotLogic = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("Loading") }),
+	z.object({
+		kind: z.literal("Ready"),
+		detail: z.object({
+			in_logic: z.int(),
+			pack: z.string(),
+			errors: z.int(),
+		}),
+	}),
+	z.object({
+		kind: z.literal("NoPack"),
+		detail: z.object({ errors: z.int() }),
+	}),
+	z.object({ kind: z.literal("Failed"), detail: z.string() }),
+]);
+export type SlotLogic = z.infer<typeof SlotLogic>;
+
 export const SlotRow = z.object({
 	name: z.string(),
 	game: z.string(),
@@ -77,6 +97,8 @@ export const SlotRow = z.object({
 	goal_status: z.int().nullable(),
 	/** Unix ms of the slot's last item send (self-finds included), null until seen. */
 	last_sent: z.int().nullable(),
+	/** Your slots' logic; null for the others'. */
+	logic: SlotLogic.nullable(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
 
@@ -100,6 +122,70 @@ export const Overview = z.object({
 	slots: z.array(SlotRow),
 });
 export type Overview = z.infer<typeof Overview>;
+
+/** A slot's saved pack choice (room.rs `SlotChoice`); also `set_slot_pack`'s argument. */
+export const PackChoice = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("Auto") }),
+	z.object({ kind: z.literal("None") }),
+	z.object({
+		kind: z.literal("Pack"),
+		detail: z.object({ uid: z.string(), variant: z.string() }),
+	}),
+]);
+export type PackChoice = z.infer<typeof PackChoice>;
+
+/** pack/rules.rs `AccessibilityLevel`. */
+export const AccessibilityLevel = z.enum([
+	"None",
+	"Partial",
+	"Inspect",
+	"SequenceBreak",
+	"Normal",
+	"Cleared",
+]);
+export type AccessibilityLevel = z.infer<typeof AccessibilityLevel>;
+
+/** One of your slots, for its page (room.rs `SlotDetail`). */
+export const SlotDetail = z.object({
+	name: z.string(),
+	game: z.string(),
+	logic: SlotLogic,
+	/** The pack the slot runs; null with none. */
+	pack: z
+		.object({
+			uid: z.string(),
+			name: z.string(),
+			version: z.string(),
+			variant: z.string(),
+		})
+		.nullable(),
+	choice: PackChoice,
+	/** The folders searched for packs. */
+	pack_dirs: z.array(z.string()),
+	/** The pack's first errors (at most 20). */
+	errors: z.array(z.string()),
+	/** Received items grouped by name, sorted by name. */
+	items: z.array(z.object({ name: z.string(), count: z.int() })),
+	/** Missing locations sorted by name; `level` is null without a pack level for it. */
+	missing: z.array(
+		z.object({
+			id: z.int(),
+			name: z.string(),
+			level: AccessibilityLevel.nullable(),
+		}),
+	),
+});
+export type SlotDetail = z.infer<typeof SlotDetail>;
+
+/** An installed pack (pack/catalog.rs `PackInfo`); `variants` are its `ap` ones, in manifest order. */
+export const PackInfo = z.object({
+	uid: z.string(),
+	name: z.string(),
+	game_name: z.string(),
+	version: z.string(),
+	variants: z.array(z.object({ uid: z.string(), display_name: z.string() })),
+});
+export type PackInfo = z.infer<typeof PackInfo>;
 
 // ap/print.rs: `flags` and `mine` are omitted when unset.
 export const ChatPart = z.object({
@@ -280,6 +366,23 @@ export async function disconnectRoom(): Promise<void> {
 /** Null when no room is active. */
 export async function getOverview(): Promise<Overview | null> {
 	return Overview.nullable().parse(await invoke("get_overview"));
+}
+
+/** One of your slots in the active room; null for others' slots or with no active room. */
+export async function getSlot(name: string): Promise<SlotDetail | null> {
+	return SlotDetail.nullable().parse(await invoke("get_slot", { name }));
+}
+
+export async function listPacks(): Promise<PackInfo[]> {
+	return z.array(PackInfo).parse(await invoke("list_packs"));
+}
+
+/** Saves the slot's pack choice and restarts the room. */
+export async function setSlotPack(
+	name: string,
+	choice: PackChoice,
+): Promise<void> {
+	await invoke("set_slot_pack", { name, choice });
 }
 
 export function onOverview(cb: (o: Overview) => void): Promise<UnlistenFn> {

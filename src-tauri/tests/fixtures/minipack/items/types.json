@@ -1,0 +1,27 @@
+[
+  { "name": "Hearts", "type": "consumable", "codes": "heart", "min_quantity": 1, "max_quantity": 5, "initial_quantity": 9, "increment": 2 },
+  { "name": "Arrows", "type": "consumable", "codes": "arrow" },
+  { "name": "Marker", "type": "static", "img": "images/marker.png", "codes": "marker" },
+  {
+    "name": "Boots",
+    "type": "progressive_toggle",
+    "initial_active_state": true,
+    "stages": [{ "codes": "boots" }, { "codes": "fast_boots", "inherit_codes": false }]
+  },
+  { "name": "Left Grab", "type": "toggle", "codes": "l_grab" },
+  { "name": "Right Grab", "type": "toggle", "codes": "r_grab", "initial_active_state": true },
+  {
+    "name": "Grabs",
+    "type": "composite_toggle",
+    "item_left": "l_grab",
+    "item_right": "r_grab",
+    "codes": "grab",
+    "images": [
+      { "left": false, "right": false, "img": "images/grab0.png" },
+      { "left": true, "right": false, "img": "images/grab1.png" },
+      { "left": false, "right": true, "img": "images/grab2.png" },
+      { "left": true, "right": true, "img": "images/grab3.png" }
+    ]
+  },
+  { "name": "Badge", "type": "toggle_badged", "codes": "badge" }
+]

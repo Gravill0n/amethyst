@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Async",
+    "sections": [
+      { "name": "Open", "access_rules": ["^$CanAccess|Open"] },
+      { "name": "Gated", "access_rules": ["^$CanAccess|Gated"] }
+    ]
+  }
+]

@@ -16,7 +16,7 @@ use std::collections::BTreeSet;
 use super::locations::{Locations, RuleGroup, TokenKind};
 
 /// PopTracker's `AccessibilityLevel` enum, with its Lua values.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize)]
 pub enum AccessibilityLevel {
     #[default]
     None = 0,
@@ -299,7 +299,7 @@ mod tests {
 
     fn setup() -> (Locations, Levels) {
         let mut locs = Locations::default();
-        locs.add_json(JSON).unwrap();
+        locs.add_json(&serde_json::from_str(JSON).unwrap()).unwrap();
         let i = locs.find_section("L/cleared").unwrap();
         locs.sections[i].set_available_chest_count(0);
         let lv = compute(&locs, &mut fake());
@@ -386,8 +386,10 @@ mod tests {
     #[test]
     fn empty_group_is_always_met() {
         let mut locs = Locations::default();
-        locs.add_json(r#"[{ "name": "A", "access_rules": [[], "lamp"], "sections": [{}] }]"#)
-            .unwrap();
+        locs.add_json(
+            &serde_json::json!([{ "name": "A", "access_rules": [[], "lamp"], "sections": [{}] }]),
+        )
+        .unwrap();
         let lv = compute(&locs, &mut fake());
         assert_eq!(lv.location(0), Level::Normal);
     }

@@ -5,7 +5,9 @@
 //! case-insensitive and the first loaded item that can provide a code wins;
 //! watches fire synchronously, in registration order, after an item's state
 //! actually changed (or, under `Tracker.BulkUpdate`, when it is switched off), with the
-//! watched code as the only argument.
+//! watched code as the only argument (a `"*"` watch matches every item and gets its codes).
+//! Section-changed handlers fire the same way after a section's cleared count or
+//! highlight changed; frame handlers run on [`run_frames`].
 //! `FindObjectForCode` sends `@` codes only to locations (`@loc/sec` first, then
 //! `@loc`) and other codes only to items.
 //! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
@@ -18,10 +20,11 @@ use mlua::{
     Value, Variadic,
 };
 
+use super::luaitem::{self, LuaItemRef};
 use super::{bind, record_unimplemented, record_used, report_error, stub};
 use crate::engine::{SectionState, Snapshot};
 use crate::pack::Pack;
-use crate::pack::items::{Item, parse_items};
+use crate::pack::items::{Item, ItemType, parse_items};
 use crate::pack::locations::Locations;
 use crate::pack::rules::{self, AccessibilityLevel, Env, Levels};
 
@@ -29,6 +32,8 @@ use crate::pack::rules::{self, AccessibilityLevel, Env, Levels};
 struct TrackerState {
     pack: Pack,
     items: Vec<Item>,
+    /// Composite toggles and their left/right part items (indices into `items`).
+    composites: Vec<(usize, [Option<usize>; 2])>,
     locations: Locations,
     watches: Vec<Watch>,
     levels: Levels,
@@ -40,17 +45,49 @@ struct TrackerState {
     /// (logic needs no deferral, it is lazy anyway).
     bulk_update: bool,
     /// Items changed during a bulk update, in change order (duplicates kept until replay).
-    bulk_items: Vec<usize>,
+    bulk_items: Vec<ItemKey>,
     /// `bulk_items` are being replayed; a nested `BulkUpdate = false` is then a no-op.
     replaying: bool,
     /// `Tracker.AllowDeferredLogicUpdate`; stored only (logic is lazy).
     allow_deferred_logic_update: bool,
+    /// Section `.Highlight` values other than `Highlight.None` (0), by section index.
+    highlights: HashMap<usize, i64>,
+    /// Sections changed during a bulk update, in change order (replayed without dedup).
+    bulk_sections: Vec<usize>,
+    /// `ScriptHost:AddOnFrameHandler` handlers, in registration order.
+    frame_handlers: Vec<Handler>,
+    /// `ScriptHost:AddOnLocationSectionChangedHandler` handlers, in registration order.
+    section_handlers: Vec<Handler>,
+}
+
+/// A JSON item (index into `TrackerState::items`) or a LuaItem (index in [`luaitem`]).
+#[derive(Clone, Copy, PartialEq)]
+enum ItemKey {
+    Json(usize),
+    Lua(usize),
+}
+
+/// Callbacks are kept as any value: PopTracker's LuaRef accepts nil too (it fails when called).
+struct Handler {
+    name: String,
+    callback: Value,
 }
 
 struct Watch {
     name: String,
     code: String,
-    callback: Function,
+    callback: Value,
+}
+
+/// Calls a stored callback, failing like `lua_pcall` on a value that isn't a function.
+fn call_ref(callback: &Value, args: impl mlua::IntoLuaMulti) -> Result<()> {
+    match callback {
+        Value::Function(f) => f.call(args),
+        v => Err(mlua::Error::runtime(format!(
+            "attempt to call a {} value",
+            v.type_name()
+        ))),
+    }
 }
 
 /// Binds the item API onto the (guarded) `Tracker` and `ScriptHost` globals.
@@ -58,14 +95,11 @@ struct Watch {
 pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     // PopTracker: on for `ap` variants of packs targeting the latest version.
     // ponytail: ignores settings.json `allow_deferred_logic_update` and `target_poptracker_version`; the value changes nothing here.
-    let allow_deferred_logic_update = pack
-        .manifest
-        .variants
-        .iter()
-        .any(|v| v.uid == pack.variant && v.is_ap());
+    let allow_deferred_logic_update = pack.is_ap();
     lua.set_app_data(TrackerState {
         pack,
         items: Vec::new(),
+        composites: Vec::new(),
         locations: Locations::default(),
         watches: Vec::new(),
         levels: Levels::default(),
@@ -75,13 +109,30 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         bulk_items: Vec::new(),
         replaying: false,
         allow_deferred_logic_update,
+        highlights: HashMap::new(),
+        bulk_sections: Vec::new(),
+        frame_handlers: Vec::new(),
+        section_handlers: Vec::new(),
     });
+    luaitem::install(lua)?;
     let g = lua.globals();
     let levels = lua.create_table()?;
     for (name, level) in AccessibilityLevel::ALL {
         levels.raw_set(name, level as i64)?;
     }
     g.raw_set("AccessibilityLevel", levels)?;
+    // PopTracker v0.35.4 src/core/locationsection.h:12-18, src/poptracker.cpp:1364-1370.
+    let highlight = lua.create_table()?;
+    for (name, n) in [
+        ("Avoid", -1),
+        ("None", 0),
+        ("NoPriority", 1),
+        ("Unspecified", 2),
+        ("Priority", 3),
+    ] {
+        highlight.raw_set(name, n)?;
+    }
+    g.raw_set("Highlight", highlight)?;
     let tracker: Table = g.get("Tracker")?;
     bind_props(lua, &tracker)?;
     let api = |key, f| bind(lua, &tracker, "Tracker", key, f);
@@ -96,15 +147,18 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         "AddLayouts",
         lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
     )?;
+    // PopTracker asks the user before opening an https link; we never open links.
+    api(
+        "OpenLink",
+        lua.create_function(|_, _: Variadic<Value>| Ok(false))?,
+    )?;
     api(
         "UiHint",
         lua.create_function(|_, _: Variadic<Value>| Ok(()))?,
     )?;
     api(
         "ProviderCountForCode",
-        lua.create_function(|lua, (_, code): (Value, String)| {
-            Ok(provider_count(&state(lua).items, &code))
-        })?,
+        lua.create_function(|lua, (_, code): (Value, String)| Ok(provider_count(lua, &code)))?,
     )?;
     api(
         "FindObjectForCode",
@@ -123,21 +177,63 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
             }
             let item = st.items.iter().position(|i| i.can_provide(&code));
             drop(st);
-            item.map(ItemRef).into_lua(lua)
+            if let Some(i) = item {
+                return ItemRef(i).into_lua(lua);
+            }
+            luaitem::find(lua, &code).map(LuaItemRef).into_lua(lua)
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
-    bind(
-        lua,
-        &script_host,
-        "ScriptHost",
-        "AddWatchForCode",
-        lua.create_function(add_watch)?,
+    let host = |key, f| bind(lua, &script_host, "ScriptHost", key, f);
+    host("AddWatchForCode", lua.create_function(add_watch)?)?;
+    host(
+        "AddOnFrameHandler",
+        lua.create_function(|lua, (_, name, callback): (Value, String, Value)| {
+            add_handler(&mut state(lua).frame_handlers, name, callback)
+        })?,
+    )?;
+    host(
+        "AddOnLocationSectionChangedHandler",
+        lua.create_function(|lua, (_, name, callback): (Value, String, Value)| {
+            add_handler(&mut state(lua).section_handlers, name, callback)
+        })?,
     )
 }
 
-/// Serves `Tracker.BulkUpdate` and `Tracker.AllowDeferredLogicUpdate` from the state,
-/// ahead of the unimplemented guard. Other new keys are stored on the table as usual.
+/// Replaces any handler of the same name (appending it); returns the name.
+fn add_handler(handlers: &mut Vec<Handler>, name: String, callback: Value) -> Result<String> {
+    handlers.retain(|h| h.name != name);
+    handlers.push(Handler {
+        name: name.clone(),
+        callback,
+    });
+    Ok(name)
+}
+
+/// Calls every frame handler with `elapsed` seconds. Re-reads the list each step so
+/// handlers may change it; an error is logged and the next handler still runs
+/// (PopTracker v0.35.4 src/core/scripthost.cpp:517-534).
+// ponytail: one `elapsed` for all handlers (PopTracker times each one); per-handler clocks if a pack needs them.
+pub fn run_frames(lua: &Lua, elapsed: f64) {
+    let mut i = 0;
+    loop {
+        let Some((name, callback)) = state(lua)
+            .frame_handlers
+            .get(i)
+            .map(|h| (h.name.clone(), h.callback.clone()))
+        else {
+            return;
+        };
+        i += 1;
+        if let Err(e) = super::capped(lua, || call_ref(&callback, elapsed)) {
+            report_error(lua, format!("Error calling frame handler {name}: {e}"));
+        }
+    }
+}
+
+/// Serves `Tracker.BulkUpdate`, `Tracker.AllowDeferredLogicUpdate` and the read-only
+/// `Tracker.ActiveVariantUID` from the state, ahead of the unimplemented guard.
+/// Other new keys are stored on the table as usual.
 fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     let meta = tracker
         .metatable()
@@ -145,6 +241,11 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     let guard: Function = meta.raw_get("__index")?;
     let index = lua.create_function(move |lua, (t, key): (Table, Value)| {
         let name = prop_name(&key);
+        if name == "ActiveVariantUID" {
+            record_used(lua, "Tracker.ActiveVariantUID");
+            let variant = state(lua).pack.variant.clone();
+            return lua.create_string(variant).map(Value::String);
+        }
         let value = match name.as_str() {
             "BulkUpdate" => state(lua).bulk_update,
             "AllowDeferredLogicUpdate" => state(lua).allow_deferred_logic_update,
@@ -155,6 +256,12 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     })?;
     let new_index = lua.create_function(|lua, (t, key, value): (Table, Value, Value)| {
         let name = prop_name(&key);
+        // PopTracker v0.35.4 src/core/tracker.cpp:748-749.
+        if name == "ActiveVariantUID" {
+            return Err(mlua::Error::runtime(
+                "Tried to write read-only property Tracker.ActiveVariantUID",
+            ));
+        }
         if !matches!(name.as_str(), "BulkUpdate" | "AllowDeferredLogicUpdate") {
             return t.raw_set(key, value);
         }
@@ -171,6 +278,11 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     })?;
     meta.raw_set("__index", index)?;
     meta.raw_set("__newindex", new_index)
+}
+
+/// `Tracker.BulkUpdate`, read without counting as pack API usage.
+pub fn bulk_update(lua: &Lua) -> bool {
+    state(lua).bulk_update
 }
 
 /// Sets `Tracker.BulkUpdate`. Switching it off replays the queued item changes like
@@ -198,16 +310,29 @@ pub fn set_bulk_update(lua: &Lua, on: bool) {
             .map(|(_, &idx)| idx)
             .collect();
     }
-    let mut i = 0;
+    // Items first, then sections, like PopTracker (tracker.cpp:744-756); either may grow meanwhile.
+    let (mut i, mut j) = (0, 0);
     loop {
-        let Some(idx) = state(lua).bulk_items.get(i).copied() else {
-            break;
+        let (item, section) = {
+            let st = state(lua);
+            (
+                st.bulk_items.get(i).copied(),
+                st.bulk_sections.get(j).copied(),
+            )
         };
-        fire_watches(lua, idx);
-        i += 1;
+        if let Some(idx) = item {
+            i += 1;
+            fire_watches(lua, idx);
+        } else if let Some(idx) = section {
+            j += 1;
+            fire_section_handlers(lua, idx);
+        } else {
+            break;
+        }
     }
     let mut st = state(lua);
     st.bulk_items.clear();
+    st.bulk_sections.clear();
     st.bulk_update = false;
     st.replaying = false;
 }
@@ -219,20 +344,49 @@ fn prop_name(key: &Value) -> String {
     }
 }
 
+/// Never held across a Lua allocation or call (a `__gc` finalizer may run in any allocation and
+/// call the API), so it is never found borrowed; a slip would panic the engine thread, which
+/// then reports `Failed`.
+// ponytail: infallible to keep the ~60 internal call sites plain; make it a `Result` if a re-entrant path appears.
 fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
     lua.app_data_mut::<TrackerState>()
         .expect("tracker::install sets the state before binding the API")
 }
 
-fn provider_count(items: &[Item], code: &str) -> i64 {
-    items
+/// JSON items first, then LuaItems (tracker.cpp:571-617). LuaItem callbacks may use
+/// the tracker, so no state borrow is held across them.
+fn provider_count(lua: &Lua, code: &str) -> i64 {
+    let json: i64 = state(lua)
+        .items
         .iter()
-        .map(|i| i64::from(i.provider_count(code)))
-        .sum()
+        .map(|i| i.provider_count(code))
+        .sum();
+    json + luaitem::provider_count(lua, code)
+}
+
+fn can_provide(lua: &Lua, key: ItemKey, code: &str) -> bool {
+    match key {
+        ItemKey::Json(i) => state(lua).items[i].can_provide(code),
+        ItemKey::Lua(i) => luaitem::can_provide(lua, i, code),
+    }
+}
+
+/// LuaItem `i` changed (its `onChange`, tracker.cpp:1210-1227): logic goes stale and its
+/// watches fire, or are queued during a bulk update.
+// ponytail: LuaItems are never composite parts (PopTracker links them); add if a pack needs it.
+pub(super) fn lua_item_changed(lua: &Lua, i: usize) {
+    let mut st = state(lua);
+    st.stale = true;
+    if st.bulk_update {
+        st.bulk_items.push(ItemKey::Lua(i));
+    } else {
+        drop(st);
+        fire_watches(lua, ItemKey::Lua(i));
+    }
 }
 
 /// Recomputes the access levels if something changed since the last computation.
-fn fresh_levels(lua: &Lua) {
+pub fn fresh_levels(lua: &Lua) {
     let locs = {
         let mut st = state(lua);
         if !st.stale || st.updating {
@@ -265,7 +419,7 @@ struct LuaEnv<'a> {
 
 impl Env for LuaEnv<'_> {
     fn count(&mut self, code: &str) -> i64 {
-        provider_count(&state(self.lua).items, code)
+        provider_count(self.lua, code)
     }
 
     fn call(&mut self, name: &str, args: &[String]) -> i64 {
@@ -278,22 +432,28 @@ impl Env for LuaEnv<'_> {
         n
     }
 
-    fn level(&mut self, _: &str, _: &[String]) -> AccessibilityLevel {
-        record_unimplemented(self.lua, "access rule ^$func");
-        AccessibilityLevel::None
+    /// `^$name|args`: the memoised `$name|args` count cast to a level, like PopTracker
+    /// (tracker.cpp:1123-1124). Off-enum values only need to be "met", so read as `Normal`.
+    fn level(&mut self, name: &str, args: &[String]) -> AccessibilityLevel {
+        let n = self.call(name, args);
+        AccessibilityLevel::ALL
+            .iter()
+            .find(|(_, l)| *l as i64 == n)
+            .map_or(AccessibilityLevel::Normal, |&(_, l)| l)
     }
 }
 
 /// Calls global `name` with string args, reading the result as PopTracker does: a number
 /// (or numeric string) truncated, `true` as 1, anything else as 0. A missing function or
 /// an error is logged and gives 0.
-// ponytail: no instruction limit (PopTracker: 600000), add a count hook if a pack loops forever.
-fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
+pub(super) fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
     let Ok(Value::Function(f)) = lua.globals().get::<Value>(name) else {
         eprintln!("Missing Lua function for ${name}");
         return 0;
     };
-    match f.call::<Value>(Variadic::from_iter(args.iter().map(String::as_str))) {
+    match super::capped(lua, || {
+        f.call::<Value>(Variadic::from_iter(args.iter().map(String::as_str)))
+    }) {
         Ok(Value::Boolean(b)) => i64::from(b),
         Ok(v) => lua.coerce_number(v).ok().flatten().map_or(0, |n| n as i64),
         Err(e) => {
@@ -304,15 +464,21 @@ fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
 }
 
 fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
-    let text = state(lua).pack.read_text(&path);
-    match text.and_then(|t| parse_items(&t)) {
+    let json = state(lua).pack.read_json(&path);
+    match json.and_then(|j| parse_items(&j)) {
         Ok((items, skipped)) => {
             for ty in skipped {
                 record_unimplemented(lua, &format!("item type {ty}"));
             }
-            let mut st = state(lua);
-            st.items.extend(items);
-            st.stale = true;
+            for item in items {
+                let idx = {
+                    let mut st = state(lua);
+                    st.items.push(item);
+                    st.stale = true;
+                    st.items.len() - 1
+                };
+                link_composite(lua, idx);
+            }
             Ok(true)
         }
         Err(e) => {
@@ -323,8 +489,8 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 }
 
 fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
-    let text = state(lua).pack.read_text(&path);
-    let added = text.and_then(|t| state(lua).locations.add_json(&t));
+    let json = state(lua).pack.read_json(&path);
+    let added = json.and_then(|j| state(lua).locations.add_json(&j));
     state(lua).stale = true;
     match added {
         Ok(unsupported) => {
@@ -343,11 +509,8 @@ fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 /// Replaces any watch of the same name; returns the name.
 fn add_watch(
     lua: &Lua,
-    (_, name, code, callback): (Value, String, String, Function),
+    (_, name, code, callback): (Value, String, String, Value),
 ) -> Result<String> {
-    if code == "*" {
-        record_unimplemented(lua, "ScriptHost:AddWatchForCode(\"*\")");
-    }
     let mut st = state(lua);
     st.watches.retain(|w| w.name != name);
     st.watches.push(Watch {
@@ -358,25 +521,169 @@ fn add_watch(
     Ok(name)
 }
 
-/// Calls every watch whose code item `idx` can provide. Re-reads the list each
+/// Links a composite toggle to the items providing its left/right codes and takes
+/// their state (PopTracker 0.35.4 src/core/tracker.cpp:261-300). Parts must be loaded
+/// before the composite, like there.
+// ponytail: composites are never parts; PopTracker links them on load but ignores them on change.
+fn link_composite(lua: &Lua, idx: usize) {
+    let stage = {
+        let mut st = state(lua);
+        if st.items[idx].kind != ItemType::CompositeToggle {
+            return;
+        }
+        let parts = [1, 2].map(|side| {
+            let code = st.items[idx].first_code(side)?;
+            st.items
+                .iter()
+                .position(|i| i.can_provide(code))
+                .filter(|&p| st.items[p].kind != ItemType::CompositeToggle)
+        });
+        let stage = parts
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.is_some_and(|p| st.items[p].active()))
+            .map(|(bit, _)| 1 << bit)
+            .sum();
+        st.composites.push((idx, parts));
+        stage
+    };
+    if state(lua).items[idx].set_state(true, Some(stage)) {
+        on_change(lua, idx);
+    }
+}
+
+/// An item's state changed (PopTracker's `onChange`, tracker.cpp:202-253 and 267-277):
+/// logic goes stale, a composite pushes its bits to its parts, the item's watches fire
+/// (or are queued during a bulk update), then composites using it as a part follow.
+fn on_change(lua: &Lua, idx: usize) {
+    let parts = {
+        let mut st = state(lua);
+        st.stale = true;
+        let stage = st.items[idx].current_stage() as usize;
+        st.composites
+            .iter()
+            .find(|c| c.0 == idx)
+            .map(|c| (c.1, stage))
+    };
+    if let Some((parts, stage)) = parts {
+        for (bit, part) in parts.into_iter().enumerate() {
+            let Some(part) = part else { continue };
+            let on = stage & 1 << bit != 0;
+            if state(lua).items[part].set_state(on, None) {
+                on_change(lua, part);
+            }
+        }
+    }
+    {
+        let mut st = state(lua);
+        if st.bulk_update {
+            st.bulk_items.push(ItemKey::Json(idx));
+        } else {
+            drop(st);
+            fire_watches(lua, ItemKey::Json(idx));
+        }
+    }
+    let linked: Vec<(usize, usize)> = state(lua)
+        .composites
+        .iter()
+        .flat_map(|&(c, parts)| {
+            (0..2)
+                .filter(move |&bit| parts[bit] == Some(idx))
+                .map(move |bit| (c, bit))
+        })
+        .collect();
+    for (c, bit) in linked {
+        let changed = {
+            let mut st = state(lua);
+            let on = st.items[idx].active();
+            let stage = st.items[c].current_stage() as usize;
+            let stage = if on {
+                stage | 1 << bit
+            } else {
+                stage & !(1 << bit)
+            };
+            st.items[c].set_state(true, Some(stage))
+        };
+        if changed {
+            on_change(lua, c);
+        }
+    }
+}
+
+/// Calls every watch whose code item `idx` can provide, and every `"*"` watch with the
+/// item's codes (PopTracker's `getCodesString`). Re-reads the list each
 /// step so callbacks may add watches or change items (nested firing).
 /// A failing callback is logged and stops this round, like PopTracker.
-fn fire_watches(lua: &Lua, idx: usize) {
+/// A LuaItem has no codes, so `"*"` gets `""` (baseitem.cpp:6-14).
+fn fire_watches(lua: &Lua, key: ItemKey) {
     let mut i = 0;
     loop {
-        let (code, callback) = {
-            let st = state(lua);
-            let Some(w) = st.watches.get(i) else {
-                return;
-            };
-            i += 1;
-            if !st.items[idx].can_provide(&w.code) {
-                continue;
-            }
-            (w.code.clone(), w.callback.clone())
+        let Some((code, callback)) = state(lua)
+            .watches
+            .get(i)
+            .map(|w| (w.code.clone(), w.callback.clone()))
+        else {
+            return;
         };
-        if let Err(e) = callback.call::<()>(code.as_str()) {
+        i += 1;
+        let arg = match key {
+            _ if code != "*" && !can_provide(lua, key, &code) => continue,
+            _ if code != "*" => code.clone(),
+            ItemKey::Json(idx) => codes_string(&state(lua).items[idx]),
+            ItemKey::Lua(_) => String::new(),
+        };
+        if let Err(e) = call_ref(&callback, arg) {
             report_error(lua, format!("watch callback for code {code} failed: {e}"));
+            return;
+        }
+    }
+}
+
+/// Item codes, then each stage's codes, joined by `", "` (PopTracker v0.35.4
+/// src/core/jsonitem.cpp:19-31 and 172-180, including its `", "` before an empty stage).
+// ponytail: codes are lowercased on load (PopTracker keeps their case); keep raw codes if a pack compares mixed-case ones.
+fn codes_string(item: &Item) -> String {
+    let mut s = item.codes.join(", ");
+    for stage in &item.stages {
+        if !s.is_empty() {
+            s += ", ";
+        }
+        s += &stage.codes.join(", ");
+    }
+    s
+}
+
+/// Section `idx` changed (PopTracker's section `onChange`, tracker.cpp:463-470): its
+/// handlers fire now, or are queued during a bulk update.
+fn section_changed(lua: &Lua, idx: usize) {
+    {
+        let mut st = state(lua);
+        if st.bulk_update {
+            st.bulk_sections.push(idx);
+            return;
+        }
+    }
+    fire_section_handlers(lua, idx);
+}
+
+/// Calls every section-changed handler with the section, re-reading the list each step.
+/// A failing handler is logged and stops this round (PopTracker scripthost.cpp:154-172).
+fn fire_section_handlers(lua: &Lua, idx: usize) {
+    let mut i = 0;
+    loop {
+        let Some((name, callback)) = state(lua)
+            .section_handlers
+            .get(i)
+            .map(|h| (h.name.clone(), h.callback.clone()))
+        else {
+            return;
+        };
+        i += 1;
+        if let Err(e) = call_ref(&callback, SectionRef(idx)) {
+            report_error(
+                lua,
+                format!("Error calling LocationSection handler for {name}: {e}"),
+            );
             return;
         }
     }
@@ -387,34 +694,71 @@ struct ItemRef(usize);
 
 impl UserData for ItemRef {
     fn add_methods<M: UserDataMethods<Self>>(methods: &mut M) {
+        // jsonitem.h:274-288: UI-only overlay settings that still emit onChange.
+        methods.add_method("SetOverlayAlign", |lua, this, align: String| {
+            record_used(lua, "JsonItem:SetOverlayAlign");
+            let changed = align
+                != std::mem::replace(&mut state(lua).items[this.0].overlay_align, align.clone());
+            if changed {
+                on_change(lua, this.0);
+            }
+            Ok(())
+        });
+        methods.add_method("SetOverlayFontSize", |lua, this, size: i64| {
+            record_used(lua, "JsonItem:SetOverlayFontSize");
+            let changed =
+                size != std::mem::replace(&mut state(lua).items[this.0].overlay_font_size, size);
+            if changed {
+                on_change(lua, this.0);
+            }
+            Ok(())
+        });
+        // PopTracker 0.35.4 src/core/jsonitem.cpp:372-438 (get) and 440-564 (set).
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
-            let (active, stage) = {
+            let full = format!("JsonItem.{key}");
+            // Strings are copied out first: creating them may run a `__gc` that uses the state.
+            let v = {
                 let st = state(lua);
                 let item = &st.items[this.0];
-                (item.active(), item.current_stage())
+                match key.as_str() {
+                    "Active" => Ok(Value::Boolean(item.active())),
+                    "CurrentStage" => Ok(Value::Integer(item.current_stage())),
+                    "AcquiredCount" => Ok(Value::Integer(item.acquired_count())),
+                    "MinCount" => Ok(Value::Integer(item.min_count)),
+                    "MaxCount" => Ok(Value::Integer(item.max_count)),
+                    "Increment" => Ok(Value::Integer(item.increment)),
+                    "Type" => Err(item.kind.as_str().to_owned()),
+                    "BadgeText" => Err(item.badge_text.clone()),
+                    "BadgeTextColor" => Err(item.badge_text_color.clone()),
+                    "Icon" => Err(item.icon()),
+                    _ => {
+                        drop(st);
+                        return unknown_prop(lua, &full);
+                    }
+                }
             };
-            Ok(match key.as_str() {
-                "Active" => {
-                    record_used(lua, "JsonItem.Active");
-                    Value::Boolean(active)
-                }
-                "CurrentStage" => {
-                    record_used(lua, "JsonItem.CurrentStage");
-                    Value::Integer(stage)
-                }
-                _ => {
-                    let full = format!("JsonItem.{key}");
-                    record_unimplemented(lua, &full);
-                    Value::Function(stub(lua, full)?)
-                }
-            })
+            let v = match v {
+                Ok(v) => v,
+                Err(text) => Value::String(lua.create_string(text)?),
+            };
+            record_used(lua, &full);
+            Ok(v)
         });
         methods.add_meta_method(
             MetaMethod::NewIndex,
             |lua, this, (key, value): (String, Value)| {
-                if matches!(key.as_str(), "Active" | "CurrentStage") {
-                    record_used(lua, &format!("JsonItem.{key}"));
-                }
+                let full = format!("JsonItem.{key}");
+                // `luaL_checknumber`/`luaL_checkstring`: anything else (nil too) is a Lua error.
+                let number = |v: Value| -> Result<i64> {
+                    let n = lua.coerce_number(v)?;
+                    n.map(|n| n as i64)
+                        .ok_or_else(|| mlua::Error::runtime(format!("{key}: number expected")))
+                };
+                let string = |v: Value| -> Result<String> {
+                    let s = lua.coerce_string(v)?;
+                    s.map(|s| s.to_string_lossy())
+                        .ok_or_else(|| mlua::Error::runtime(format!("{key}: string expected")))
+                };
                 let changed = match key.as_str() {
                     // PopTracker: integers count as `> 0`, anything else by Lua truthiness.
                     "Active" => {
@@ -425,25 +769,53 @@ impl UserData for ItemRef {
                         state(lua).items[this.0].set_active(on)
                     }
                     "CurrentStage" => {
-                        let n = lua
-                            .coerce_number(value)?
-                            .ok_or_else(|| mlua::Error::runtime("CurrentStage: number expected"))?;
-                        state(lua).items[this.0].set_current_stage(n as i64)
+                        let n = number(value)?;
+                        state(lua).items[this.0].set_current_stage(n)
                     }
-                    _ => {
-                        record_unimplemented(lua, &format!("JsonItem.{key}"));
+                    "AcquiredCount" => {
+                        let n = number(value)?;
+                        state(lua).items[this.0].set_acquired_count(n)
+                    }
+                    "MinCount" => {
+                        let n = number(value)?;
+                        state(lua).items[this.0].set_min_count(n)
+                    }
+                    "MaxCount" => {
+                        let n = number(value)?;
+                        state(lua).items[this.0].set_max_count(n)
+                    }
+                    "Increment" => {
+                        state(lua).items[this.0].increment = number(value)?;
                         false
                     }
-                };
-                if changed {
-                    let mut st = state(lua);
-                    st.stale = true;
-                    if st.bulk_update {
-                        st.bulk_items.push(this.0);
+                    // Overlay changes emit `onChange` too, so they fire watches.
+                    "BadgeText" => {
+                        let t = string(value)?;
+                        let mut st = state(lua);
+                        t != std::mem::replace(&mut st.items[this.0].badge_text, t.clone())
+                    }
+                    "BadgeTextColor" => {
+                        let t = string(value)?;
+                        let mut st = state(lua);
+                        t != std::mem::replace(&mut st.items[this.0].badge_text_color, t.clone())
+                    }
+                    // Display only (`onDisplayChange`): no logic, no watches.
+                    "Icon" => {
+                        let icon = match value {
+                            Value::Nil => None,
+                            v => Some(string(v)?),
+                        };
+                        state(lua).items[this.0].set_icon(icon);
+                        false
+                    }
+                    _ => {
+                        record_unimplemented(lua, &full);
                         return Ok(());
                     }
-                    drop(st);
-                    fire_watches(lua, this.0);
+                };
+                record_used(lua, &full);
+                if changed {
+                    on_change(lua, this.0);
                 }
                 Ok(())
             },
@@ -460,19 +832,27 @@ impl UserData for SectionRef {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
             if matches!(
                 key.as_str(),
-                "AccessibilityLevel" | "ChestCount" | "AvailableChestCount" | "FullID"
+                "AccessibilityLevel"
+                    | "ChestCount"
+                    | "AvailableChestCount"
+                    | "FullID"
+                    | "Highlight"
             ) {
                 record_used(lua, &format!("LocationSection.{key}"));
             }
             if key == "AccessibilityLevel" {
                 return Ok(Value::Integer(section_state(lua, this.0).level as i64));
             }
+            if key == "FullID" {
+                let id = state(lua).locations.sections[this.0].full_id.clone();
+                return lua.create_string(id).map(Value::String);
+            }
             let st = state(lua);
             let sec = &st.locations.sections[this.0];
             Ok(match key.as_str() {
                 "ChestCount" => Value::Integer(sec.item_count),
                 "AvailableChestCount" => Value::Integer(sec.available_chest_count()),
-                "FullID" => Value::String(lua.create_string(&sec.full_id)?),
+                "Highlight" => Value::Integer(st.highlights.get(&this.0).copied().unwrap_or(0)),
                 _ => {
                     drop(st);
                     unknown_prop(lua, &format!("LocationSection.{key}"))?
@@ -482,6 +862,20 @@ impl UserData for SectionRef {
         methods.add_meta_method(
             MetaMethod::NewIndex,
             |lua, this, (key, value): (String, Value)| {
+                // PopTracker v0.35.4 src/core/locationsection.cpp:283-290: any number is
+                // stored (UI only, no logic change); a change fires section handlers.
+                if key == "Highlight" {
+                    record_used(lua, "LocationSection.Highlight");
+                    let n = lua
+                        .coerce_number(value)?
+                        .ok_or_else(|| mlua::Error::runtime("Highlight: number expected"))?
+                        as i64;
+                    let old = state(lua).highlights.insert(this.0, n).unwrap_or(0);
+                    if old != n {
+                        section_changed(lua, this.0);
+                    }
+                    return Ok(());
+                }
                 if key != "AvailableChestCount" {
                     record_unimplemented(lua, &format!("LocationSection.{key}"));
                     return Ok(());
@@ -490,10 +884,14 @@ impl UserData for SectionRef {
                 let n = lua
                     .coerce_number(value)?
                     .ok_or_else(|| mlua::Error::runtime("AvailableChestCount: number expected"))?;
-                // ponytail: no section-changed handlers yet (AddOnLocationSectionChangedHandler is not M0).
-                let mut st = state(lua);
-                if st.locations.sections[this.0].set_available_chest_count(n as i64) {
-                    st.stale = true;
+                let changed = {
+                    let mut st = state(lua);
+                    let changed = st.locations.sections[this.0].set_available_chest_count(n as i64);
+                    st.stale |= changed;
+                    changed
+                };
+                if changed {
+                    section_changed(lua, this.0);
                 }
                 Ok(())
             },
@@ -521,11 +919,17 @@ impl UserData for LocationRef {
 /// Section `idx` as its Lua `.AccessibilityLevel` / `.AvailableChestCount` read it.
 fn section_state(lua: &Lua, idx: usize) -> SectionState {
     fresh_levels(lua);
+    let hosted = state(lua).locations.sections[idx].hosted_items.clone();
+    let counts: HashMap<String, i64> = hosted
+        .into_iter()
+        .map(|c| {
+            let n = provider_count(lua, &c);
+            (c, n)
+        })
+        .collect();
     let st = state(lua);
     SectionState {
-        level: rules::section_level(&st.locations, &st.levels, idx, |c| {
-            provider_count(&st.items, c)
-        }),
+        level: rules::section_level(&st.locations, &st.levels, idx, |c| counts[c]),
         available: st.locations.sections[idx].available_chest_count(),
     }
 }
@@ -589,16 +993,35 @@ mod items {
     #[test]
     fn add_items_reports_unsupported_types_and_missing_files() {
         let lua = minipack_state();
+        assert!(api_usage(&lua).unimplemented.is_empty());
+        let ok: bool = lua
+            .load(r#"return Tracker:AddItems("items/types.json")"#)
+            .eval()
+            .unwrap();
+        assert!(ok);
         assert!(
             api_usage(&lua)
                 .unimplemented
-                .contains("item type consumable")
+                .contains("item type toggle_badged")
         );
         let ok: bool = lua
             .load(r#"return Tracker:AddItems("items/nope.json")"#)
             .eval()
             .unwrap();
         assert!(!ok);
+    }
+
+    #[test]
+    fn add_items_reads_jsonc() {
+        let lua = minipack_state();
+        let active: bool = lua
+            .load(
+                r#"assert(Tracker:AddItems("items/commented.jsonc"))
+                return Tracker:FindObjectForCode("lamp").Active"#,
+            )
+            .eval()
+            .unwrap();
+        assert!(!active, "Lamp loaded, inactive");
     }
 
     #[test]
@@ -704,6 +1127,63 @@ mod items {
         );
     }
 
+    // PopTracker v0.35.4 luaglue _luamethod.17.h:87-90 refs any value as a LuaRef (nil gives
+    // LUA_REFNIL, which LuaRef::valid() accepts, luaref.h:7), so scripthost.cpp:324-336 adds a
+    // watch with a nil callback (FRLG 4.1.3 watch.lua:42 does); calling it fails like any error.
+    #[test]
+    fn a_nil_callback_is_added_and_fails_when_called() {
+        let lua = minipack_state();
+        let name: String = lua
+            .load(
+                r#"local name = ScriptHost:AddWatchForCode("nil", "sword", undefined_function)
+                ScriptHost:AddOnFrameHandler("nil", nil)
+                ScriptHost:AddOnLocationSectionChangedHandler("nil", nil)
+                Tracker:FindObjectForCode("sword").Active = true
+                return name"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(name, "nil");
+        run_frames(&lua, 0.0);
+        let errors = crate::lua::script_errors(&lua);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(
+            errors
+                .iter()
+                .all(|e| e.contains("attempt to call a nil value")),
+            "{errors:?}"
+        );
+    }
+
+    // PopTracker v0.35.4 src/core/scripthost.cpp:132-139 (a "*" watch matches every item
+    // and gets its codes string, jsonitem.cpp:19-31) and tracker.cpp:744-749 (BulkUpdate replay).
+    #[test]
+    fn wildcard_watch_fires_once_per_change_with_the_items_codes() {
+        let lua = minipack_state();
+        let log: String = lua
+            .load(
+                r#"
+                local log = {}
+                ScriptHost:AddWatchForCode("all", "*", function(c) table.insert(log, c) end)
+                local sword = Tracker:FindObjectForCode("sword")
+                sword.Active = true
+                sword.Active = true
+                Tracker:FindObjectForCode("glove1").CurrentStage = 1
+                Tracker.BulkUpdate = true
+                sword.Active = false
+                Tracker:FindObjectForCode("bow").CurrentStage = 0
+                sword.Active = true
+                table.insert(log, "[")
+                Tracker.BulkUpdate = false
+                return table.concat(log, "|")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(log, "sword|glove1, glove2|[|bow, silver_bow|sword");
+        assert!(api_usage(&lua).unimplemented.is_empty());
+    }
+
     #[test]
     fn bulk_update_defers_watches_and_replays_them_deduplicated_by_last_change() {
         let lua = minipack_state();
@@ -792,14 +1272,185 @@ mod items {
             r#"
             local sword = Tracker:FindObjectForCode("sword")
             sword:SetOverlay("x")
-            sword.BadgeText = "y"
+            sword.IconMods = "y"
             "#,
         )
         .exec()
         .unwrap();
         let u = api_usage(&lua).unimplemented;
         assert!(u.contains("JsonItem.SetOverlay"));
-        assert!(u.contains("JsonItem.BadgeText"));
+        assert!(u.contains("JsonItem.IconMods"));
+    }
+
+    fn typed_state() -> Lua {
+        let lua = minipack_state();
+        lua.load(r#"assert(Tracker:AddItems("items/types.json"))"#)
+            .exec()
+            .unwrap();
+        lua
+    }
+
+    // PopTracker 0.35.4 src/core/jsonitem.cpp:408-438 (get), 536-563 (set).
+    #[test]
+    fn ui_properties_round_trip_and_record_as_used() {
+        let lua = typed_state();
+        let out: (String, String, String, String, String, String) = lua
+            .load(
+                r##"
+                local m = Tracker:FindObjectForCode("marker")
+                local icon = m.Icon
+                m.BadgeText = 12
+                m.BadgeTextColor = "#00ff00"
+                m.Icon = "images/other.png"
+                local over = m.Icon
+                m.Icon = nil
+                return m.Type, icon, m.BadgeText, m.BadgeTextColor, over, m.Icon
+                "##,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(
+            out,
+            (
+                "static".into(),
+                "images/marker.png".into(),
+                "12".into(),
+                "#00ff00".into(),
+                "images/other.png".into(),
+                String::new()
+            )
+        );
+        let usage = api_usage(&lua);
+        for key in ["Type", "BadgeText", "BadgeTextColor", "Icon"] {
+            assert!(usage.used.contains(&format!("JsonItem.{key}")), "{key}");
+        }
+        assert!(
+            !usage
+                .unimplemented
+                .iter()
+                .any(|u| u.starts_with("JsonItem.")),
+            "{:?}",
+            usage.unimplemented
+        );
+    }
+
+    // jsonitem.h:259-295: overlay changes emit onChange, so code watches fire;
+    // jsonitem.cpp:536-556: Icon only emits onDisplayChange.
+    #[test]
+    fn badge_text_changes_fire_watches_and_icon_does_not() {
+        let lua = typed_state();
+        let fired: i64 = lua
+            .load(
+                r##"
+                local fired = 0
+                ScriptHost:AddWatchForCode("w", "marker", function() fired = fired + 1 end)
+                local m = Tracker:FindObjectForCode("marker")
+                m.BadgeText = "a"
+                m.BadgeText = "a"
+                m.BadgeTextColor = "#fff"
+                m.Icon = "x.png"
+                return fired
+                "##,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(fired, 2);
+    }
+
+    // jsonitem.h:274-288: SetOverlayAlign/SetOverlayFontSize store the value and emit
+    // onChange only when it differs (Celeste's hint and death-counter items call them).
+    #[test]
+    fn overlay_align_and_font_size_fire_watches_on_change() {
+        let lua = typed_state();
+        let fired: i64 = lua
+            .load(
+                r##"
+                local fired = 0
+                ScriptHost:AddWatchForCode("w", "marker", function() fired = fired + 1 end)
+                local m = Tracker:FindObjectForCode("marker")
+                m:SetOverlayAlign("left")
+                m:SetOverlayAlign("left")
+                m:SetOverlayFontSize(14)
+                m:SetOverlayFontSize(14)
+                return fired
+                "##,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(fired, 2);
+        let u = api_usage(&lua);
+        assert!(u.used.contains("JsonItem:SetOverlayAlign"));
+        assert!(
+            !u.unimplemented.iter().any(|n| n.starts_with("JsonItem")),
+            "{:?}",
+            u.unimplemented
+        );
+    }
+
+    // jsonitem.cpp:373-404 (get) and 441-535 (set).
+    #[test]
+    fn consumable_counts_from_lua() {
+        let lua = typed_state();
+        let out: (i64, i64, i64, i64, i64, i64, i64, bool) = lua
+            .load(
+                r#"
+                local fired = 0
+                ScriptHost:AddWatchForCode("w", "arrow", function() fired = fired + 1 end)
+                local a = Tracker:FindObjectForCode("arrow")
+                a.AcquiredCount = a.AcquiredCount + a.Increment * 3
+                a.AcquiredCount = 3
+                a.MaxCount = 2
+                local h = Tracker:FindObjectForCode("heart")
+                return a.AcquiredCount, Tracker:ProviderCountForCode("arrow"), fired,
+                    h.MinCount, h.MaxCount, h.Increment, a.MaxCount, a.Active
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (2, 2, 2, 1, 5, 2, 2, true));
+    }
+
+    // tracker.cpp:261-300 (parts → composite, initial state) and 215-247 (composite → parts).
+    #[test]
+    fn composite_follows_its_parts_and_drives_them() {
+        let lua = typed_state();
+        let out: (i64, i64, i64, i64, bool, bool, i64) = lua
+            .load(
+                r#"
+                local fired = 0
+                ScriptHost:AddWatchForCode("w", "grab", function() fired = fired + 1 end)
+                local g = Tracker:FindObjectForCode("grab")
+                local initial = g.CurrentStage
+                Tracker:FindObjectForCode("l_grab").Active = true
+                local both = g.CurrentStage
+                local count = Tracker:ProviderCountForCode("grab")
+                g.CurrentStage = 0
+                return initial, both, count, fired,
+                    Tracker:FindObjectForCode("l_grab").Active,
+                    Tracker:FindObjectForCode("r_grab").Active,
+                    Tracker:ProviderCountForCode("grab")
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (2, 3, 2, 2, false, false, 0));
+    }
+
+    // jsonitem.cpp:474: `CurrentStage =` reads the value with `luaL_checknumber`, which
+    // raises a Lua error for nil (docs/m0-report.md "CurrentStage = nil"); we do the same.
+    #[test]
+    fn current_stage_nil_is_a_lua_error_like_poptracker() {
+        let lua = minipack_state();
+        let err = lua
+            .load(r#"Tracker:FindObjectForCode("bow").CurrentStage = nil"#)
+            .exec()
+            .unwrap_err();
+        assert!(err.to_string().contains("number expected"), "{err}");
+        let ok: i64 = lua
+            .load(r#"local b = Tracker:FindObjectForCode("bow"); b.CurrentStage = "0"; return b.CurrentStage"#)
+            .eval()
+            .unwrap();
+        assert_eq!(ok, 0, "numeric strings are numbers to luaL_checknumber");
     }
 
     #[test]
@@ -913,7 +1564,7 @@ mod locations {
         lua.load(
             r#"
             local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
-            local _ = s.Highlight
+            local _ = s.Owner
             s.CapturedItem = 1
             local _ = Tracker:FindObjectForCode("@Overworld").Owner
             "#,
@@ -921,7 +1572,7 @@ mod locations {
         .exec()
         .unwrap();
         let u = api_usage(&lua).unimplemented;
-        assert!(u.contains("LocationSection.Highlight"));
+        assert!(u.contains("LocationSection.Owner"));
         assert!(u.contains("LocationSection.CapturedItem"));
         assert!(u.contains("Location.Owner"));
         assert!(u.contains("location parent"));
@@ -932,8 +1583,95 @@ mod locations {
         let lua = minipack_state();
         let logic = state(&lua).pack.read_text("scripts/logic.lua").unwrap();
         lua.load(logic).exec().unwrap();
-        state(&lua).locations.add_json(json).unwrap();
+        state(&lua)
+            .locations
+            .add_json(&serde_json::from_str(json).unwrap())
+            .unwrap();
         lua
+    }
+
+    #[test]
+    fn section_highlight_round_trips_like_poptracker() {
+        let lua = minipack_state();
+        let (before, after, other, err): (i64, i64, i64, String) = lua
+            .load(
+                r#"
+                local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                local before = s.Highlight
+                s.Highlight = Highlight.Priority
+                local ok, e = pcall(function() s.Highlight = "high" end)
+                assert(not ok)
+                return before, Tracker:FindObjectForCode("@Overworld/Cave/Chest").Highlight,
+                    Highlight.Avoid, tostring(e)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((before, after, other), (0, 3, -1));
+        assert!(err.contains("number expected"), "{err}");
+        let u = api_usage(&lua);
+        assert!(u.used.contains("LocationSection.Highlight"));
+        // The minipack's own `location parent` gap is the only one.
+        assert_eq!(u.unimplemented.len(), 1, "{:?}", u.unimplemented);
+    }
+
+    // PopTracker v0.35.4: sections emit onChange on a cleared-count or highlight change
+    // (locationsection.cpp:265-291), queued under BulkUpdate (tracker.cpp:463-470, 758-762);
+    // each handler gets the section (scripthost.cpp:154-172).
+    #[test]
+    fn section_changed_handlers_fire_on_chest_count_and_highlight_changes() {
+        let lua = minipack_state();
+        let (log, during): (String, i64) = lua
+            .load(
+                r#"
+                local log = {}
+                ScriptHost:AddOnLocationSectionChangedHandler("h", function(s)
+                    table.insert(log, s.FullID .. "=" .. s.AvailableChestCount .. "/" .. s.Highlight)
+                end)
+                local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                s.AvailableChestCount = 3
+                s.AvailableChestCount = 2
+                s.Highlight = Highlight.Priority
+                s.Highlight = Highlight.Priority
+                Tracker.BulkUpdate = true
+                s.AvailableChestCount = 1
+                s.AvailableChestCount = 0
+                local during = #log
+                Tracker.BulkUpdate = false
+                return table.concat(log, ","), during
+                "#,
+            )
+            .eval()
+            .unwrap();
+        let id = "Overworld/Cave/Chest";
+        assert_eq!(
+            log,
+            format!("{id}=2/0,{id}=2/3,{id}=0/3,{id}=0/3"),
+            "no change, no call; bulk changes are replayed in order, not deduplicated"
+        );
+        assert_eq!(during, 2);
+    }
+
+    #[test]
+    fn active_variant_is_read_only_and_open_link_is_a_no_op() {
+        let lua = minipack_state();
+        let (variant, opened, write_err): (String, bool, String) = lua
+            .load(
+                r#"
+                local ok, e = pcall(function() Tracker.ActiveVariantUID = "x" end)
+                assert(not ok)
+                return Tracker.ActiveVariantUID, Tracker:OpenLink("https://example.com", ""), tostring(e)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(variant, "standard");
+        assert!(!opened);
+        assert!(write_err.contains("read-only"), "{write_err}");
+        let u = api_usage(&lua);
+        assert!(u.used.contains("Tracker.ActiveVariantUID"));
+        assert!(u.used.contains("Tracker:OpenLink"));
+        assert_eq!(u.unimplemented.len(), 1, "{:?}", u.unimplemented);
     }
 
     #[test]
@@ -994,6 +1732,30 @@ mod locations {
         assert_eq!(call("boom", &[]), 0);
     }
 
+    /// Rule code counts include LuaItems (PopTracker v0.35.4 src/core/tracker.cpp:605-611).
+    #[test]
+    fn lua_item_counts_satisfy_rule_codes() {
+        let lua = rules_state(
+            r#"[{ "name": "L", "sections": [
+                { "name": "Two", "access_rules": ["x:2"] },
+                { "name": "Three", "access_rules": ["x:3"] }
+            ]}]"#,
+        );
+        let out: (i64, i64) = lua
+            .load(
+                r#"
+                local i = ScriptHost:CreateLuaItem()
+                i.PotentialCodes = {"x"}
+                i.ProvidesCodeFunc = function() return 2 end
+                return Tracker:FindObjectForCode("@L/Two").AccessibilityLevel,
+                    Tracker:FindObjectForCode("@L/Three").AccessibilityLevel
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(out, (6, 0));
+    }
+
     #[test]
     fn erroring_func_fails_its_group_once_per_evaluation() {
         let lua = rules_state(
@@ -1017,16 +1779,56 @@ mod locations {
     }
 
     #[test]
-    fn level_rules_are_recorded_as_unimplemented() {
+    fn level_rules_map_func_results_to_levels_like_poptracker() {
+        // PopTracker v0.35.4 src/core/tracker.cpp:1123-1124: `^$f|a` is
+        // `static_cast<AccessibilityLevel>(ProviderCountForCode("$f|a"))`, the same cached
+        // count as `$f|a` (tracker.cpp:571-586, :158-163): numbers truncated, true = 1,
+        // anything else 0. Values outside the enum behave as met (only 0/3/5 are tested).
         let lua = rules_state(
-            r#"[{ "name": "F", "sections": [{ "name": "A", "access_rules": ["^$value|6"] }] }]"#,
+            r#"[{ "name": "F", "sections": [
+                { "name": "normal", "access_rules": ["^$value|6"] },
+                { "name": "seqbreak", "access_rules": ["^$value|5.9"] },
+                { "name": "inspect", "access_rules": ["^$value|3"] },
+                { "name": "inspect_braces", "access_rules": ["{^$value|3}"] },
+                { "name": "true_is_partial_met", "access_rules": ["^$value|true"] },
+                { "name": "off_enum_met", "access_rules": ["^$value|2"] },
+                { "name": "nil", "access_rules": ["^$value|nil"] },
+                { "name": "none_optional", "access_rules": ["[^$value|0]"] },
+                { "name": "boom", "access_rules": ["^$boom", "[^$boom],sword"] },
+                { "name": "boom_count", "access_rules": ["$boom"] }
+            ]}]"#,
         );
-        let level: i64 = lua
-            .load(r#"return Tracker:FindObjectForCode("@F/A").AccessibilityLevel"#)
+        let out: Vec<i64> = lua
+            .load(
+                r#"
+                Tracker:FindObjectForCode("sword").Active = true
+                local out = {}
+                for _, n in ipairs({"normal", "seqbreak", "inspect", "inspect_braces",
+                        "true_is_partial_met", "off_enum_met", "nil", "none_optional",
+                        "boom", "boom_count"}) do
+                    table.insert(out, Tracker:FindObjectForCode("@F/" .. n).AccessibilityLevel)
+                end
+                table.insert(out, boom_calls)
+                return out
+                "#,
+            )
             .eval()
             .unwrap();
-        assert_eq!(level, 0);
-        assert!(api_usage(&lua).unimplemented.contains("access rule ^$func"));
+        assert_eq!(out, [6, 5, 3, 3, 6, 6, 0, 5, 5, 0, 1]);
+        assert!(!api_usage(&lua).unimplemented.contains("access rule ^$func"));
+    }
+
+    #[test]
+    fn add_locations_reads_jsonc() {
+        let lua = minipack_state();
+        let count: i64 = lua
+            .load(
+                r#"assert(Tracker:AddLocations("locations/commented.jsonc"))
+                return Tracker:FindObjectForCode("@Docks/Crate").ChestCount"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(count, 2);
     }
 
     #[test]

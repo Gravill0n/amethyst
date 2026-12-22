@@ -8,12 +8,16 @@ import type {
 	ChatLine,
 	ChatPart,
 	Overview,
+	PackChoice,
+	PackInfo,
 	ProbeSlot,
 	RoomEdit,
 	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	SaveRoomInput,
+	SlotDetail,
+	SlotLogic,
 	SlotRow,
 	UpdateRoomInput,
 	WebTracker,
@@ -66,6 +70,12 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
+	/** `mockLogic`: the first of your slots' logic. */
+	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | null;
+	/** `mockSetPackError`: set_slot_pack fails. */
+	setPackError?: boolean;
+	/** Saved pack choices by slot name; absent means Auto. */
+	choices: Record<string, PackChoice>;
 };
 
 const BANNERS: Overview["banner"][] = [
@@ -79,6 +89,75 @@ const MOCK_TRACKER: WebTracker = {
 	room_id: "MOCKROOM",
 	tracker_id: "MOCKTRACKER",
 };
+
+// Like pack/catalog.rs: `ap` variants only, in manifest order.
+const PACKS: PackInfo[] = [
+	{
+		uid: "ap_emerald",
+		name: "Pokémon Emerald AP Tracker",
+		game_name: "Pokémon Emerald",
+		version: "2.1.1",
+		variants: [
+			{ uid: "standard", display_name: "Map Tracker (Horizontal)" },
+			{ uid: "v_vertical", display_name: "Map Tracker (Vertical)" },
+			{ uid: "var_items_only", display_name: "Item Tracker" },
+		],
+	},
+	{
+		uid: "pokemon_platinum_ap",
+		name: "Pokemon Platinum Archipelago",
+		game_name: "Pokemon Platinum",
+		version: "2.2.1",
+		variants: [
+			{ uid: "standard", display_name: "Map Tracker (Horizontal)" },
+			{ uid: "var_vertical", display_name: "Map Tracker (Vertical)" },
+		],
+	},
+];
+const PACK_DIRS = ["/home/player/PopTracker/packs"];
+const LOAD_ERROR =
+	"scripts/logic.lua:42: attempt to index a nil value (global 'SLOT_DATA')";
+const PLACES = [
+	"Granite Cave",
+	"Meteor Falls",
+	"Mt. Chimney",
+	"Petalburg Woods",
+	"Route 104",
+	"Route 110",
+	"Rusturf Tunnel",
+	"Safari Zone",
+];
+/** A slot's missing locations, sorted by name like Rust. */
+const MISSING = PLACES.flatMap((place, i) =>
+	[1, 2, 3].map((n) => ({
+		id: 1000 + i * 10 + n,
+		name: `${place} - Item ${n}`,
+	})),
+);
+const NOT_NORMAL: SlotDetail["missing"][number]["level"][] = [
+	null,
+	"None",
+	"Partial",
+	"Inspect",
+	"SequenceBreak",
+	"Cleared",
+];
+const ITEMS: Record<string, SlotDetail["items"]> = {
+	"Pokemon Emerald": [
+		{ name: "Acro Bike", count: 1 },
+		{ name: "Potion", count: 4 },
+		{ name: "Stone Badge", count: 1 },
+		{ name: "Surf", count: 1 },
+	],
+	"A Link to the Past": [
+		{ name: "Bow", count: 1 },
+		{ name: "Progressive Sword", count: 2 },
+		{ name: "Rupees (20)", count: 3 },
+	],
+};
+// Like pack/mod.rs normalize_game_name: "Pokémon Emerald" matches "Pokemon Emerald".
+const norm = (g: string) =>
+	g.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 // Chat parts, as ap/print.rs renders them.
 const text = (t: string): ChatPart => ({ kind: "text", text: t });
@@ -170,6 +249,11 @@ const SEED_CHAT: ChatLine[] = [
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
+ * Logic: your Pokemon Emerald slot auto-matches a pack and is Ready (in_logic grows with ticks),
+ * your other games have none (NoPack); others' rows have no logic. `mockLogic=Loading|Failed`
+ * sets your first slot's logic; `ManyErrors` makes it Ready with 143 errors (20 listed), and
+ * `NoPackLoaded` makes its pack load but map nothing (NoPack with a pack).
+ * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -215,6 +299,13 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
+		logic: ["Loading", "Failed", "ManyErrors", "NoPackLoaded"].includes(
+			params.get("mockLogic") ?? "",
+		)
+			? (params.get("mockLogic") as MockState["logic"])
+			: null,
+		setPackError: params.get("mockSetPackError") === "1",
+		choices: {},
 	};
 }
 
@@ -248,6 +339,83 @@ export function createMock(
 	function addChat(line: ChatLine) {
 		s.chat.push({ id: s.chatNextId++, time: Date.now(), line });
 		if (s.chat.length > 500) s.chat.shift();
+	}
+
+	/** The pack a slot runs: its choice, else the one matched to its game. */
+	function packOf(name: string, game: string) {
+		const choice = s.choices?.[name] ?? { kind: "Auto" };
+		if (choice.kind === "None") return { choice, pack: null };
+		const info =
+			choice.kind === "Pack"
+				? PACKS.find((p) => p.uid === choice.detail.uid)
+				: PACKS.find((p) => norm(p.game_name) === norm(game));
+		if (!info) return { choice, pack: null };
+		const variant =
+			choice.kind === "Pack" ? choice.detail.variant : info.variants[0].uid;
+		const { uid, name: packName, version } = info;
+		return { choice, pack: { uid, name: packName, version, variant } };
+	}
+
+	/** One of your slots, like Rust's slot_detail; the logic is its overview row's. */
+	function slotDetail(room: MockRoom, name: string): SlotDetail | null {
+		const i = room.slots.findIndex((x) => x.name === name);
+		if (i < 0 || !room.my_slots.includes(name)) return null;
+		const { game } = room.slots[i];
+		const { choice, pack } = packOf(name, game);
+		const first = name === room.my_slots[0];
+		const inLogic = Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
+		const failed = pack && first && s.logic === "Failed";
+		const many = pack && first && s.logic === "ManyErrors";
+		// Like Rust: the first 20 distinct messages, the total in the logic. One repeat anyway,
+		// so the page can't rely on them being distinct.
+		const errors = failed
+			? [LOAD_ERROR]
+			: many
+				? Array.from({ length: 20 }, (_, k) =>
+						k === 19
+							? "scripts/items.lua:1: error 0"
+							: `scripts/items.lua:1: error ${k}`,
+					)
+				: pack
+					? ["AutoTracker:AddMemoryWatch is not supported"]
+					: [];
+		const logic: SlotLogic = !pack
+			? { kind: "NoPack", detail: { errors: 0 } }
+			: first && s.logic === "NoPackLoaded"
+				? { kind: "NoPack", detail: { errors: errors.length } }
+				: first && s.logic === "Loading"
+					? { kind: "Loading" }
+					: failed
+						? { kind: "Failed", detail: LOAD_ERROR }
+						: {
+								kind: "Ready",
+								detail: {
+									in_logic: inLogic,
+									pack: pack.name,
+									errors: many ? 143 : errors.length,
+								},
+							};
+		// Levels only once the pack has evaluated: the first `inLogic` are Normal, then every other level.
+		const missing = MISSING.map((x, j) => ({
+			...x,
+			level:
+				logic.kind !== "Ready"
+					? null
+					: j < inLogic
+						? ("Normal" as const)
+						: NOT_NORMAL[(j - inLogic) % NOT_NORMAL.length],
+		}));
+		return {
+			name,
+			game,
+			logic,
+			pack,
+			choice,
+			pack_dirs: PACK_DIRS,
+			errors,
+			items: ITEMS[game] ?? [],
+			missing,
+		};
 	}
 
 	function overview(): Overview | null {
@@ -292,6 +460,7 @@ export function createMock(
 						total,
 						goal_status: i === 7 ? null : i === 5 ? 30 : 20,
 						last_sent: s.lastSent[slot.name] ?? null,
+						logic: mine ? (slotDetail(room, slot.name)?.logic ?? null) : null,
 					};
 				},
 			),
@@ -405,6 +574,21 @@ export function createMock(
 				return null;
 			case "get_overview":
 				return overview();
+			case "get_slot": {
+				const room = activeRoom();
+				return room ? slotDetail(room, String(a.name)) : null;
+			}
+			case "list_packs":
+				return PACKS;
+			case "set_slot_pack": {
+				const room = activeRoom();
+				const name = String(a.name);
+				if (!room || !slotDetail(room, name)) throw `unknown slot ${name}`;
+				if (s.setPackError) throw "mock: set_slot_pack failed";
+				s.choices = { ...s.choices, [name]: a.choice as PackChoice };
+				restart();
+				return null;
+			}
 			case "get_chat":
 				emittedId = s.chatNextId;
 				return s.active ? s.chat : [];

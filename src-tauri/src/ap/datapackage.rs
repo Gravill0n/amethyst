@@ -8,19 +8,45 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use super::protocol::GameData;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 struct Names {
     items: HashMap<i64, String>,
     locations: HashMap<i64, String>,
 }
 
+/// One game's names with the "Archipelago" fallback, cheap to clone and send across threads.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct GameNames {
+    game: Option<Arc<Names>>,
+    archipelago: Option<Arc<Names>>,
+}
+
+impl GameNames {
+    pub fn item_name(&self, id: i64) -> String {
+        self.lookup(|n| n.items.get(&id))
+    }
+
+    pub fn location_name(&self, id: i64) -> String {
+        self.lookup(|n| n.locations.get(&id))
+    }
+
+    fn lookup<'a>(&'a self, f: impl Fn(&'a Names) -> Option<&'a String>) -> String {
+        [&self.game, &self.archipelago]
+            .into_iter()
+            .find_map(|n| n.as_deref().and_then(&f))
+            .cloned()
+            .unwrap_or_else(|| "Unknown".into())
+    }
+}
+
 #[derive(Debug)]
 pub struct DataPackageCache {
     dir: PathBuf,
-    games: HashMap<String, Names>,
+    games: HashMap<String, Arc<Names>>,
     data: HashMap<String, GameData>,
 }
 
@@ -80,19 +106,19 @@ impl DataPackageCache {
     }
 
     pub fn item_name(&self, game: &str, id: i64) -> String {
-        self.lookup(game, |n| n.items.get(&id))
+        self.names(game).item_name(id)
     }
 
     pub fn location_name(&self, game: &str, id: i64) -> String {
-        self.lookup(game, |n| n.locations.get(&id))
+        self.names(game).location_name(id)
     }
 
-    fn lookup<'a>(&'a self, game: &str, f: impl Fn(&'a Names) -> Option<&'a String>) -> String {
-        [game, "Archipelago"]
-            .iter()
-            .find_map(|g| self.games.get(*g).and_then(&f))
-            .cloned()
-            .unwrap_or_else(|| "Unknown".into())
+    /// `game`'s names as known now (a later `store` doesn't change them).
+    pub fn names(&self, game: &str) -> GameNames {
+        GameNames {
+            game: self.games.get(game).cloned(),
+            archipelago: self.games.get("Archipelago").cloned(),
+        }
     }
 
     /// Uses `data` for `game` without touching the cache directory.
@@ -103,10 +129,10 @@ impl DataPackageCache {
         };
         self.games.insert(
             game.to_owned(),
-            Names {
+            Arc::new(Names {
                 items: flip(&data.item_name_to_id),
                 locations: flip(&data.location_name_to_id),
-            },
+            }),
         );
     }
 }

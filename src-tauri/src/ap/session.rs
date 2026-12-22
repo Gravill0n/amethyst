@@ -29,7 +29,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 
-use super::datapackage::DataPackageCache;
+use super::datapackage::{DataPackageCache, GameNames};
 use super::print::{self, ChatLine};
 use super::protocol::{
     ClientMessage, Connect, GameData, Get, GetDataPackage, NetworkPlayer, NetworkSlot,
@@ -171,6 +171,11 @@ impl Session {
     /// Uses `data` for `game` as if it came from the cache (replay: no download needed).
     pub fn preload_datapackage(&mut self, game: &str, data: &GameData) {
         self.names.insert(game, data);
+    }
+
+    /// `game`'s item and location names (downloaded, cached or preloaded).
+    pub fn names(&self, game: &str) -> GameNames {
+        self.names.names(game)
     }
 
     /// The package in use for `game` (downloaded, cached or preloaded).

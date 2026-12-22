@@ -1,6 +1,12 @@
 import { expect, test } from "vitest";
 import type { SlotRow } from "./ipc.ts";
-import { loadSort, type SortKey, saveSort, sortRows } from "./overview.ts";
+import {
+	loadSort,
+	logicCell,
+	type SortKey,
+	saveSort,
+	sortRows,
+} from "./overview.ts";
 
 function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 	return {
@@ -12,6 +18,7 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		total: 100,
 		goal_status: null,
 		last_sent: null,
+		logic: null,
 		...over,
 	};
 }
@@ -38,6 +45,7 @@ const KEYS: SortKey[] = [
 	"percent",
 	"goal",
 	"activity",
+	"logic",
 ];
 
 test("your slots stay first for every key and direction", () => {
@@ -165,4 +173,71 @@ test("sort is saved and restored, defaulting to player ascending", () => {
 	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
 	map.set("overview_sort", "not json");
 	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+});
+
+test("each logic kind renders its label", () => {
+	expect(
+		logicCell({
+			kind: "Ready",
+			detail: { in_logic: 7, pack: "Emerald AP", errors: 0 },
+		}),
+	).toEqual({ text: "7", title: "Emerald AP" });
+	expect(logicCell({ kind: "NoPack", detail: { errors: 0 } })).toEqual({
+		text: "No logic",
+	});
+	expect(logicCell(null)).toEqual({ text: "—" });
+});
+
+test("pack errors get a pluralised warning label, none at 0", () => {
+	expect(
+		logicCell({
+			kind: "Ready",
+			detail: { in_logic: 7, pack: "Emerald AP", errors: 1 },
+		}),
+	).toEqual({ text: "7", title: "Emerald AP", errors: "1 pack error" });
+	expect(logicCell({ kind: "NoPack", detail: { errors: 3 } })).toEqual({
+		text: "No logic",
+		errors: "3 pack errors",
+	});
+});
+
+test("each other logic kind renders its label", () => {
+	expect(logicCell({ kind: "Loading" })).toEqual({ text: "Loading…" });
+	expect(logicCell({ kind: "Failed", detail: "logic.lua:4: boom" })).toEqual({
+		text: "Pack error",
+		title: "logic.lua:4: boom",
+	});
+	expect(logicCell(null)).toEqual({ text: "—" });
+});
+
+test("logic sorts by in-logic count, pinned and nulls last", () => {
+	const ready = (n: number) =>
+		({ kind: "Ready", detail: { in_logic: n, pack: "P", errors: 0 } }) as const;
+	const logicRows = [
+		row("Ash"),
+		row("Zed", {
+			mine: true,
+			logic: { kind: "NoPack", detail: { errors: 0 } },
+		}),
+		row("Bo", { mine: true, logic: ready(3) }),
+		row("Cy", { mine: true, logic: { kind: "Loading" } }),
+		row("Di", { mine: true, logic: ready(9) }),
+		row("Ed", { mine: true, logic: { kind: "Failed", detail: "x" } }),
+	];
+	expect(names(sortRows(logicRows, "logic", "asc"))).toEqual([
+		"Bo",
+		"Di",
+		"Cy",
+		"Ed",
+		"Zed",
+		"Ash",
+	]);
+	expect(names(sortRows(logicRows, "logic", "desc"))).toEqual([
+		"Di",
+		"Bo",
+		"Cy",
+		"Ed",
+		"Zed",
+		"Ash",
+	]);
 });

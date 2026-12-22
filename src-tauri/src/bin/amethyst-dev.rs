@@ -494,7 +494,12 @@ fn overview(conn: &Conn, mine: &[String], secs: Option<u64>) -> Result<(), Strin
             team: p.team,
         };
         let mut stats = Stats::new(now_ms());
-        let runner = RoomRunner::start(&room, &conn.password, &cache_dir(&conn.cache_dir)?);
+        let runner = RoomRunner::start(
+            &room,
+            &conn.password,
+            &cache_dir(&conn.cache_dir)?,
+            Default::default(),
+        );
         let mut changed = runner.subscribe();
         let mut alive = true;
         let mut tick = tokio::time::interval(Duration::from_secs(10));
@@ -677,6 +682,7 @@ mod tests {
             total: 10,
             goal_status: None,
             last_sent: None,
+            logic: None,
         }
     }
 

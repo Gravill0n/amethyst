@@ -15,9 +15,11 @@ import {
 	getOverview,
 	type Overview,
 	onOverview,
+	type SlotRow,
 } from "../ipc.ts";
 import {
 	loadSort,
+	logicCell,
 	type Sort,
 	type SortKey,
 	saveSort,
@@ -133,6 +135,35 @@ function SortHeader(props: {
 				{active && <Arrow aria-hidden size={14} />}
 			</button>
 		</th>
+	);
+}
+
+function LogicCell({ id, slot }: { id: string; slot: SlotRow }) {
+	const { logic } = slot;
+	const { text, title, errors } = logicCell(logic);
+	const tone =
+		logic?.kind === "Ready"
+			? "tabular-nums"
+			: logic?.kind === "Failed"
+				? "text-red-700"
+				: "text-neutral-500";
+	return (
+		<span className="inline-flex items-center gap-1">
+			<span title={title} className={tone}>
+				{text}
+			</span>
+			{errors && (
+				<Link
+					to="/room/$id/slot/$slot"
+					params={{ id, slot: slot.name }}
+					aria-label={errors}
+					title={errors}
+					className="rounded text-amber-600 hover:text-amber-800"
+				>
+					<TriangleAlert aria-hidden size={14} />
+				</Link>
+			)}
+		</span>
 	);
 }
 
@@ -303,6 +334,12 @@ export function RoomOverview() {
 									{...sortable}
 								/>
 								<SortHeader
+									k="logic"
+									label={m.overview_col_logic()}
+									title={m.overview_col_logic_title()}
+									{...sortable}
+								/>
+								<SortHeader
 									k="goal"
 									label={m.overview_col_status()}
 									{...sortable}
@@ -320,7 +357,7 @@ export function RoomOverview() {
 								<tr key={`group-${g.label}`} className="bg-neutral-50">
 									<th
 										scope="colgroup"
-										colSpan={6}
+										colSpan={7}
 										className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
 									>
 										{g.label}
@@ -329,7 +366,17 @@ export function RoomOverview() {
 								...g.rows.map((s) => (
 									<tr key={s.name}>
 										<th scope="row" className="p-2 font-medium">
-											{s.name}
+											{s.mine ? (
+												<Link
+													to="/room/$id/slot/$slot"
+													params={{ id, slot: s.name }}
+													className="underline"
+												>
+													{s.name}
+												</Link>
+											) : (
+												s.name
+											)}
 										</th>
 										<td className="p-2">{s.game}</td>
 										<td className="p-2">
@@ -349,6 +396,9 @@ export function RoomOverview() {
 												max={s.total || 1}
 												className="block h-1.5 w-24 accent-emerald-600"
 											/>
+										</td>
+										<td className="p-2">
+											<LogicCell id={id} slot={s} />
 										</td>
 										<td className="p-2">{goalLabel(s.goal_status)}</td>
 										<td className="p-2">

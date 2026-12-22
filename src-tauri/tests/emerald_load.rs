@@ -90,7 +90,11 @@ fn emerald_every_mapped_code_is_in_the_snapshot() {
 fn emerald_ap_handlers_track_items_without_errors() {
     let dir = common::emerald_pack();
     let engine = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
-    engine.set_slot(0, 4);
+    engine.set_session(amethyst::lua::archipelago::SessionInfo {
+        team: 0,
+        slot: 4,
+        ..Default::default()
+    });
     engine.dispatch(&HandlerEvent::Clear(json!({
         "goal": 0, "badges": 1, "hms": 1, "key_items": 1, "bikes": 1, "event_tickets": 0,
         "rods": 1, "overworld_items": 1, "hidden_items": 0, "npc_gifts": 1, "berry_trees": 0,
