@@ -213,8 +213,9 @@ impl PackEngine {
         tracker::click_item(&self.lua, code, action)
     }
 
-    /// A manual click on section `index` of location `loc`: `clear` clears a chest, else un-clears one.
-    pub fn click_section(&self, loc: usize, index: usize, clear: bool) -> SectionClick {
+    /// A manual click on section `index` of location ID `loc`: `clear` clears a chest, else
+    /// un-clears one.
+    pub fn click_section(&self, loc: &str, index: usize, clear: bool) -> SectionClick {
         tracker::click_section(&self.lua, loc, index, clear)
     }
 

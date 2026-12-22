@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -15,9 +15,10 @@ use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::logic::SlotPack;
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
+use crate::packui::{PackState, PackUi};
 use crate::room::{
-    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError,
-    SlotChoice, SlotDetail,
+    self, ItemButton, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner,
+    SayError, SectionButton, SlotChoice, SlotDetail,
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
@@ -1017,6 +1018,67 @@ async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
     .await
 }
 
+/// `f` on the active room's runner; `Err` with no active room.
+async fn on_runner<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&RoomRunner) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(app, |_, state| {
+        state
+            .runner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or_else(|| Err("no active room".into()), f)
+    })
+    .await
+}
+
+/// Your slot's pack UI; `null` until its pack has evaluated once.
+#[tauri::command]
+async fn get_pack_ui(app: AppHandle, name: String) -> Result<Option<Arc<PackUi>>, String> {
+    on_runner(app, move |r| r.pack_ui(&name)).await
+}
+
+/// Your slot's pack state; `null` while its `rev` is still `since`.
+#[tauri::command]
+async fn get_pack_state(
+    app: AppHandle,
+    name: String,
+    since: Option<u64>,
+) -> Result<Option<Arc<PackState>>, String> {
+    on_runner(app, move |r| r.pack_state(&name, since)).await
+}
+
+#[tauri::command]
+async fn click_item(
+    app: AppHandle,
+    name: String,
+    code: String,
+    button: ItemButton,
+) -> Result<(), String> {
+    on_runner(app, move |r| r.click_item(&name, &code, button)).await
+}
+
+#[tauri::command]
+async fn click_section(
+    app: AppHandle,
+    name: String,
+    location: String,
+    section: usize,
+    button: SectionButton,
+) -> Result<(), String> {
+    on_runner(app, move |r| {
+        r.click_section(&name, &location, section, button)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reset_overrides(app: AppHandle, name: String) -> Result<(), String> {
+    on_runner(app, move |r| r.reset_overrides(&name)).await
+}
+
 /// Async: network I/O only, never the keyring.
 #[tauri::command]
 async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
@@ -1063,6 +1125,11 @@ pub fn run() {
             set_slot_pack,
             get_chat,
             send_chat,
+            get_pack_ui,
+            get_pack_state,
+            click_item,
+            click_section,
+            reset_overrides,
             resolve_room_page
         ])
         .run(tauri::generate_context!())

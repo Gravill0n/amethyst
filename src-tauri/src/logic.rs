@@ -37,10 +37,10 @@ pub enum Msg {
         code: String,
         action: Action,
     },
-    /// A manual click on section `index` of location `loc`: `clear` clears a chest, else
+    /// A manual click on section `index` of location ID `loc`: `clear` clears a chest, else
     /// un-clears one. What it changes is pinned.
     ClickSection {
-        loc: usize,
+        loc: String,
         index: usize,
         clear: bool,
     },
@@ -251,7 +251,7 @@ impl Worker {
                         }
                     }
                     Msg::ClickSection { loc, index, clear } => {
-                        let click = self.engine.click_section(loc, index, clear);
+                        let click = self.engine.click_section(&loc, index, clear);
                         if !click.items.is_empty() || click.section.is_some() {
                             self.overrides.items.extend(click.items);
                             self.overrides.sections.extend(click.section);
@@ -704,9 +704,8 @@ mod tests {
         }
     }
 
-    fn cave() -> usize {
-        let e = PackEngine::load(minipack()).unwrap();
-        crate::lua::tracker::location_index(e.lua(), "Overworld/Cave").unwrap()
+    fn cave() -> String {
+        "Overworld/Cave".into()
     }
 
     fn sword_off_one_chest() -> Overrides {

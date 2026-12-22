@@ -23,7 +23,7 @@ keyring = { version = "=3.6.3", features = ["async-secret-service", "crypto-rust
 mlua = { version = "0.12.3", features = ["lua53", "vendored"] }
 reqwest = { version = "=0.13.5", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
-serde = { version = "1.0.230", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive", "rc"] }
 serde_json = { version = "1.0.157", features = ["preserve_order"] }
 tauri = { version = "=2.13.1", features = [] }
 tokio = { version = "=1.54.2", features = ["macros", "net", "rt", "sync", "time"] }

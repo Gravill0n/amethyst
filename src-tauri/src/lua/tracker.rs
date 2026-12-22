@@ -416,19 +416,18 @@ pub fn click_item(lua: &Lua, code: &str, action: Action) -> Option<ItemPin> {
     }
 }
 
-/// A manual click on section `index` of location `loc` (`MapTooltip::MakeLocationIcon`,
-/// maptooltip.cpp:246-270). The location is looked up by ID and a `ref` acts on the
+/// A manual click on section `index` of location ID `loc` (`MapTooltip::MakeLocationIcon`,
+/// maptooltip.cpp:246-270). The first location with that exact ID is used and a `ref` acts on the
 /// section it points to. With `clear_as_group`, each hosted item gets Primary (`clear`)
 /// or Secondary first. Then the section clears or un-clears a chest: logic goes stale and
 /// section handlers fire.
-pub fn click_section(lua: &Lua, loc: usize, index: usize, clear: bool) -> SectionClick {
+pub fn click_section(lua: &Lua, loc: &str, index: usize, clear: bool) -> SectionClick {
     let mut out = SectionClick::default();
     let Some((real, group, hosted)) = ({
         let st = state(lua);
         let locs = &st.locations;
-        locs.locations.get(loc).and_then(|l| {
-            let first = locs.locations.iter().position(|f| f.id == l.id)?;
-            let real = locs.real_section(*locs.locations[first].sections.get(index)?)?;
+        locs.locations.iter().find(|l| l.id == loc).and_then(|l| {
+            let real = locs.real_section(*l.sections.get(index)?)?;
             let s = &locs.sections[real];
             Some((real, s.clear_as_group, s.hosted_items.clone()))
         })
@@ -490,12 +489,6 @@ pub fn apply_section_pin(lua: &Lua, full_id: &str, cleared: i64) -> Option<bool>
         section_changed(lua, idx);
     }
     Some(changed.is_some())
-}
-
-/// The index of the first location with full ID `path` (tests outside this module).
-#[cfg(test)]
-pub(crate) fn location_index(lua: &Lua, path: &str) -> Option<usize> {
-    state(lua).locations.find_location(path)
 }
 
 /// LuaItem `i` changed (its `onChange`, tracker.cpp:1210-1227): logic goes stale and its
@@ -2259,8 +2252,12 @@ mod locations {
         assert!(!ok);
     }
 
-    fn loc(lua: &Lua, path: &str) -> usize {
-        state(lua).locations.find_location(path).unwrap()
+    /// The ID of the location `path` finds.
+    fn loc(lua: &Lua, path: &str) -> String {
+        let st = state(lua);
+        st.locations.locations[st.locations.find_location(path).unwrap()]
+            .id
+            .clone()
     }
 
     // maptooltip.cpp:246-270 and locationsection.cpp:153-173: a click on a `ref` section
@@ -2279,27 +2276,27 @@ mod locations {
         fresh_levels(&lua);
         let town = loc(&lua, "Overworld/Town");
         let id = "Overworld/Cave/Chest".to_owned();
-        let c = click_section(&lua, town, 0, true);
+        let c = click_section(&lua, &town, 0, true);
         assert_eq!(c.section, Some((id.clone(), 1)));
         assert!(c.items.is_empty());
         assert!(state(&lua).stale);
-        click_section(&lua, town, 0, true);
-        click_section(&lua, town, 0, true);
+        click_section(&lua, &town, 0, true);
+        click_section(&lua, &town, 0, true);
         assert_eq!(
-            click_section(&lua, town, 0, true),
+            click_section(&lua, &town, 0, true),
             SectionClick::default(),
             "all cleared"
         );
         assert_eq!(
-            click_section(&lua, town, 0, false).section,
+            click_section(&lua, &town, 0, false).section,
             Some((id.clone(), 2))
         );
         assert_eq!(
-            click_section(&lua, town, 1, true),
+            click_section(&lua, &town, 1, true),
             SectionClick::default(),
             "unresolved ref"
         );
-        assert_eq!(click_section(&lua, town, 9, true), SectionClick::default());
+        assert_eq!(click_section(&lua, &town, 9, true), SectionClick::default());
         let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
         assert_eq!(log, format!("{id}=2,{id}=1,{id}=0,{id}=1"));
     }
@@ -2324,7 +2321,7 @@ mod locations {
             ..on
         };
         assert_eq!(
-            click_section(&lua, altar, 0, true),
+            click_section(&lua, &altar, 0, true),
             SectionClick {
                 items: vec![("sword".into(), on)],
                 section: Some((id.clone(), 2)),
@@ -2332,7 +2329,7 @@ mod locations {
         );
         assert_eq!(provider_count(&lua, "sword"), 1);
         assert_eq!(
-            click_section(&lua, altar, 0, false),
+            click_section(&lua, &altar, 0, false),
             SectionClick {
                 items: vec![("sword".into(), off)],
                 section: Some((id, 0)),
@@ -2356,11 +2353,11 @@ mod locations {
         .unwrap();
         let cave = loc(&lua, "Overworld/Cave");
         assert_eq!(
-            click_section(&lua, cave, 1, true),
+            click_section(&lua, &cave, 1, true),
             SectionClick::default(),
             "no chests"
         );
-        click_section(&lua, cave, 1, false);
+        click_section(&lua, &cave, 1, false);
         let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
         assert_eq!(log, "a left,a right");
 
