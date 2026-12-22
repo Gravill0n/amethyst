@@ -84,6 +84,20 @@ rm -r ~/PopTracker/user-override/pokemon_platinum_ap ~/PopTracker/user-override/
 
 ## YOU: run PopTracker (A1, then B1)
 
+**First, move each pack's autosave aside** (PopTracker restores it on launch and its
+state can leak into the dump; it also overwrites it on exit). Put them back after
+the sitting:
+
+```sh
+for d in pokemon_platinum_ap/2.2.1/standard celeste_poptracker/2.1.3/map_tracker; do
+  f=~/.config/PopTracker/saves/$d/autosave.json; [ -f "$f" ] && mv -n "$f" "$f.amethyst-bak"
+done
+# after the sitting:
+for d in pokemon_platinum_ap/2.2.1/standard celeste_poptracker/2.1.3/map_tracker; do
+  f=~/.config/PopTracker/saves/$d/autosave.json; [ -f "$f.amethyst-bak" ] && mv "$f.amethyst-bak" "$f"
+done
+```
+
 Launch from the scratch dir (it has no `user-override/` folder) under `script`,
 which logs to the file the agent reads. Not `| tee`: through a pipe PopTracker's
 output is block-buffered, so the dump lines never reach the log.
@@ -711,12 +725,18 @@ Codes whose level or available count differs between Amethyst and PopTracker
 
 | Pack | Codes | start | mid | near_goal |
 |---|---|---|---|---|
-| Platinum (`standard`) | 1219 | 0 | 0 | 2 |
+| Platinum (`standard`) | 1219 | 0 | 0 | 0 |
 | Celeste (`map_tracker`) | 1215 | 0 | 0 | 0 |
 
-Platinum `near_goal` (open for Task 10): `@Sandgem Town/Lab - First Item from Prof Oak`
-and `@Sandgem Town/Lab - Item from Prof Rowan (After Regional Dex)` are level 6 in
-PopTracker, 3 in Amethyst. `tests/parity_platinum.rs` pins exactly these two.
+The first Platinum run (2026-12-22, 11:00) gave 2 near_goal diffs
+(`@Sandgem Town/Lab - First Item from Prof Oak` and
+`@Sandgem Town/Lab - Item from Prof Rowan (After Regional Dex)`: PopTracker 6, Amethyst 3).
+Not an engine bug: PopTracker restored its autosave on launch
+(`src/poptracker.cpp:1386-1450`), which held `Regional Pokemon Seen = 132` from real
+play. The pack only resets ITEM_MAPPING items on Clear, and the slot's seen-Pokémon
+data storage key is null, so that count survived and `^$see_regional_mons`
+(`scripts/logic/logic.lua:537`) returned Normal. Platinum was re-recorded at 11:20 with
+the autosave moved aside: 0/0/0. Celeste also restored an autosave but showed no diff.
 
 ## Sources
 

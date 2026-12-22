@@ -21,21 +21,8 @@ fn parity_mid() {
     assert_eq!(parity("mid"), None);
 }
 
-/// Pins the diffs found when recording; Task 10 fixes them and asserts `None` here.
 #[test]
 #[ignore = "needs AMETHYST_PLATINUM_PACK"]
 fn parity_near_goal() {
-    let report = parity("near_goal").expect("near_goal diffs are fixed: assert None");
-    let codes: Vec<&str> = report
-        .lines()
-        .skip(1)
-        .map(|l| l.split(": ours ").next().unwrap())
-        .collect();
-    assert_eq!(
-        codes,
-        [
-            "@Sandgem Town/Lab - First Item from Prof Oak",
-            "@Sandgem Town/Lab - Item from Prof Rowan (After Regional Dex)",
-        ]
-    );
+    assert_eq!(parity("near_goal"), None);
 }
