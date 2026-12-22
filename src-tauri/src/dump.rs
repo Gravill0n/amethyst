@@ -18,6 +18,9 @@ use crate::lua::archipelago::SessionInfo;
 
 /// The prefix of the PopTracker dump line.
 pub const POPTRACKER_MARKER: &str = "AMETHYST_DUMP ";
+/// The prefixes of the PopTracker UI and pin dump lines (`dump.lua` with a [`ui_codes`] chunk).
+pub const UI_MARKER: &str = "AMETHYST_UI ";
+pub const PINS_MARKER: &str = "AMETHYST_PINS ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Section {
@@ -69,6 +72,86 @@ impl Dump {
     /// Pretty JSON, one key per line, so two dumps diff cleanly.
     pub fn to_json(&self) -> String {
         serde_json::to_string_pretty(self).expect("dump always serialises")
+    }
+}
+
+/// The Lua chunk `make-override.sh` puts before `dump.lua`: `AMETHYST_UI_SECTIONS` (every
+/// section full ID) and `AMETHYST_UI_LOCATIONS` (every location ID), in load order, a duplicate
+/// ID kept at its first place (the one `FindObjectForCode` finds). Also returns the counts
+/// `(sections, locations, map locations)`; map locations count every location, duplicates too.
+/// It starts with a newline, like `dump.lua`, since a pack script may not end with one.
+pub fn ui_codes(engine: &PackEngine) -> (String, [usize; 3]) {
+    engine.settle();
+    let locs = crate::lua::tracker::locations(engine.lua());
+    let mut seen = std::collections::HashSet::new();
+    let sections: Vec<&str> = locs
+        .sections
+        .iter()
+        .map(|s| s.full_id.as_str())
+        .filter(|id| seen.insert(*id))
+        .collect();
+    seen.clear();
+    let locations: Vec<&str> = locs
+        .locations
+        .iter()
+        .map(|l| l.id.as_str())
+        .filter(|id| seen.insert(*id))
+        .collect();
+    let pins = locs.locations.iter().map(|l| l.map_locations.len()).sum();
+    // Rust's `{:?}` of a str is a valid Lua 5.3 literal (`\"`, `\\`, `\n`, `\u{..}`).
+    let table = |name: &str, ids: &[&str]| {
+        let body: String = ids.iter().map(|id| format!("{id:?},\n")).collect();
+        format!("{name} = {{\n{body}}}\n")
+    };
+    let chunk = format!(
+        "\n-- amethyst-dev ui-codes (see docs/m3-fixtures.md)\n{}{}",
+        table("AMETHYST_UI_SECTIONS", &sections),
+        table("AMETHYST_UI_LOCATIONS", &locations)
+    );
+    (chunk, [sections.len(), locations.len(), pins])
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiSection {
+    pub level: i64,
+    pub available: i64,
+    pub count: i64,
+    pub highlight: i64,
+}
+
+/// An `AMETHYST_UI` line: every section and location `FindObjectForCode` resolves (`null`:
+/// nothing, or not a section), sorted by ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiDump {
+    pub sections: BTreeMap<String, Option<UiSection>>,
+    pub locations: BTreeMap<String, Option<i64>>,
+}
+
+/// `<point>.ui.expected.json`: the last `AMETHYST_UI` line and the last `AMETHYST_PINS` line
+/// (`null` without the patched PopTracker's `AmethystPins`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UiExpected {
+    pub ui: UiDump,
+    pub pins: Option<Value>,
+}
+
+impl UiExpected {
+    pub fn from_poptracker_log(log: &str) -> Result<UiExpected, String> {
+        let last = |marker: &str| {
+            log.lines()
+                .rev()
+                .find_map(|l| l.split_once(marker).map(|(_, j)| j))
+        };
+        let ui = last(UI_MARKER).ok_or(format!("no {UI_MARKER:?} line in the log"))?;
+        let ui = serde_json::from_str(ui).map_err(|e| format!("bad UI line: {e}"))?;
+        let pins = last(PINS_MARKER)
+            .map(|j| serde_json::from_str(j).map_err(|e| format!("bad pins line: {e}")))
+            .transpose()?;
+        Ok(UiExpected { ui, pins })
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).expect("UI dump always serialises")
     }
 }
 
@@ -440,5 +523,138 @@ some noise
         assert_eq!(serde_json::from_str::<Dump>(&d.to_json()).unwrap(), d);
         assert!(Dump::from_poptracker_log("nothing here").is_err());
         assert!(Dump::from_poptracker_log("AMETHYST_DUMP {").is_err());
+    }
+
+    #[test]
+    fn ui_codes_lists_every_section_and_location_once_in_load_order() {
+        let e = engine();
+        let (once, counts) = ui_codes(&e);
+        // Loading a file again duplicates every ID; the first copy stays, in place.
+        e.lua()
+            .load(r#"Tracker:AddLocations("locations/map.json")"#)
+            .exec()
+            .unwrap();
+        let (chunk, again) = ui_codes(&e);
+        assert_eq!(chunk, once);
+        assert_eq!(again[..2], counts[..2]);
+        assert!(again[2] > counts[2], "map locations count duplicates");
+
+        let locs = crate::lua::tracker::locations(e.lua());
+        let first = |ids: Vec<&String>| {
+            let mut v: Vec<String> = Vec::new();
+            for id in ids {
+                if !v.contains(id) {
+                    v.push(id.clone());
+                }
+            }
+            v
+        };
+        let secs = first(locs.sections.iter().map(|s| &s.full_id).collect());
+        let ls = first(locs.locations.iter().map(|l| &l.id).collect());
+        assert!(secs.len() > 3 && ls.len() > 3, "{secs:?} {ls:?}");
+        e.lua().load(&chunk).exec().unwrap();
+        let got: (Vec<String>, Vec<String>) =
+            eval(&e, "return AMETHYST_UI_SECTIONS, AMETHYST_UI_LOCATIONS");
+        assert_eq!(got, (secs.clone(), ls.clone()));
+        assert_eq!(counts[..2], [secs.len(), ls.len()]);
+    }
+
+    #[test]
+    fn ui_codes_quotes_ids_as_lua_strings() {
+        let (chunk, _) = ui_codes(&engine());
+        let odd = "a\"b\\c\nd\u{1b}é\u{200b}";
+        let lua = mlua::Lua::new();
+        let back: String = lua.load(format!("return {odd:?}")).eval().unwrap();
+        assert_eq!(back, odd);
+        assert!(chunk.starts_with("\n-- amethyst-dev ui-codes"));
+    }
+
+    /// `dump.lua` with the `ui_codes` chunk prints, at the idle point, an `AMETHYST_UI` line
+    /// with every section and location as our own Lua reads see them, after `AMETHYST_DUMP`;
+    /// `AMETHYST_PINS` only once an `AmethystPins` global exists.
+    #[test]
+    fn dump_lua_prints_ui_line_and_pins_when_available() {
+        let e = engine();
+        let (chunk, _) = ui_codes(&e);
+        e.lua()
+            .load(
+                r#"OUT = {}
+                print = function(s) OUT[#OUT + 1] = s end
+                Tracker:FindObjectForCode("@Overworld/Cave/Chest").Highlight = 3"#,
+            )
+            .exec()
+            .unwrap();
+        e.lua().load(&chunk).exec().unwrap();
+        e.lua()
+            .load(include_str!("../../tools/poptracker-dump/dump.lua"))
+            .exec()
+            .unwrap();
+        e.dispatch(&HandlerEvent::Clear(json!({"list": [1]})));
+        e.run_frames(3.0);
+        let lines = e.lua().load("return OUT").eval::<Vec<String>>().unwrap();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].starts_with(POPTRACKER_MARKER));
+        assert!(lines[1].starts_with(UI_MARKER));
+        let log = lines.join("\n");
+        let got = UiExpected::from_poptracker_log(&log).unwrap();
+        assert_eq!(got.pins, None);
+
+        let snap = e.snapshot();
+        let locs = crate::lua::tracker::locations(e.lua());
+        let views = crate::lua::tracker::section_views(e.lua());
+        assert_eq!(got.ui.sections.len(), snap.sections.len());
+        for (id, s) in &snap.sections {
+            let i = locs.sections.iter().position(|x| &x.full_id == id).unwrap();
+            let want = UiSection {
+                level: s.level as i64,
+                available: s.available,
+                count: locs.sections[i].item_count,
+                highlight: views[i].2,
+            };
+            assert_eq!(got.ui.sections[id], Some(want), "{id}");
+        }
+        assert_eq!(
+            got.ui.sections["@Overworld/Cave/Chest".trim_start_matches('@')]
+                .unwrap()
+                .highlight,
+            3
+        );
+        assert_eq!(got.ui.locations.len(), snap.locations.len());
+        for (id, level) in &snap.locations {
+            assert_eq!(got.ui.locations[id], Some(*level as i64), "{id}");
+        }
+
+        e.lua()
+            .load(r#"function AmethystPins() return '{"pins":[[1,0]]}' end OUT = {}"#)
+            .exec()
+            .unwrap();
+        e.dispatch(&HandlerEvent::Clear(json!({"list": [1]})));
+        e.run_frames(3.0);
+        let lines = e.lua().load("return OUT").eval::<Vec<String>>().unwrap();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        let got = UiExpected::from_poptracker_log(&lines.join("\n")).unwrap();
+        assert_eq!(got.pins, Some(json!({"pins": [[1, 0]]})));
+    }
+
+    #[test]
+    fn expected_ui_takes_the_last_lines_and_needs_a_ui_line() {
+        let log = r#"AMETHYST_UI {"sections":{"A/B":null},"locations":{"A":1}}
+AMETHYST_PINS {"old":true}
+[Lua] AMETHYST_UI {"sections":{"Z/Y":{"level":6,"available":0,"count":2,"highlight":1}},"locations":{"Z":null}}
+AMETHYST_PINS {"new":true}
+"#;
+        let got = UiExpected::from_poptracker_log(log).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&got.to_json()).unwrap(),
+            json!({"ui": {"sections": {"Z/Y": {"level": 6, "available": 0, "count": 2, "highlight": 1}},
+                "locations": {"Z": null}}, "pins": {"new": true}})
+        );
+        let no_pins = UiExpected::from_poptracker_log(log.lines().next().unwrap()).unwrap();
+        assert_eq!(no_pins.pins, None);
+        assert!(no_pins.to_json().contains("\"pins\": null"));
+        let err =
+            UiExpected::from_poptracker_log("AMETHYST_DUMP {}\nAMETHYST_PINS {}").unwrap_err();
+        assert!(err.contains("AMETHYST_UI"), "{err}");
+        assert!(UiExpected::from_poptracker_log("AMETHYST_UI {").is_err());
     }
 }

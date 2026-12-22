@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Writes a PopTracker user override that is a pack's own script plus the Amethyst dump block.
-#   make-override.sh <pack.zip|pack dir> <pack uid> <pack file> <out dir>
-# Output: <out dir>/<uid>/<pack file> = the pack file, byte for byte, then dump.lua.
+#   make-override.sh <pack.zip|pack dir> <pack uid> <pack file> <out dir> [ui codes.lua]
+# Output: <out dir>/<uid>/<pack file> = the pack file, byte for byte, then the optional
+# `amethyst-dev ui-codes` chunk (docs/m3-fixtures.md), then dump.lua.
 # A .lua target also gets the same content as <name>.LUA: PopTracker's `require` tries .LUA
 # first (src/luasandbox/require.h) and zip lookups ignore case (src/core/zip.cpp, miniz
 # flags 0), so without it the pack's own zipped file wins over the override's .lua.
@@ -9,12 +10,16 @@
 # Nothing is written outside <out dir>. See docs/m2-fixtures.md.
 set -euo pipefail
 
-if [ $# -ne 4 ]; then
-    echo "usage: $0 <pack.zip|pack dir> <pack uid> <pack file> <out dir>" >&2
+if [ $# -ne 4 ] && [ $# -ne 5 ]; then
+    echo "usage: $0 <pack.zip|pack dir> <pack uid> <pack file> <out dir> [ui codes.lua]" >&2
     exit 2
 fi
 src=$1 uid=$2 file=$3 out=$4
-dump_lua="$(dirname "$0")/dump.lua"
+tail_files=("$(dirname "$0")/dump.lua")
+if [ $# -eq 5 ]; then
+    [ -f "$5" ] || { echo "no such ui codes file: $5" >&2; exit 1; }
+    tail_files=("$5" "${tail_files[@]}")
+fi
 
 case "$file" in /* | *..*) echo "pack file must be a relative path inside the pack: $file" >&2; exit 2 ;; esac
 case "$uid" in */* | *..* | '') echo "bad pack uid: $uid" >&2; exit 2 ;; esac
@@ -36,9 +41,9 @@ fi
 dest="$out/$uid/$file"
 mkdir -p "$(dirname "$dest")"
 if [ -d "$src" ]; then
-    cat -- "$src/${hits[0]}" "$dump_lua" >"$dest"
+    cat -- "$src/${hits[0]}" "${tail_files[@]}" >"$dest"
 else
-    { unzip -p "$src" "${hits[0]}"; cat -- "$dump_lua"; } >"$dest"
+    { unzip -p "$src" "${hits[0]}"; cat -- "${tail_files[@]}"; } >"$dest"
 fi
 echo "$dest"
 case "$dest" in *.lua)
