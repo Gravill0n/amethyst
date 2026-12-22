@@ -1,5 +1,11 @@
 import { expect, test } from "vitest";
-import { choiceOf, levelBadge, packsFor } from "./slot.tsx";
+import {
+	choiceOf,
+	levelBadge,
+	packsFor,
+	validateSlotSearch,
+	viewOf,
+} from "./slot.tsx";
 
 test("missing location levels map to badges", () => {
 	expect(
@@ -51,4 +57,15 @@ test("select values map to pack choices", () => {
 		kind: "Pack",
 		detail: { uid: "ap_emerald", variant: "v" },
 	});
+});
+
+test("the slot view comes from the URL, else Tracker with a pack and Details without", () => {
+	expect(validateSlotSearch({ view: "details" })).toEqual({ view: "details" });
+	expect(validateSlotSearch({ view: "tracker" })).toEqual({ view: "tracker" });
+	expect(validateSlotSearch({ view: "map" })).toEqual({});
+	expect(validateSlotSearch({})).toEqual({});
+	expect(viewOf(undefined, true)).toBe("tracker");
+	expect(viewOf(undefined, false)).toBe("details");
+	expect(viewOf("details", true)).toBe("details");
+	expect(viewOf("tracker", false)).toBe("tracker");
 });

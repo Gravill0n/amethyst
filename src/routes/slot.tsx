@@ -1,5 +1,5 @@
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { useEffect, useId, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useState } from "react";
 import {
 	type AccessibilityLevel,
 	getSlot,
@@ -11,6 +11,7 @@ import {
 	setSlotPack,
 } from "../ipc.ts";
 import { logicCell } from "../overview.ts";
+import { PackView } from "../pack/PackView.tsx";
 import { m } from "../paraglide/messages.js";
 import { loadOverview } from "./room.tsx";
 import { input, primary } from "./room-form.tsx";
@@ -24,6 +25,22 @@ export async function loadSlot(
 ): Promise<SlotDetail | null> {
 	await loadOverview(id);
 	return getSlot(slot);
+}
+
+export type SlotView = "tracker" | "details";
+
+/** The slot page's `?view=`; absent or unknown means the default (`viewOf`). */
+export function validateSlotSearch(search: Record<string, unknown>): {
+	view?: SlotView;
+} {
+	return search.view === "tracker" || search.view === "details"
+		? { view: search.view }
+		: {};
+}
+
+/** The tab shown: the one in the URL, else Tracker for a slot with a pack and Details without. */
+export function viewOf(view: SlotView | undefined, hasPack: boolean): SlotView {
+	return view ?? (hasPack ? "tracker" : "details");
 }
 
 /** A missing location's badge; null without a level. `Cleared` never reaches a missing
@@ -211,6 +228,9 @@ function PackChooser({
 export function SlotPage() {
 	const { id } = route.useParams();
 	const s = route.useLoaderData();
+	const search = route.useSearch();
+	const navigate = route.useNavigate();
+	const ids = useId();
 	const router = useRouter();
 	// Read once per visit: listing rescans the packs folders, and the page reloads on every
 	// overview event.
@@ -258,8 +278,26 @@ export function SlotPage() {
 			? Math.max(s.logic.detail.errors, s.errors.length)
 			: s.errors.length;
 
+	const view = viewOf(search.view, !!s.pack);
+	const show = (v: SlotView) =>
+		navigate({ search: { view: v }, replace: true });
+	const tabs: [SlotView, string][] = [
+		["tracker", m.slot_tab_tracker()],
+		["details", m.slot_tab_details()],
+	];
+	// Arrow keys move between the two tabs (ARIA tabs pattern, automatic activation).
+	function onTabKey(e: KeyboardEvent) {
+		if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+		e.preventDefault();
+		const next = view === "tracker" ? "details" : "tracker";
+		show(next);
+		document.getElementById(`${ids}-tab-${next}`)?.focus();
+	}
+
 	return (
-		<main className="mx-auto max-w-screen-lg space-y-6 p-4">
+		<main
+			className={`space-y-6 p-4 ${view === "details" ? "mx-auto max-w-screen-lg" : ""}`}
+		>
 			<div className="space-y-1">
 				{back}
 				<h2 className="text-xl font-semibold break-words">{s.name}</h2>
@@ -303,6 +341,73 @@ export function SlotPage() {
 				)}
 			</div>
 
+			<div
+				role="tablist"
+				aria-label={m.slot_tabs()}
+				className="flex gap-1 border-b border-neutral-200"
+			>
+				{tabs.map(([v, label]) => (
+					<button
+						key={v}
+						type="button"
+						role="tab"
+						id={`${ids}-tab-${v}`}
+						aria-selected={view === v}
+						aria-controls={`${ids}-panel`}
+						tabIndex={view === v ? 0 : -1}
+						onClick={() => show(v)}
+						onKeyDown={onTabKey}
+						className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${view === v ? "border-neutral-900 font-semibold" : "border-transparent text-neutral-600 hover:text-neutral-900"}`}
+					>
+						{label}
+					</button>
+				))}
+			</div>
+
+			<div
+				role="tabpanel"
+				id={`${ids}-panel`}
+				aria-labelledby={`${ids}-tab-${view}`}
+				className="space-y-6"
+			>
+				{view === "tracker" ? (
+					none ? (
+						<p className="text-sm text-neutral-500">{m.pack_none()}</p>
+					) : s.logic.kind === "Ready" ? (
+						<PackView name={s.name} />
+					) : (
+						// Loading or Failed: the pack line above says which.
+						<p role="status" className="text-sm text-neutral-500">
+							{status}
+						</p>
+					)
+				) : (
+					<SlotDetails
+						slot={s}
+						packs={packs}
+						errorCount={errorCount}
+						none={none}
+					/>
+				)}
+			</div>
+		</main>
+	);
+}
+
+/** The M2 page: the pack chooser, the pack's errors, received items and missing locations. */
+function SlotDetails({
+	slot: s,
+	packs,
+	errorCount,
+	none,
+}: {
+	slot: SlotDetail;
+	packs: PackInfo[] | null;
+	errorCount: number;
+	none: boolean;
+}) {
+	return (
+		<>
 			<PackChooser key={JSON.stringify(s.choice)} slot={s} packs={packs} />
 
 			{s.errors.length > 0 && (
@@ -377,6 +482,6 @@ export function SlotPage() {
 					)}
 				</section>
 			</div>
-		</main>
+		</>
 	);
 }

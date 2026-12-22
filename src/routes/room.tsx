@@ -156,6 +156,8 @@ function LogicCell({ id, slot }: { id: string; slot: SlotRow }) {
 				<Link
 					to="/room/$id/slot/$slot"
 					params={{ id, slot: slot.name }}
+					// The errors are listed under Details.
+					search={{ view: "details" }}
 					aria-label={errors}
 					title={errors}
 					className="rounded text-amber-600 hover:text-amber-800"

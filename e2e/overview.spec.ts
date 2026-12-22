@@ -424,7 +424,9 @@ test("in logic column: count, labels, sort, pack errors, EN then FR", async ({
 	await expect(emerald).toHaveText(/^\d+$/);
 	await expect(logic(page, /^Gravi_Zelda/).getByRole("link")).toHaveCount(0);
 	await warning.click();
-	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
+	await expect(page).toHaveURL(
+		/\/room\/room-1\/slot\/Gravi_Emerald\?view=details$/,
+	);
 	await expect(page.getByText(/^Pack errors \(1\)/)).toBeVisible();
 	await page.goBack();
 	await expect(slotRows(page)).toHaveCount(12);
