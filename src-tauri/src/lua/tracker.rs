@@ -27,11 +27,14 @@ use crate::pack::Pack;
 use crate::pack::items::{Action, Item, ItemPin, ItemType, parse_items};
 use crate::pack::locations::{Locations, MapDef};
 use crate::pack::rules::{self, AccessibilityLevel, Env, Levels, PinSection, Visibility};
+use crate::packui::ItemUi;
 
 /// Tracker data of one Lua state (stored as app data).
 struct TrackerState {
     pack: Pack,
     items: Vec<Item>,
+    /// Lowercased code → the JSON items that can provide it, in load order (codes never change).
+    providers: HashMap<String, Vec<usize>>,
     /// Composite toggles and their left/right part items (indices into `items`).
     composites: Vec<(usize, [Option<usize>; 2])>,
     locations: Locations,
@@ -107,6 +110,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     lua.set_app_data(TrackerState {
         pack,
         items: Vec::new(),
+        providers: HashMap::new(),
         composites: Vec::new(),
         locations: Locations::default(),
         watches: Vec::new(),
@@ -361,11 +365,13 @@ fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
 /// JSON items first, then LuaItems (tracker.cpp:571-617). LuaItem callbacks may use
 /// the tracker, so no state borrow is held across them.
 fn provider_count(lua: &Lua, code: &str) -> i64 {
-    let json: i64 = state(lua)
-        .items
-        .iter()
-        .map(|i| i.provider_count(code))
-        .sum();
+    let json: i64 = {
+        let st = state(lua);
+        json_providers(&st, code)
+            .iter()
+            .map(|&i| st.items[i].provider_count(code))
+            .sum()
+    };
     json + luaitem::provider_count(lua, code)
 }
 
@@ -376,10 +382,17 @@ fn can_provide(lua: &Lua, key: ItemKey, code: &str) -> bool {
     }
 }
 
+/// The JSON items that can provide `code` (ASCII case-insensitive), in load order.
+fn json_providers<'a>(st: &'a TrackerState, code: &str) -> &'a [usize] {
+    st.providers
+        .get(&code.to_ascii_lowercase())
+        .map_or(&[], Vec::as_slice)
+}
+
 /// The item a non-`@` code finds (`FindObjectForCode`, `getItemByCode`): the first
 /// JSON item that can provide it, else the first LuaItem.
 fn find_item(lua: &Lua, code: &str) -> Option<ItemKey> {
-    let json = state(lua).items.iter().position(|i| i.can_provide(code));
+    let json = json_providers(&state(lua), code).first().copied();
     json.map(ItemKey::Json)
         .or_else(|| luaitem::find(lua, code).map(ItemKey::Lua))
 }
@@ -587,6 +600,17 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
             for item in items {
                 let idx = {
                     let mut st = state(lua);
+                    let idx = st.items.len();
+                    let stages = item
+                        .stages
+                        .iter()
+                        .filter(|_| item.kind != ItemType::CompositeToggle);
+                    for code in item.codes.iter().chain(stages.flat_map(|s| &s.codes)) {
+                        let list = st.providers.entry(code.clone()).or_default();
+                        if list.last() != Some(&idx) {
+                            list.push(idx);
+                        }
+                    }
                     st.items.push(item);
                     st.stale = true;
                     st.items.len() - 1
@@ -1173,6 +1197,57 @@ pub fn location_highlight(lua: &Lua, loc: usize, ml: usize) -> i64 {
     pin_sections(lua, loc, ml).map_or(0, |secs| rules::pin_highlight(&secs))
 }
 
+/// [`pin_state`] and [`location_highlight`] in one pass.
+pub fn pin_view(lua: &Lua, loc: usize, ml: usize) -> (i8, i64) {
+    match pin_sections(lua, loc, ml) {
+        Some(secs) => (rules::pin_state(&secs), rules::pin_highlight(&secs)),
+        None => (-1, 0),
+    }
+}
+
+/// The loaded locations and sections.
+pub fn locations(lua: &Lua) -> Locations {
+    state(lua).locations.clone()
+}
+
+/// Every section, by index: its Lua state, whether it shows, and its `Highlight`.
+pub fn section_views(lua: &Lua) -> Vec<(SectionState, bool, i64)> {
+    fresh_levels(lua);
+    let n = state(lua).locations.sections.len();
+    (0..n)
+        .map(|i| {
+            let s = section_state(lua, i);
+            let st = state(lua);
+            let visible = st.visibility.section(&st.locations, i);
+            (s, visible, st.highlights.get(&i).copied().unwrap_or(0))
+        })
+        .collect()
+}
+
+/// What the item a layout code finds shows (`Tracker::getItemByCode`, then
+/// `TrackerView::updateItem`); `None` if no item provides `code`.
+pub fn item_ui(lua: &Lua, code: &str) -> Option<ItemUi> {
+    match find_item(lua, code)? {
+        ItemKey::Json(i) => {
+            let st = state(lua);
+            let item = &st.items[i];
+            let mut ui = ItemUi {
+                name: item.name.clone(),
+                icon: item.icon(),
+                overlay: item.badge_text.clone(),
+                overlay_color: item.badge_text_color.clone(),
+                overlay_bg: item.overlay_background.clone(),
+                overlay_align: item.overlay_align.clone(),
+                overlay_font_size: item.overlay_font_size,
+                overridden: false,
+            };
+            ui.show_count(item.acquired_count(), item.max_count);
+            Some(ui)
+        }
+        ItemKey::Lua(i) => Some(luaitem::ui(lua, i)),
+    }
+}
+
 /// The sections pin `ml` of `loc` reads, or `None` when the pin is hidden. Like PopTracker,
 /// the location is looked up by ID, so a duplicate ID shows the first one's sections, and
 /// an unresolved `ref` (a blank section) is left out.
@@ -1198,7 +1273,7 @@ fn pin_sections(lua: &Lua, loc: usize, ml: usize) -> Option<Vec<PinSection>> {
         let hosted = codes
             .iter()
             .filter(|c| {
-                state(lua).items.iter().any(|i| i.can_provide(c)) || luaitem::find(lua, c).is_some()
+                !json_providers(&state(lua), c).is_empty() || luaitem::find(lua, c).is_some()
             })
             .map(|c| provider_count(lua, c) != 0)
             .collect();

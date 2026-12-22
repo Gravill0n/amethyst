@@ -1,0 +1,11 @@
+[
+  {
+    "name": "Shrine",
+    "map_locations": [{ "map": "world", "x": 5, "y": 6 }, { "map": "inset", "x": 1, "y": 1 }],
+    "sections": [
+      { "name": "Gift", "hosted_item": "shield, boss_a" },
+      { "ref": "Overworld/Cave/Chest" },
+      { "name": "Gone", "ref": "Nowhere/Chest" }
+    ]
+  }
+]

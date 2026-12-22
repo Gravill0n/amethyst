@@ -162,7 +162,9 @@ pub struct Item {
     /// Lua `.BadgeText`/`.BadgeTextColor` (UI only).
     pub badge_text: String,
     pub badge_text_color: String,
-    /// Lua `:SetOverlayAlign`/`:SetOverlayFontSize` (UI only).
+    /// JSON `overlay_background`, `overlay_align` and `overlay_font_size` (else
+    /// `badge_font_size`); Lua `:SetOverlayAlign`/`:SetOverlayFontSize` (UI only).
+    pub overlay_background: String,
     pub overlay_align: String,
     pub overlay_font_size: i64,
     images: Images,
@@ -255,8 +257,10 @@ pub fn parse_items(json: &Value) -> Result<(Vec<Item>, Vec<String>)> {
             decrement: int(&v["decrement"], increment),
             badge_text: String::new(),
             badge_text_color: String::new(),
-            overlay_align: String::new(),
-            overlay_font_size: 0,
+            // jsonitem.cpp:66-68.
+            overlay_background: v["overlay_background"].as_str().unwrap_or("").to_owned(),
+            overlay_align: v["overlay_align"].as_str().unwrap_or("").to_owned(),
+            overlay_font_size: int(&v["overlay_font_size"], int(&v["badge_font_size"], 0)),
             images: Images::parse(v, true),
             icon_override: None,
             active,

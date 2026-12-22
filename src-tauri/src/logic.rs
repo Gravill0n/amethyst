@@ -19,6 +19,7 @@ use crate::lua::archipelago::SessionInfo;
 use crate::pack::Pack;
 use crate::pack::items::Action;
 use crate::pack::rules::AccessibilityLevel;
+use crate::packui::{self, PackState, PackUi, UiCache};
 use crate::slots::Overrides;
 
 /// What the slot feeds its engine.
@@ -89,6 +90,9 @@ pub struct LogicReport {
     pub errors: Arc<[String]>,
     /// How many pack errors were reported in all, repeats included.
     pub error_total: usize,
+    /// What the Tracker tab shows, as of the last evaluation (none before it).
+    pub ui: Option<Arc<PackUi>>,
+    pub pack_state: Option<Arc<PackState>>,
 }
 
 impl LogicReport {
@@ -98,6 +102,8 @@ impl LogicReport {
             location_levels: Arc::default(),
             errors: Arc::default(),
             error_total: 0,
+            ui: None,
+            pack_state: None,
         }
     }
 }
@@ -154,6 +160,7 @@ pub(crate) fn spawn_with(
 ) -> EngineHandle {
     let slot = slot.into();
     let pack = slot.pack.clone();
+    let smooth = pack.smooth();
     let (tx, rx) = mpsc::channel();
     let (report_tx, reports) = watch::channel(LogicReport::state(LogicState::Loading));
     let stop = Arc::new(AtomicBool::new(false));
@@ -175,6 +182,7 @@ pub(crate) fn spawn_with(
                             overrides: slot.overrides,
                             save: slot.save,
                             missing: BTreeSet::new(),
+                            ui: UiCache::new(smooth),
                         };
                         w.run(&load, &rx, &outgoing, &report_tx);
                     }
@@ -203,6 +211,7 @@ struct Worker {
     save: SaveOverrides,
     /// Pinned codes and section IDs the pack doesn't have, logged once.
     missing: BTreeSet<String>,
+    ui: UiCache,
 }
 
 impl Worker {
@@ -254,6 +263,7 @@ impl Worker {
                         self.overrides = Overrides::default();
                         (self.save)(&self.overrides);
                         self.missing.clear();
+                        self.ui.clear();
                         self.engine = match load() {
                             Ok(engine) => engine,
                             Err(e) => {
@@ -279,7 +289,7 @@ impl Worker {
             // PackEngine::settle evaluates even under BulkUpdate.
             if !self.engine.bulk_update() {
                 self.engine.settle();
-                reports.send_replace(report(&self.engine));
+                reports.send_replace(self.report());
             }
             flush(&self.engine, epoch, outgoing);
             match rx.recv() {
@@ -314,6 +324,18 @@ fn flush(engine: &PackEngine, epoch: u64, outgoing: &UnboundedSender<Outgoing>) 
     }
 }
 
+impl Worker {
+    fn report(&mut self) -> LogicReport {
+        let ui = self.ui.get(&self.engine);
+        let pack_state = packui::build_state(&self.engine, &ui, &self.overrides);
+        LogicReport {
+            ui: Some(ui),
+            pack_state: Some(Arc::new(pack_state)),
+            ..report(&self.engine)
+        }
+    }
+}
+
 fn report(engine: &PackEngine) -> LogicReport {
     let (state, levels) = match location_levels(engine) {
         Ok(levels) if levels.is_empty() => (LogicState::NoPack, levels),
@@ -328,6 +350,8 @@ fn report(engine: &PackEngine) -> LogicReport {
         location_levels: Arc::new(levels),
         errors: engine.errors().into(),
         error_total: engine.error_count(),
+        ui: None,
+        pack_state: None,
     }
 }
 
@@ -734,6 +758,37 @@ mod tests {
     }
 
     #[test]
+    fn reports_carry_the_pack_snapshot_and_its_overrides() {
+        let (h, mut rx, _) = pin_handle(Overrides::default());
+        connect(&h, 1, 0);
+        probe(&h, &mut rx);
+        let before = h.reports().borrow().clone();
+        let (ui, state) = (before.ui.unwrap(), before.pack_state.unwrap());
+        assert_eq!(state.ui_rev, ui.rev);
+        assert!(!state.items["sword"].overridden);
+
+        h.send(Msg::ClickItem {
+            code: "sword".into(),
+            action: Action::Primary,
+        });
+        let after = wait_report(&h, |r| r.pack_state.as_ref().unwrap().overrides == 1);
+        let got = after.pack_state.unwrap();
+        assert!(got.items["sword"].overridden);
+        assert!(got.rev > state.rev);
+        // The click swapped the layouts (the `sword` watch): a new PackUi.
+        assert!(after.ui.unwrap().rev > ui.rev);
+
+        probe(&h, &mut rx);
+        let same = h.reports().borrow().clone();
+        assert!(same.pack_state.unwrap().rev > got.rev);
+        assert_eq!(
+            same.ui.unwrap().rev,
+            got.ui_rev,
+            "no registry change, same PackUi"
+        );
+    }
+
+    #[test]
     fn reset_equals_a_fresh_engine_on_the_same_log_and_sends_nothing() {
         let (h, mut rx, saved) = pin_handle(sword_off_one_chest());
         *saved.lock().unwrap() = sword_off_one_chest();
@@ -773,6 +828,7 @@ mod tests {
             overrides: pins.clone(),
             save: Box::new(|_| panic!("applying pins saves nothing")),
             missing: BTreeSet::new(),
+            ui: UiCache::new(minipack().smooth()),
         };
         w.apply_pins();
         let lua = w.engine.lua();

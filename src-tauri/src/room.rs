@@ -1126,6 +1126,8 @@ pub(crate) mod tests {
                 location_levels: Arc::new(levels.into()),
                 errors: Arc::default(),
                 error_total: 0,
+                ui: Option::None,
+                pack_state: Option::None,
             });
         }
         let ready = SlotLogic::Ready {
@@ -1238,6 +1240,8 @@ pub(crate) mod tests {
                 ),
                 errors: (0..25).map(|n| n.to_string()).collect(),
                 error_total: 1000,
+                ui: Option::None,
+                pack_state: Option::None,
             });
         }
         let d = detail(&runner).unwrap();
