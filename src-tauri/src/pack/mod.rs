@@ -67,7 +67,7 @@ impl Pack {
     pub fn open(dir: &Path) -> Result<Pack> {
         let root = find_root(dir)?.canonicalize()?;
         let text = read_bom_stripped(&root.join("manifest.json"))?;
-        let raw: RawManifest = serde_json::from_str(&text)?;
+        let raw: RawManifest = serde_json::from_value(parse_jsonc(&text)?)?;
         let mut variants = Vec::new();
         for (uid, v) in raw.variants {
             let mut parts = Path::new(&uid).components();
@@ -137,6 +137,11 @@ impl Pack {
         read_bom_stripped(&self.resolve(rel)?)
     }
 
+    /// Reads a pack JSON file: BOM stripped, JSONC accepted (see [`parse_jsonc`]).
+    pub fn read_json(&self, rel: &str) -> Result<serde_json::Value> {
+        parse_jsonc(&self.read_text(rel)?)
+    }
+
     /// Whether the AP slot `game` is this pack's `game_name` (accent/case-insensitive).
     pub fn matches_game(&self, ap_game: &str) -> bool {
         normalize_game_name(ap_game) == normalize_game_name(&self.manifest.game_name)
@@ -177,6 +182,50 @@ fn read_bom_stripped(path: &Path) -> Result<String> {
         Some(rest) => rest.to_owned(),
         None => text,
     })
+}
+
+/// Parses JSON the way PopTracker reads pack files: `//` and `/* */` comments outside
+/// strings, and trailing commas before `]`/`}`, are accepted.
+pub fn parse_jsonc(text: &str) -> Result<serde_json::Value> {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                out.push(c);
+                while let Some(c) = chars.next() {
+                    out.push(c);
+                    match c {
+                        '\\' => out.extend(chars.next()),
+                        '"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            '/' if chars.peek() == Some(&'/') => while chars.next_if(|&c| c != '\n').is_some() {},
+            '/' if chars.peek() == Some(&'*') => {
+                chars.next();
+                let mut prev = ' ';
+                loop {
+                    match chars.next() {
+                        Some('/') if prev == '*' => break,
+                        Some(c) => prev = c,
+                        None => return Err(invalid("unterminated /* comment")),
+                    }
+                }
+                out.push(' ');
+            }
+            ']' | '}' => {
+                let kept = out.trim_end();
+                if kept.ends_with(',') {
+                    out.truncate(kept.len() - 1);
+                }
+                out.push(c);
+            }
+            _ => out.push(c),
+        }
+    }
+    Ok(serde_json::from_str(&out)?)
 }
 
 fn invalid(msg: &str) -> Error {
@@ -351,6 +400,43 @@ mod tests {
         assert!(shadow.is_err());
         assert!(etc.is_err());
         assert_eq!(alias.unwrap(), "ok", "in-pack symlinks still work");
+    }
+
+    #[test]
+    fn read_json_strips_bom_comments_and_trailing_commas() {
+        let pack = Pack::open(&minipack()).unwrap();
+        let json = pack.read_json("locations/commented.jsonc").unwrap();
+        let crate_ = &json[0]["sections"][0];
+        assert_eq!(json[0]["name"], "Docks");
+        assert_eq!(crate_["chest_unopened_img"], "images//crate.png /* kept */");
+        assert_eq!(crate_["item_count"], 2);
+    }
+
+    #[test]
+    fn manifest_may_have_comments() {
+        let dir = temp_pack("jsonc", "/* c */ {\"v\": {\"flags\": [\"ap\"], // x\n}}");
+        let pack = Pack::open(&dir);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(pack.unwrap().variant, "v");
+    }
+
+    // PopTracker 0.35.4 reads pack JSON with `parse_jsonc`: nlohmann `json::parse(s, nullptr,
+    // true, true)` (ignore_comments), retried after blanking the last ',' before each
+    // "unexpected token" error, so trailing commas load. Unrecoverable errors fail the load.
+    // https://github.com/black-sliver/PopTracker/blob/v0.35.4/src/core/jsonutil.h#L34-L61
+    #[test]
+    fn jsonc_keeps_strings_and_accepts_trailing_commas() {
+        let v = parse_jsonc(r#"{"a\"//": "/*x*/", "b": [1, 2, /* c */ ], "c": ",]", }"#).unwrap();
+        assert_eq!(v["a\"//"], "/*x*/");
+        assert_eq!(v["b"], serde_json::json!([1, 2]));
+        assert_eq!(v["c"], ",]");
+    }
+
+    #[test]
+    fn jsonc_rejects_unterminated_block_comment_and_bad_json() {
+        assert!(parse_jsonc("[1] /* open").is_err());
+        assert!(parse_jsonc("[1, 2").is_err());
+        assert!(parse_jsonc("[1] / 2").is_err());
     }
 
     #[test]

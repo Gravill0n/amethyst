@@ -101,8 +101,7 @@ type RawRules = Vec<Vec<String>>;
 impl Locations {
     /// Adds the locations of one JSON file. Returns the unsupported keys met
     /// (e.g. `parent`), so the caller can report them.
-    pub fn add_json(&mut self, text: &str) -> Result<Vec<String>> {
-        let json: Value = serde_json::from_str(text)?;
+    pub fn add_json(&mut self, json: &Value) -> Result<Vec<String>> {
         if !json.is_array() {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -110,7 +109,7 @@ impl Locations {
             ));
         }
         let mut unsupported = Vec::new();
-        self.add_node(&json, "", &[], &[], &mut unsupported);
+        self.add_node(json, "", &[], &[], &mut unsupported);
         Ok(unsupported)
     }
 
@@ -349,7 +348,7 @@ mod tests {
         );
         let mut locs = Locations::default();
         let unsupported = locs
-            .add_json(&std::fs::read_to_string(path).unwrap())
+            .add_json(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
             .unwrap();
         assert_eq!(unsupported, ["location parent"]);
         locs

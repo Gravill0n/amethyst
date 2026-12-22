@@ -1,0 +1,11 @@
+﻿// Invented JSONC locations: BOM, comments, trailing commas.
+[
+  /* block
+     comment */
+  {
+    "name": "Docks", // line comment
+    "sections": [
+      { "name": "Crate", "item_count": 2, "chest_unopened_img": "images//crate.png /* kept */", },
+    ],
+  },
+]

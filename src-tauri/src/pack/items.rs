@@ -39,8 +39,7 @@ pub struct Item {
 
 /// Parses an items JSON array. Items of unsupported types are skipped and their
 /// type names returned in the second vec, so the caller can report them.
-pub fn parse_items(text: &str) -> Result<(Vec<Item>, Vec<String>)> {
-    let json: Value = serde_json::from_str(text)?;
+pub fn parse_items(json: &Value) -> Result<(Vec<Item>, Vec<String>)> {
     let arr = json
         .as_array()
         .ok_or_else(|| Error::new(ErrorKind::InvalidData, "items json is not an array"))?;
@@ -202,7 +201,8 @@ mod tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/minipack/items/items.json"
         );
-        parse_items(&std::fs::read_to_string(path).unwrap()).unwrap()
+        parse_items(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+            .unwrap()
     }
 
     fn item(name: &str) -> Item {

@@ -1,0 +1,4 @@
+// Invented JSONC items.
+[
+  { "name": "Lamp", "type": "toggle", "codes": "lamp" /* inline */ },
+]

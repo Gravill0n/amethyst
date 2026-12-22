@@ -304,8 +304,8 @@ fn call_rule_func(lua: &Lua, name: &str, args: &[String]) -> i64 {
 }
 
 fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
-    let text = state(lua).pack.read_text(&path);
-    match text.and_then(|t| parse_items(&t)) {
+    let json = state(lua).pack.read_json(&path);
+    match json.and_then(|j| parse_items(&j)) {
         Ok((items, skipped)) => {
             for ty in skipped {
                 record_unimplemented(lua, &format!("item type {ty}"));
@@ -323,8 +323,8 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 }
 
 fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
-    let text = state(lua).pack.read_text(&path);
-    let added = text.and_then(|t| state(lua).locations.add_json(&t));
+    let json = state(lua).pack.read_json(&path);
+    let added = json.and_then(|j| state(lua).locations.add_json(&j));
     state(lua).stale = true;
     match added {
         Ok(unsupported) => {
@@ -599,6 +599,19 @@ mod items {
             .eval()
             .unwrap();
         assert!(!ok);
+    }
+
+    #[test]
+    fn add_items_reads_jsonc() {
+        let lua = minipack_state();
+        let active: bool = lua
+            .load(
+                r#"assert(Tracker:AddItems("items/commented.jsonc"))
+                return Tracker:FindObjectForCode("lamp").Active"#,
+            )
+            .eval()
+            .unwrap();
+        assert!(!active, "Lamp loaded, inactive");
     }
 
     #[test]
@@ -932,7 +945,10 @@ mod locations {
         let lua = minipack_state();
         let logic = state(&lua).pack.read_text("scripts/logic.lua").unwrap();
         lua.load(logic).exec().unwrap();
-        state(&lua).locations.add_json(json).unwrap();
+        state(&lua)
+            .locations
+            .add_json(&serde_json::from_str(json).unwrap())
+            .unwrap();
         lua
     }
 
@@ -1027,6 +1043,19 @@ mod locations {
             .unwrap();
         assert_eq!(level, 0);
         assert!(api_usage(&lua).unimplemented.contains("access rule ^$func"));
+    }
+
+    #[test]
+    fn add_locations_reads_jsonc() {
+        let lua = minipack_state();
+        let count: i64 = lua
+            .load(
+                r#"assert(Tracker:AddLocations("locations/commented.jsonc"))
+                return Tracker:FindObjectForCode("@Docks/Crate").ChestCount"#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(count, 2);
     }
 
     #[test]
