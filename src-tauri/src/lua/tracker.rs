@@ -47,6 +47,8 @@ struct TrackerState {
     replaying: bool,
     /// `Tracker.AllowDeferredLogicUpdate`; stored only (logic is lazy).
     allow_deferred_logic_update: bool,
+    /// Section `.Highlight` values other than `Highlight.None` (0), by section index.
+    highlights: HashMap<usize, i64>,
 }
 
 struct Watch {
@@ -78,6 +80,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         bulk_items: Vec::new(),
         replaying: false,
         allow_deferred_logic_update,
+        highlights: HashMap::new(),
     });
     let g = lua.globals();
     let levels = lua.create_table()?;
@@ -85,6 +88,18 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         levels.raw_set(name, level as i64)?;
     }
     g.raw_set("AccessibilityLevel", levels)?;
+    // PopTracker v0.35.4 src/core/locationsection.h:12-18, src/poptracker.cpp:1364-1370.
+    let highlight = lua.create_table()?;
+    for (name, n) in [
+        ("Avoid", -1),
+        ("None", 0),
+        ("NoPriority", 1),
+        ("Unspecified", 2),
+        ("Priority", 3),
+    ] {
+        highlight.raw_set(name, n)?;
+    }
+    g.raw_set("Highlight", highlight)?;
     let tracker: Table = g.get("Tracker")?;
     bind_props(lua, &tracker)?;
     let api = |key, f| bind(lua, &tracker, "Tracker", key, f);
@@ -98,6 +113,11 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     api(
         "AddLayouts",
         lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
+    )?;
+    // PopTracker asks the user before opening an https link; we never open links.
+    api(
+        "OpenLink",
+        lua.create_function(|_, _: Variadic<Value>| Ok(false))?,
     )?;
     api(
         "UiHint",
@@ -139,8 +159,9 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     )
 }
 
-/// Serves `Tracker.BulkUpdate` and `Tracker.AllowDeferredLogicUpdate` from the state,
-/// ahead of the unimplemented guard. Other new keys are stored on the table as usual.
+/// Serves `Tracker.BulkUpdate`, `Tracker.AllowDeferredLogicUpdate` and the read-only
+/// `Tracker.ActiveVariantUID` from the state, ahead of the unimplemented guard.
+/// Other new keys are stored on the table as usual.
 fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     let meta = tracker
         .metatable()
@@ -148,6 +169,12 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     let guard: Function = meta.raw_get("__index")?;
     let index = lua.create_function(move |lua, (t, key): (Table, Value)| {
         let name = prop_name(&key);
+        if name == "ActiveVariantUID" {
+            record_used(lua, "Tracker.ActiveVariantUID");
+            return lua
+                .create_string(&state(lua).pack.variant)
+                .map(Value::String);
+        }
         let value = match name.as_str() {
             "BulkUpdate" => state(lua).bulk_update,
             "AllowDeferredLogicUpdate" => state(lua).allow_deferred_logic_update,
@@ -158,6 +185,12 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     })?;
     let new_index = lua.create_function(|lua, (t, key, value): (Table, Value, Value)| {
         let name = prop_name(&key);
+        // PopTracker v0.35.4 src/core/tracker.cpp:748-749.
+        if name == "ActiveVariantUID" {
+            return Err(mlua::Error::runtime(
+                "Tried to write read-only property Tracker.ActiveVariantUID",
+            ));
+        }
         if !matches!(name.as_str(), "BulkUpdate" | "AllowDeferredLogicUpdate") {
             return t.raw_set(key, value);
         }
@@ -596,7 +629,11 @@ impl UserData for SectionRef {
         methods.add_meta_method(MetaMethod::Index, |lua, this, key: String| {
             if matches!(
                 key.as_str(),
-                "AccessibilityLevel" | "ChestCount" | "AvailableChestCount" | "FullID"
+                "AccessibilityLevel"
+                    | "ChestCount"
+                    | "AvailableChestCount"
+                    | "FullID"
+                    | "Highlight"
             ) {
                 record_used(lua, &format!("LocationSection.{key}"));
             }
@@ -609,6 +646,7 @@ impl UserData for SectionRef {
                 "ChestCount" => Value::Integer(sec.item_count),
                 "AvailableChestCount" => Value::Integer(sec.available_chest_count()),
                 "FullID" => Value::String(lua.create_string(&sec.full_id)?),
+                "Highlight" => Value::Integer(st.highlights.get(&this.0).copied().unwrap_or(0)),
                 _ => {
                     drop(st);
                     unknown_prop(lua, &format!("LocationSection.{key}"))?
@@ -618,6 +656,17 @@ impl UserData for SectionRef {
         methods.add_meta_method(
             MetaMethod::NewIndex,
             |lua, this, (key, value): (String, Value)| {
+                // PopTracker v0.35.4 src/core/locationsection.cpp:283-290: any number is
+                // stored (UI only, no logic change).
+                // ponytail: no section-changed handlers yet (Task 5 fires them on a change).
+                if key == "Highlight" {
+                    record_used(lua, "LocationSection.Highlight");
+                    let n = lua
+                        .coerce_number(value)?
+                        .ok_or_else(|| mlua::Error::runtime("Highlight: number expected"))?;
+                    state(lua).highlights.insert(this.0, n as i64);
+                    return Ok(());
+                }
                 if key != "AvailableChestCount" {
                     record_unimplemented(lua, &format!("LocationSection.{key}"));
                     return Ok(());
@@ -1209,7 +1258,7 @@ mod locations {
         lua.load(
             r#"
             local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
-            local _ = s.Highlight
+            local _ = s.Owner
             s.CapturedItem = 1
             local _ = Tracker:FindObjectForCode("@Overworld").Owner
             "#,
@@ -1217,7 +1266,7 @@ mod locations {
         .exec()
         .unwrap();
         let u = api_usage(&lua).unimplemented;
-        assert!(u.contains("LocationSection.Highlight"));
+        assert!(u.contains("LocationSection.Owner"));
         assert!(u.contains("LocationSection.CapturedItem"));
         assert!(u.contains("Location.Owner"));
         assert!(u.contains("location parent"));
@@ -1233,6 +1282,53 @@ mod locations {
             .add_json(&serde_json::from_str(json).unwrap())
             .unwrap();
         lua
+    }
+
+    #[test]
+    fn section_highlight_round_trips_like_poptracker() {
+        let lua = minipack_state();
+        let (before, after, other, err): (i64, i64, i64, String) = lua
+            .load(
+                r#"
+                local s = Tracker:FindObjectForCode("@Overworld/Cave/Chest")
+                local before = s.Highlight
+                s.Highlight = Highlight.Priority
+                local ok, e = pcall(function() s.Highlight = "high" end)
+                assert(not ok)
+                return before, Tracker:FindObjectForCode("@Overworld/Cave/Chest").Highlight,
+                    Highlight.Avoid, tostring(e)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!((before, after, other), (0, 3, -1));
+        assert!(err.contains("number expected"), "{err}");
+        let u = api_usage(&lua);
+        assert!(u.used.contains("LocationSection.Highlight"));
+        // The minipack's own `location parent` gap is the only one.
+        assert_eq!(u.unimplemented.len(), 1, "{:?}", u.unimplemented);
+    }
+
+    #[test]
+    fn active_variant_is_read_only_and_open_link_is_a_no_op() {
+        let lua = minipack_state();
+        let (variant, opened, write_err): (String, bool, String) = lua
+            .load(
+                r#"
+                local ok, e = pcall(function() Tracker.ActiveVariantUID = "x" end)
+                assert(not ok)
+                return Tracker.ActiveVariantUID, Tracker:OpenLink("https://example.com", ""), tostring(e)
+                "#,
+            )
+            .eval()
+            .unwrap();
+        assert_eq!(variant, "standard");
+        assert!(!opened);
+        assert!(write_err.contains("read-only"), "{write_err}");
+        let u = api_usage(&lua);
+        assert!(u.used.contains("Tracker.ActiveVariantUID"));
+        assert!(u.used.contains("Tracker:OpenLink"));
+        assert_eq!(u.unimplemented.len(), 1, "{:?}", u.unimplemented);
     }
 
     #[test]

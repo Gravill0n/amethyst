@@ -113,7 +113,11 @@ impl fmt::Display for ApiUsage {
 struct ScriptErrors(Vec<String>);
 
 /// Globals that get an unimplemented-stub guard.
-const GUARDED: [&str; 3] = ["Tracker", "ScriptHost", "Archipelago"];
+const GUARDED: [&str; 4] = ["Tracker", "ScriptHost", "Archipelago", "ImageReference"];
+
+/// `PopVersion`: the PopTracker version packs are checked against (Celeste gates its
+/// autotracking on it).
+pub const POP_VERSION: &str = "0.35.4";
 
 /// Builds one sandboxed state: base (minus file/chunk loading) + string + table + math.
 /// `collectgarbage` is kept: harmless and some packs call it.
@@ -143,6 +147,17 @@ pub fn new_state() -> Result<Lua> {
         guard_table(&lua, &t, name)?;
         g.raw_set(name, t)?;
     }
+    g.raw_set("PopVersion", POP_VERSION)?;
+    // PopTracker v0.35.4 src/core/imagereference.cpp:10: the path itself stands for the image.
+    let images: Table = g.get("ImageReference")?;
+    let from_path = lua.create_function(|_, (_, path): (Value, String)| Ok(path))?;
+    bind(
+        &lua,
+        &images,
+        "ImageReference",
+        "FromPackRelativePath",
+        from_path,
+    )?;
     Ok(lua)
 }
 
@@ -261,6 +276,22 @@ mod tests {
         let lua = new_state().unwrap();
         let v: String = lua.globals().get("_VERSION").unwrap();
         assert_eq!(v, "Lua 5.3");
+    }
+
+    #[test]
+    fn pop_version_and_image_references_are_plain_values() {
+        let lua = new_state().unwrap();
+        let (newer, path): (bool, String) = lua
+            .load(
+                r#"return PopVersion >= "0.26.0", ImageReference:FromPackRelativePath("images/a.png")"#,
+            )
+            .eval()
+            .unwrap();
+        assert!(newer);
+        assert_eq!(path, "images/a.png");
+        let usage = api_usage(&lua);
+        assert!(usage.used.contains("ImageReference:FromPackRelativePath"));
+        assert!(usage.unimplemented.is_empty());
     }
 
     #[test]

@@ -173,11 +173,20 @@ mod tests {
         let e = PackEngine::load(minipack()).unwrap();
         let v: i64 = e
             .lua()
-            .load("Tracker.Custom = 3; Tracker:OpenLink('x'); return Tracker.Custom")
+            .load("Tracker.Custom = 3; Tracker:AddClasses('x'); return Tracker.Custom")
             .eval()
             .unwrap();
         assert_eq!(v, 3);
-        assert!(e.api_usage().unimplemented.contains("Tracker:OpenLink"));
+        assert!(e.api_usage().unimplemented.contains("Tracker:AddClasses"));
+    }
+
+    #[test]
+    fn loaded_pack_gets_require_but_stays_sandboxed() {
+        let e = PackEngine::load(minipack()).unwrap();
+        assert!(global::<bool>(&e, "type(require) == 'function'"));
+        for name in ["io", "os", "debug", "package", "dofile", "loadfile", "load"] {
+            assert!(global::<bool>(&e, &format!("{name} == nil")), "{name}");
+        }
     }
 
     #[test]
