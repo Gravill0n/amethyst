@@ -7,6 +7,7 @@ pub mod pack;
 pub mod room;
 pub mod rooms;
 pub mod secrets;
+pub mod slots;
 pub mod webtracker;
 
 use std::fs;
