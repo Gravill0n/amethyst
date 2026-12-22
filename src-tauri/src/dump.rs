@@ -34,34 +34,16 @@ pub struct Dump {
 
 impl Dump {
     /// Settles the engine ([`PackEngine::settle`]), then resolves every unique `@` code of
-    /// the pack's `LOCATION_MAPPING` global (values are code lists, or one code string as in
-    /// Celeste) like `Tracker:FindObjectForCode`.
+    /// [`PackEngine::location_mapping`] like `Tracker:FindObjectForCode`.
     pub fn of(engine: &PackEngine) -> Result<Dump, String> {
         engine.settle();
-        let codes: Option<Vec<String>> = engine
-            .lua()
-            .load(
-                r#"if type(LOCATION_MAPPING) ~= "table" then return nil end
-                local out = {}
-                local function add(code)
-                    if type(code) == "string" and code:sub(1, 1) == "@" then
-                        out[#out + 1] = code
-                    end
-                end
-                for _, v in pairs(LOCATION_MAPPING) do
-                    if type(v) == "table" then
-                        for _, code in ipairs(v) do add(code) end
-                    else
-                        add(v)
-                    end
-                end
-                return out"#,
-            )
-            .eval()
-            .map_err(|e| format!("reading LOCATION_MAPPING: {e}"))?;
-        let codes = codes.ok_or("the pack defines no LOCATION_MAPPING table")?;
-        let sections = codes
-            .into_iter()
+        let mapping = engine
+            .location_mapping()
+            .map_err(|e| format!("reading LOCATION_MAPPING: {e}"))?
+            .ok_or("the pack defines no LOCATION_MAPPING table")?;
+        let sections = mapping
+            .into_values()
+            .flatten()
             .map(|code| {
                 let s = engine.section_for_code(&code).map(|s| Section {
                     level: s.level as i64,

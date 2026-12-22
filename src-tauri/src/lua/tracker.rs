@@ -273,6 +273,11 @@ fn bind_props(lua: &Lua, tracker: &Table) -> Result<()> {
     meta.raw_set("__newindex", new_index)
 }
 
+/// `Tracker.BulkUpdate`, read without counting as pack API usage.
+pub fn bulk_update(lua: &Lua) -> bool {
+    state(lua).bulk_update
+}
+
 /// Sets `Tracker.BulkUpdate`. Switching it off replays the queued item changes like
 /// PopTracker: one watch round per item, keeping only each item's last change, in order.
 /// BulkUpdate stays on during the replay, so changes made by watches meanwhile are

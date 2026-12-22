@@ -116,6 +116,41 @@ impl PackEngine {
         );
     }
 
+    /// `Tracker.BulkUpdate` (reading it here is not pack API usage).
+    pub fn bulk_update(&self) -> bool {
+        tracker::bulk_update(&self.lua)
+    }
+
+    /// The pack's `LOCATION_MAPPING` global: AP location id → its `@` codes (values are code
+    /// lists, or one code string as in Celeste; other values are skipped). `None` if the
+    /// global is not a table. Keys that are not integers are skipped.
+    pub fn location_mapping(&self) -> Result<Option<BTreeMap<i64, Vec<String>>>> {
+        self.lua
+            .load(
+                r#"if type(LOCATION_MAPPING) ~= "table" then return nil end
+                local out = {}
+                for k, v in pairs(LOCATION_MAPPING) do
+                    local id = math.type(k) == "integer" and k or nil
+                    if id then
+                        local codes = {}
+                        local function add(code)
+                            if type(code) == "string" and code:sub(1, 1) == "@" then
+                                codes[#codes + 1] = code
+                            end
+                        end
+                        if type(v) == "table" then
+                            for _, code in ipairs(v) do add(code) end
+                        else
+                            add(v)
+                        end
+                        out[id] = codes
+                    end
+                end
+                return out"#,
+            )
+            .eval()
+    }
+
     pub fn watch_count(&self) -> usize {
         tracker::watch_count(&self.lua)
     }

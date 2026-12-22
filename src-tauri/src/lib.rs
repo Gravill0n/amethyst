@@ -2,6 +2,7 @@ pub mod ap;
 pub mod app;
 pub mod dump;
 pub mod engine;
+pub mod logic;
 pub mod lua;
 pub mod pack;
 pub mod room;
