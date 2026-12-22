@@ -1,0 +1,31 @@
+[
+  {
+    "name": "Map",
+    "chest_unopened_img": "images/closed.png",
+    "chest_opened_img": "images/opened.png",
+    "overlay_background": "#80000000",
+    "children": [
+      {
+        "name": "Hut",
+        "chest_opened_img": "images/hut_open.png",
+        "map_locations": [
+          {
+            "map": "world",
+            "x": 10,
+            "y": "20",
+            "size": 16,
+            "shape": "diamond",
+            "restrict_visibility_rules": ["sword, bow", ["map_on"]],
+            "force_invisibility_rules": "hidden"
+          },
+          { "map": "inset", "x": 1.5, "shape": "circle", "border_thickness": 3, "force_invisibility_rules": "" },
+          "bad"
+        ],
+        "sections": [
+          { "name": "Pot" },
+          { "name": "Bed", "chest_unopened_img": "images/bed.png", "overlay_background": 5 }
+        ]
+      }
+    ]
+  }
+]

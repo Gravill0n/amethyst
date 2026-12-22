@@ -9,6 +9,8 @@
 //! - A node with its own rules gets, for each own group and each inherited group,
 //!   `inherited ++ own`; a node without rules inherits its parent's groups unchanged.
 //! - `item_count` defaults to 1, or 0 with `hosted_item` or `ref`.
+//! - `chest_unopened_img`, `chest_opened_img` and `overlay_background` are inherited from
+//!   the parent location by children and sections unless set to a string.
 
 use std::io::{Error, ErrorKind, Result};
 
@@ -53,8 +55,33 @@ pub struct Location {
     pub name: String,
     pub access_rules: Vec<RuleGroup>,
     pub visibility_rules: Vec<RuleGroup>,
+    pub map_locations: Vec<MapLocation>,
     /// Indexes into [`Locations::sections`].
     pub sections: Vec<usize>,
+}
+
+/// One pin of a location on a map (`MapLocation::FromJSON`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MapLocation {
+    pub map: String,
+    pub x: i64,
+    pub y: i64,
+    /// −1: the map's `location_size`.
+    pub size: i64,
+    /// −1: the map's `location_border_thickness`.
+    pub border_thickness: i64,
+    pub shape: Shape,
+    pub restrict_visibility_rules: Vec<RuleGroup>,
+    pub force_invisibility_rules: Vec<RuleGroup>,
+}
+
+/// Pin shape; `Unspecified` uses the map's `location_shape`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Unspecified,
+    Rect,
+    Diamond,
+    Trapezoid,
 }
 
 #[derive(Debug, Clone)]
@@ -69,6 +96,11 @@ pub struct Section {
     pub ref_path: Option<String>,
     pub access_rules: Vec<RuleGroup>,
     pub visibility_rules: Vec<RuleGroup>,
+    /// Image paths; empty when unset.
+    pub chest_unopened_img: String,
+    pub chest_opened_img: String,
+    /// Chest count background colour, `#(AA)RRGGBB`; empty when unset.
+    pub overlay_background: String,
     cleared: i64,
 }
 
@@ -109,7 +141,7 @@ impl Locations {
             ));
         }
         let mut unsupported = Vec::new();
-        self.add_node(json, "", &[], &[], &mut unsupported);
+        self.add_node(json, "", &[], &[], ["", "", ""], &mut unsupported);
         Ok(unsupported)
     }
 
@@ -119,11 +151,19 @@ impl Locations {
         parent_id: &str,
         parent_access: &[Vec<String>],
         parent_visibility: &[Vec<String>],
+        parent_imgs: [&str; 3],
         unsupported: &mut Vec<String>,
     ) {
         if let Some(arr) = j.as_array() {
             for v in arr {
-                self.add_node(v, parent_id, parent_access, parent_visibility, unsupported);
+                self.add_node(
+                    v,
+                    parent_id,
+                    parent_access,
+                    parent_visibility,
+                    parent_imgs,
+                    unsupported,
+                );
             }
             return;
         }
@@ -142,6 +182,7 @@ impl Locations {
         };
         let access = combine_rules(&j["access_rules"], parent_access);
         let visibility = combine_rules(&j["visibility_rules"], parent_visibility);
+        let imgs = inherit_imgs(j, parent_imgs);
         let mut sections = Vec::new();
         for s in j["sections"].as_array().into_iter().flatten() {
             if !s.is_object() {
@@ -151,6 +192,7 @@ impl Locations {
             let hosted_items = commasplit(s["hosted_item"].as_str().unwrap_or(""));
             let ref_path = s["ref"].as_str().map(str::to_owned);
             let default_count = i64::from(hosted_items.is_empty() && ref_path.is_none());
+            let sec_imgs = inherit_imgs(s, imgs);
             sections.push(self.sections.len());
             self.sections.push(Section {
                 full_id: format!("{id}/{sec_name}"),
@@ -161,6 +203,9 @@ impl Locations {
                 ref_path,
                 access_rules: parse_rules(&combine_rules(&s["access_rules"], &access)),
                 visibility_rules: parse_rules(&combine_rules(&s["visibility_rules"], &visibility)),
+                chest_unopened_img: sec_imgs[0].to_owned(),
+                chest_opened_img: sec_imgs[1].to_owned(),
+                overlay_background: sec_imgs[2].to_owned(),
                 cleared: 0,
             });
         }
@@ -169,9 +214,16 @@ impl Locations {
             name,
             access_rules: parse_rules(&access),
             visibility_rules: parse_rules(&visibility),
+            map_locations: j["map_locations"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|m| m.is_object())
+                .map(map_location)
+                .collect(),
             sections,
         });
-        self.add_node(&j["children"], &id, &access, &visibility, unsupported);
+        self.add_node(&j["children"], &id, &access, &visibility, imgs, unsupported);
     }
 
     /// Location by exact ID, else (PopTracker's partial match) by name when `id` has no
@@ -206,6 +258,51 @@ impl Locations {
             Some(path) => self.find_section(path),
             None => Some(idx),
         }
+    }
+}
+
+/// The node's chest images and overlay background, each its own string value or else inherited.
+fn inherit_imgs<'a>(j: &'a Value, parent: [&'a str; 3]) -> [&'a str; 3] {
+    let keys = [
+        "chest_unopened_img",
+        "chest_opened_img",
+        "overlay_background",
+    ];
+    std::array::from_fn(|i| j[keys[i]].as_str().unwrap_or(parent[i]))
+}
+
+fn map_location(j: &Value) -> MapLocation {
+    // A rules string is one group with one token (not split), even when empty.
+    let rules = |v: &Value| match v {
+        Value::String(s) => vec![parse_group(&[s])],
+        _ => parse_rules(&combine_rules(v, &[])),
+    };
+    MapLocation {
+        map: j["map"].as_str().unwrap_or("").to_owned(),
+        x: to_int(&j["x"], 0),
+        y: to_int(&j["y"], 0),
+        size: to_int(&j["size"], -1),
+        border_thickness: to_int(&j["border_thickness"], -1),
+        shape: match j["shape"].as_str() {
+            Some("rect") => Shape::Rect,
+            Some("diamond") => Shape::Diamond,
+            Some("trapezoid") => Shape::Trapezoid,
+            _ => Shape::Unspecified,
+        },
+        restrict_visibility_rules: rules(&j["restrict_visibility_rules"]),
+        force_invisibility_rules: rules(&j["force_invisibility_rules"]),
+    }
+}
+
+/// PopTracker's `to_int`: an integer, or a string `strtol` reads completely; else `dflt`.
+fn to_int(v: &Value, dflt: i64) -> i64 {
+    match v {
+        Value::Number(n) => n.as_i64().unwrap_or(dflt),
+        Value::String(s) => s
+            .trim_start_matches(|c: char| c.is_ascii_whitespace() || c == '\x0b')
+            .parse()
+            .unwrap_or(dflt),
+        _ => dflt,
     }
 }
 
@@ -552,6 +649,86 @@ mod tests {
         assert!(!s.set_available_chest_count(-2), "negative is ignored");
         assert!(s.set_available_chest_count(9));
         assert_eq!(s.available_chest_count(), 3, "above the count unchecks all");
+    }
+
+    #[test]
+    fn map_locations_parse_with_poptracker_defaults() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/minipack/locations/map.json"
+        );
+        let mut locs = Locations::default();
+        locs.add_json(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+            .unwrap();
+        assert!(loc(&locs, "Map").map_locations.is_empty());
+        assert_eq!(
+            loc(&locs, "Map/Hut").map_locations,
+            [
+                MapLocation {
+                    map: "world".into(),
+                    x: 10,
+                    y: 20,
+                    size: 16,
+                    border_thickness: -1,
+                    shape: Shape::Diamond,
+                    restrict_visibility_rules: vec![
+                        parse_group(&["sword", "bow"]),
+                        parse_group(&["map_on"])
+                    ],
+                    force_invisibility_rules: vec![parse_group(&["hidden"])],
+                },
+                MapLocation {
+                    map: "inset".into(),
+                    x: 0,
+                    y: 0,
+                    size: -1,
+                    border_thickness: 3,
+                    shape: Shape::Unspecified,
+                    restrict_visibility_rules: vec![],
+                    force_invisibility_rules: vec![parse_group(&[""])],
+                },
+            ],
+            "a float x is 0, an unknown shape unspecified, a non-object skipped"
+        );
+    }
+
+    #[test]
+    fn chest_images_and_overlay_background_inherit_from_parents() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/minipack/locations/map.json"
+        );
+        let mut locs = Locations::default();
+        locs.add_json(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+            .unwrap();
+        let imgs = |s: &Section| {
+            (
+                s.chest_unopened_img.clone(),
+                s.chest_opened_img.clone(),
+                s.overlay_background.clone(),
+            )
+        };
+        assert_eq!(
+            imgs(sec(&locs, "Map/Hut/Pot")),
+            (
+                "images/closed.png".into(),
+                "images/hut_open.png".into(),
+                "#80000000".into()
+            )
+        );
+        assert_eq!(
+            imgs(sec(&locs, "Map/Hut/Bed")),
+            (
+                "images/bed.png".into(),
+                "images/hut_open.png".into(),
+                "#80000000".into()
+            ),
+            "a non-string value inherits"
+        );
+        assert_eq!(
+            imgs(sec(&minipack(), "Overworld/Cave/Chest")),
+            (String::new(), String::new(), String::new())
+        );
     }
 
     #[test]

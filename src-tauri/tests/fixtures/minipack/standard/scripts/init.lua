@@ -3,6 +3,7 @@ INIT_MODULE = ...
 Tracker.AllowDeferredLogicUpdate = true
 Tracker:AddItems("items/items.json")
 Tracker:AddLocations("locations/locations.json")
+Tracker:AddLocations("locations/map.json")
 Tracker:AddMaps("maps/maps.json")
 Tracker:AddLayouts("layouts/tracker.json")
 LOADED = {
