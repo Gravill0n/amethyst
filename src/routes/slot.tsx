@@ -375,7 +375,7 @@ export function SlotPage() {
 						<p className="text-sm text-neutral-500">{m.pack_none()}</p>
 					) : s.logic.kind === "Ready" || s.logic.kind === "NoPack" ? (
 						// NoPack with a pack: it maps no AP location but still runs, for manual tracking.
-						<PackView name={s.name} />
+						<PackView key={s.name} name={s.name} />
 					) : (
 						// Loading or Failed: the pack line above says which.
 						<p role="status" className="text-sm text-neutral-500">
