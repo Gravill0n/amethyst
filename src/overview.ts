@@ -94,3 +94,32 @@ export function saveSort(sort: Sort, store: Store = localStorage) {
 		store.setItem(STORAGE_KEY, JSON.stringify(sort));
 	} catch {}
 }
+
+export const FILTERS = ["all", "in_logic", "stuck"] as const;
+export type Filter = (typeof FILTERS)[number];
+
+/** Keeps every row, the Ready ones with checks in logic, or the stuck ones; order kept. */
+export function filterRows(rows: SlotRow[], filter: Filter) {
+	if (filter === "in_logic")
+		return rows.filter(
+			(r) => r.logic?.kind === "Ready" && r.logic.detail.in_logic > 0,
+		);
+	if (filter === "stuck") return rows.filter((r) => r.stuck);
+	return rows;
+}
+
+const FILTER_KEY = "overview_filter";
+
+export function loadFilter(store: Store = localStorage): Filter {
+	try {
+		const f = store.getItem(FILTER_KEY);
+		if (FILTERS.includes(f as Filter)) return f as Filter;
+	} catch {}
+	return "all";
+}
+
+export function saveFilter(filter: Filter, store: Store = localStorage) {
+	try {
+		store.setItem(FILTER_KEY, filter);
+	} catch {}
+}

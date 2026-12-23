@@ -494,3 +494,69 @@ test("stuck slot: badge next to its 0, counted in the summary, EN then FR", asyn
 
 	expect(errors).toEqual([]);
 });
+
+test("filter by checks in logic or stuck, combined with sort, kept on reload, EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(slotRows(page)).toHaveCount(12);
+
+	const show = page.getByLabel("Show", { exact: true });
+	await expect(show).toHaveValue("all");
+	await show.focus();
+	await expect(show).toBeFocused();
+	await show.selectOption({ label: "With checks in logic" });
+	await expect(slotRows(page)).toHaveCount(1);
+	await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
+	await expect(
+		page.getByRole("columnheader", { name: "Others", exact: true }),
+	).toHaveCount(0);
+
+	const header = page.getByRole("columnheader", {
+		name: "In logic",
+		exact: true,
+	});
+	for (const dir of ["ascending", "descending"]) {
+		await header.getByRole("button").click();
+		await expect(header).toHaveAttribute("aria-sort", dir);
+		await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
+	}
+
+	await page.reload();
+	await expect(show).toHaveValue("in_logic");
+	await expect(slotRows(page)).toHaveCount(1);
+	await expect(header).toHaveAttribute("aria-sort", "descending");
+
+	await show.selectOption({ label: "Stuck" });
+	await expect(page.getByRole("table")).toHaveCount(0);
+	await expect(page.getByText("No slot matches this filter")).toBeVisible();
+	await noHorizontalScroll(page);
+
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Stuck");
+	await expect(show).toHaveValue("stuck");
+	await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	const afficher = page.getByLabel("Afficher", { exact: true });
+	await expect(afficher.locator("option:checked")).toHaveText("Bloqués");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(
+		page.getByText("Aucun emplacement ne correspond à ce filtre"),
+	).toBeVisible();
+	await afficher.selectOption({ label: "Tous les emplacements" });
+	await expect(slotRows(page)).toHaveCount(12);
+	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+
+	// An invalid stored value falls back to all.
+	await page.evaluate(() => localStorage.setItem("overview_filter", "bogus"));
+	await page.reload();
+	await expect(afficher).toHaveValue("all");
+	await expect(slotRows(page)).toHaveCount(12);
+
+	expect(errors).toEqual([]);
+});
