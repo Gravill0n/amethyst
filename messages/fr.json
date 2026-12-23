@@ -222,5 +222,17 @@
 	"hints_dir_against": "Contre vous",
 	"hints_state_unfound": "Non trouvés",
 	"hints_state_found": "Trouvés",
-	"hints_filter_empty": "Aucun indice ne correspond à ces filtres"
+	"hints_filter_empty": "Aucun indice ne correspond à ces filtres",
+	"hints_request_heading": "Demander un indice",
+	"hints_request_slot": "Indice pour",
+	"hints_request_choose_slot": "Choisissez un de vos emplacements",
+	"hints_request_slot_offline": "{slot} (non connecté)",
+	"hints_request_item": "Objet",
+	"hints_request_send": "Envoyer",
+	"hints_request_points": "Points d'indice : {points} · Coût : {cost}",
+	"hints_request_sent": "Indice demandé : il apparaît ci-dessous quand le serveur répond.",
+	"hints_request_unknown_slot": "Non envoyé : choisissez un de vos emplacements.",
+	"hints_request_not_connected": "Non envoyé : {slot} n'est pas connecté au salon.",
+	"hints_request_unknown_item": "Choisissez un objet dans la liste : ce nom n'existe pas dans le jeu de l'emplacement.",
+	"hints_request_not_enough_points": "Pas assez de points d'indice : {slot} ne peut pas encore payer un indice."
 }

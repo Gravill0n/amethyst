@@ -217,3 +217,110 @@ test("filters hints by slot, direction and state, kept in the URL", async ({
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
+
+type MockCall = { cmd: string; args: Record<string, unknown> };
+const ipcCalls = (page: Page) =>
+	page.evaluate(
+		() => (window as unknown as { __mockIpcCalls: MockCall[] }).__mockIpcCalls,
+	);
+
+/** The datalist's suggestions for the item input. */
+const suggestions = (page: Page) =>
+	page
+		.getByLabel("Item", { exact: true })
+		.evaluate((el: HTMLInputElement) =>
+			[...(el.list?.options ?? [])].map((o) => o.value),
+		);
+
+test("requests an item hint on the slot's own connection", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await openHints(page);
+	const send = page.getByRole("button", { name: "Send" });
+	const item = page.getByLabel("Item", { exact: true });
+	await expect(send).toBeDisabled();
+
+	await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
+	await expect(page.getByText("Hint points: 12 · Cost: 5")).toBeVisible();
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	expect(await suggestions(page)).not.toContain("Hookshot");
+	await item.fill("Su");
+	await expect(send).toBeDisabled();
+	await expect(
+		page.getByText("Choose an item from the list", { exact: false }),
+	).toBeVisible();
+	await item.fill("Surf");
+	await expect(send).toBeEnabled();
+	await send.click();
+	await expect(
+		page.getByText("Hint requested: it appears below when the server answers."),
+	).toBeVisible();
+	await expect(item).toHaveValue("");
+
+	const calls = await ipcCalls(page);
+	expect(calls.filter((c) => c.cmd === "request_hint")).toEqual([
+		{
+			cmd: "request_hint",
+			args: { name: "Gravi_Emerald", kind: "Item", target: "Surf" },
+		},
+	]);
+	expect(calls.some((c) => c.cmd === "send_chat")).toBe(false);
+
+	// The server's answer arrives with the next overview.
+	await tick(page);
+	await expect(page.getByText("Hint points: 7 · Cost: 5")).toBeVisible();
+	const surf = hintRows(page).filter({ hasText: "Surf" });
+	await expect(surf.getByRole("cell").nth(0)).toContainText(
+		"Gravi_Emerald for you",
+	);
+	await expect(surf.getByRole("cell").nth(4)).toContainText("Not found");
+
+	// 2 points, cost 6: blocked before typing anything.
+	await page.getByLabel("Hint for").selectOption("Gravi_Zelda");
+	await expect(page.getByText("Hint points: 2 · Cost: 6")).toBeVisible();
+	await expect(
+		page.getByText(
+			"Not enough hint points: Gravi_Zelda can't pay for a hint yet.",
+		),
+	).toBeVisible();
+	await expect.poll(() => suggestions(page)).toContain("Hookshot");
+	await item.fill("Hookshot");
+	await expect(send).toBeDisabled();
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(
+		page.getByRole("heading", { name: "Demander un indice" }),
+	).toBeVisible();
+	// Switching language remounts the page; pick the slot again.
+	await page.getByLabel("Indice pour").selectOption("Gravi_Zelda");
+	await expect(page.getByLabel("Objet", { exact: true })).toBeVisible();
+	await expect(page.getByText("Points d'indice : 2 · Coût : 6")).toBeVisible();
+	await expect(
+		page.getByText("Pas assez de points d'indice", { exact: false }),
+	).toBeVisible();
+	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("a disconnected slot can't request a hint", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await openHints(page, "&mockChatDown=1");
+	const slot = page.getByLabel("Hint for");
+	const emerald = slot.getByRole("option", {
+		name: "Gravi_Emerald (not connected)",
+	});
+	await expect(emerald).toBeDisabled();
+	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(page.getByLabel("Item", { exact: true })).toBeDisabled();
+
+	// The other slot still works, and an invented name stays blocked.
+	await slot.selectOption("Gravi_Zelda");
+	await page.getByLabel("Item", { exact: true }).fill("Master Sword of Mock");
+	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	expect((await ipcCalls(page)).some((c) => c.cmd === "request_hint")).toBe(
+		false,
+	);
+	expect(errors).toEqual([]);
+});

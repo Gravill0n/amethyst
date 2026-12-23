@@ -1,7 +1,8 @@
 import { expect, test } from "vitest";
-import type { HintRow } from "../ipc.ts";
+import type { HintRow, SlotRow } from "../ipc.ts";
 import {
 	filterHints,
+	hintBlock,
 	hintMarks,
 	hintStatusLabel,
 	validateHintsSearch,
@@ -131,4 +132,48 @@ test("filterHints combines the three filters", () => {
 	expect(
 		items(filterHints(rows, mine, { slot: "A", dir: "for", state: "found" })),
 	).toEqual([]);
+});
+
+const slotRow = (rest: Partial<SlotRow> = {}): SlotRow => ({
+	name: "A",
+	game: "Pokemon Emerald",
+	mine: true,
+	state: { kind: "Connected" },
+	checked: 0,
+	total: 10,
+	goal_status: null,
+	last_sent: null,
+	logic: null,
+	hint_points: 12,
+	hint_cost: 5,
+	stuck: false,
+	...rest,
+});
+
+test("hintBlock: Send needs your connected slot, enough points and an exact name", () => {
+	const items = ["Surf", "Mach Bike"];
+	expect(hintBlock(slotRow(), items, "Surf")).toBeNull();
+	// Exact entries only: no partial, case-folded or padded names.
+	for (const target of ["", "Su", "surf", " Surf"])
+		expect(hintBlock(slotRow(), items, target)).toBe("UnknownName");
+	// Names not loaded yet.
+	expect(hintBlock(slotRow(), undefined, "Surf")).toBe("UnknownName");
+	expect(hintBlock(undefined, items, "Surf")).toBe("UnknownSlot");
+	expect(hintBlock(slotRow({ mine: false }), items, "Surf")).toBe(
+		"UnknownSlot",
+	);
+	expect(
+		hintBlock(
+			slotRow({
+				state: { kind: "Reconnecting", detail: { attempt: 1, retry_at: 0 } },
+			}),
+			items,
+			"Surf",
+		),
+	).toBe("NotConnected");
+	// Points equal to the cost are enough; fewer block before any name is typed.
+	expect(hintBlock(slotRow({ hint_points: 5 }), items, "Surf")).toBeNull();
+	expect(hintBlock(slotRow({ hint_points: 2, hint_cost: 6 }), items, "")).toBe(
+		"NotEnoughPoints",
+	);
 });

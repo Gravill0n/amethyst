@@ -1,6 +1,15 @@
 import { getRouteApi, Link } from "@tanstack/react-router";
-import { useEffect, useId, useState } from "react";
-import { type HintRow, type Overview, onOverview } from "../ipc.ts";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+	getHintNames,
+	type HintError,
+	type HintNames,
+	type HintRow,
+	type Overview,
+	onOverview,
+	requestHint,
+	type SlotRow,
+} from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { Part } from "./chat-panel.tsx";
 
@@ -69,6 +78,168 @@ const STATUS_LABEL: Record<number, () => string> = {
 	20: m.hints_status_avoid,
 	30: m.hints_status_priority,
 };
+
+/** Why Send is blocked, in the order the form explains it; null when the request can go. `names`
+ * is the slot's autocomplete list (undefined while loading); only an exact entry is sent. */
+export function hintBlock(
+	row: SlotRow | undefined,
+	names: string[] | undefined,
+	target: string,
+): HintError | null {
+	if (!row?.mine) return "UnknownSlot";
+	if (row.state.kind !== "Connected") return "NotConnected";
+	if ((row.hint_points ?? 0) < (row.hint_cost ?? 0)) return "NotEnoughPoints";
+	if (!names?.includes(target)) return "UnknownName";
+	return null;
+}
+
+const HINT_ERROR: Record<HintError, (p: { slot: string }) => string> = {
+	UnknownSlot: () => m.hints_request_unknown_slot(),
+	NotConnected: m.hints_request_not_connected,
+	UnknownName: () => m.hints_request_unknown_item(),
+	NotEnoughPoints: m.hints_request_not_enough_points,
+};
+
+/** Asks the server for a hint on the picked slot's own connection (not the chat slot's). */
+function RequestHint({ slots }: { slots: SlotRow[] }) {
+	const ids = useId();
+	const [slot, setSlot] = useState("");
+	const [names, setNames] = useState<HintNames | null>(null);
+	const [target, setTarget] = useState("");
+	// The backend's answer to the last Send: an error, or "sent".
+	const [result, setResult] = useState<HintError | "sent" | null>(null);
+	const busy = useRef(false);
+	const [sending, setSending] = useState(false);
+	const row = slots.find((s) => s.name === slot);
+
+	useEffect(() => {
+		setNames(null);
+		if (!slot) return;
+		let current = true;
+		getHintNames(slot)
+			.then((n) => current && setNames(n ?? { items: [], locations: [] }))
+			.catch(() => current && setNames({ items: [], locations: [] }));
+		return () => {
+			current = false;
+		};
+	}, [slot]);
+
+	const block = row ? hintBlock(row, names?.items, target) : null;
+
+	async function submit(e: React.FormEvent) {
+		e.preventDefault();
+		if (busy.current || !row || block) return;
+		busy.current = true;
+		setSending(true);
+		try {
+			const res = await requestHint(row.name, "Item", target);
+			if (res.ok) {
+				setTarget("");
+				setResult("sent");
+			} else setResult(res.error);
+		} catch {
+			setResult("NotConnected");
+		} finally {
+			busy.current = false;
+			setSending(false);
+		}
+	}
+
+	// Typing an unknown name blocks quietly until there is text; the other reasons always show.
+	const reason =
+		block && !(block === "UnknownName" && (!target || !names))
+			? HINT_ERROR[block]({ slot })
+			: null;
+	const note =
+		reason ??
+		(result === "sent"
+			? m.hints_request_sent()
+			: result && HINT_ERROR[result]({ slot }));
+	const field = "rounded border border-neutral-300 px-2 py-1.5";
+
+	return (
+		<form
+			onSubmit={submit}
+			aria-labelledby={`${ids}-title`}
+			className="space-y-2 rounded border border-neutral-300 p-3 text-sm"
+		>
+			<h3 id={`${ids}-title`} className="font-semibold">
+				{m.hints_request_heading()}
+			</h3>
+			<div className="flex flex-wrap items-end gap-3">
+				<div className="flex flex-col gap-1">
+					<label htmlFor={`${ids}-slot`}>{m.hints_request_slot()}</label>
+					<select
+						id={`${ids}-slot`}
+						className={field}
+						value={slot}
+						onChange={(e) => {
+							setSlot(e.target.value);
+							setTarget("");
+							setResult(null);
+						}}
+					>
+						<option value="">{m.hints_request_choose_slot()}</option>
+						{slots.map((s) => {
+							const off = s.state.kind !== "Connected";
+							return (
+								<option key={s.name} value={s.name} disabled={off}>
+									{off
+										? m.hints_request_slot_offline({ slot: s.name })
+										: s.name}
+								</option>
+							);
+						})}
+					</select>
+				</div>
+				<div className="flex min-w-0 flex-col gap-1">
+					<label htmlFor={`${ids}-item`}>{m.hints_request_item()}</label>
+					<input
+						id={`${ids}-item`}
+						className={`${field} w-72 max-w-full`}
+						list={`${ids}-names`}
+						autoComplete="off"
+						disabled={!row}
+						value={target}
+						aria-invalid={reason !== null && block === "UnknownName"}
+						aria-describedby={`${ids}-note`}
+						onChange={(e) => {
+							setTarget(e.target.value);
+							setResult(null);
+						}}
+					/>
+					<datalist id={`${ids}-names`}>
+						{names?.items.map((n) => (
+							<option key={n} value={n} />
+						))}
+					</datalist>
+				</div>
+				<button
+					type="submit"
+					disabled={!row || block !== null || sending}
+					className="rounded bg-neutral-800 px-3 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-50"
+				>
+					{m.hints_request_send()}
+				</button>
+			</div>
+			{row && (
+				<p>
+					{m.hints_request_points({
+						points: row.hint_points ?? 0,
+						cost: row.hint_cost ?? 0,
+					})}
+				</p>
+			)}
+			<p
+				id={`${ids}-note`}
+				role="status"
+				className={result === "sent" && !reason ? "" : "text-red-700"}
+			>
+				{note}
+			</p>
+		</form>
+	);
+}
 
 function Mark({ text }: { text: string }) {
 	return (
@@ -157,6 +328,10 @@ export function HintsPage() {
 					{m.slot_back()}
 				</Link>
 			</div>
+
+			{o.slots.some((s) => s.mine) && (
+				<RequestHint slots={o.slots.filter((s) => s.mine)} />
+			)}
 
 			{o.hints.length === 0 ? (
 				<p role="status" className="p-2 text-sm text-neutral-600">

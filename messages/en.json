@@ -213,5 +213,17 @@
 	"hints_dir_against": "Against you",
 	"hints_state_unfound": "Unfound",
 	"hints_state_found": "Found",
-	"hints_filter_empty": "No hint matches these filters"
+	"hints_filter_empty": "No hint matches these filters",
+	"hints_request_heading": "Request a hint",
+	"hints_request_slot": "Hint for",
+	"hints_request_choose_slot": "Choose one of your slots",
+	"hints_request_slot_offline": "{slot} (not connected)",
+	"hints_request_item": "Item",
+	"hints_request_send": "Send",
+	"hints_request_points": "Hint points: {points} · Cost: {cost}",
+	"hints_request_sent": "Hint requested: it appears below when the server answers.",
+	"hints_request_unknown_slot": "Not sent: choose one of your slots.",
+	"hints_request_not_connected": "Not sent: {slot} isn't connected to the room.",
+	"hints_request_unknown_item": "Choose an item from the list: this name isn't in the slot's game.",
+	"hints_request_not_enough_points": "Not enough hint points: {slot} can't pay for a hint yet."
 }
