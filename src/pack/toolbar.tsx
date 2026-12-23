@@ -20,18 +20,26 @@ export function Toolbar({
 }) {
 	const settingsRef = useRef<HTMLDialogElement>(null);
 	const confirmRef = useRef<HTMLDialogElement>(null);
-	const [status, setStatus] = useState<{ ok: boolean; text: string } | null>(
-		null,
-	);
+	const statusRef = useRef<HTMLParagraphElement>(null);
+	const [failed, setFailed] = useState<string | null>(null);
+	// The reset is only queued: it is done once a state without overrides comes in.
+	const [asked, setAsked] = useState(false);
 	const id = useId();
+	const text = failed
+		? m.pack_reset_failed({ error: failed })
+		: asked && overrides === 0
+			? m.pack_reset_done()
+			: null;
 
 	async function reset() {
 		confirmRef.current?.close();
+		// Not back on the reset button, which the reset disables.
+		statusRef.current?.focus();
 		try {
 			await onReset();
-			setStatus({ ok: true, text: m.pack_reset_done() });
+			setAsked(true);
 		} catch (e) {
-			setStatus({ ok: false, text: m.pack_reset_failed({ error: String(e) }) });
+			setFailed(String(e));
 		}
 	}
 
@@ -52,7 +60,8 @@ export function Toolbar({
 				disabled={overrides === 0}
 				aria-describedby={`${id}-count`}
 				onClick={() => {
-					setStatus(null);
+					setAsked(false);
+					setFailed(null);
 					confirmRef.current?.showModal();
 				}}
 				className={secondary}
@@ -64,10 +73,12 @@ export function Toolbar({
 				{m.pack_overrides({ count: overrides })}
 			</span>
 			<p
-				role={status && !status.ok ? "alert" : "status"}
-				className={`text-sm ${status?.ok === false ? "text-red-700" : "text-neutral-600"}`}
+				ref={statusRef}
+				tabIndex={-1}
+				role={failed ? "alert" : "status"}
+				className={`text-sm outline-none ${failed ? "text-red-700" : "text-neutral-600"}`}
 			>
-				{status?.text}
+				{text}
 			</p>
 
 			{settings && (

@@ -897,9 +897,12 @@ for (const [width, height] of [
 		// Confirm restores the seed.
 		await reset.click();
 		await confirm.getByRole("button", { name: "Reset", exact: true }).click();
-		await expect(
-			page.getByRole("status").filter({ hasText: "Manual changes cleared" }),
-		).toBeVisible();
+		// Said once the state has no overrides; focus waits there, not on the disabled button.
+		const done = page
+			.getByRole("status")
+			.filter({ hasText: "Manual changes cleared" });
+		await expect(done).toBeVisible();
+		await expect(done).toBeFocused();
 		await expect(reset).toBeDisabled();
 		await expect(reset).toHaveAccessibleDescription("Manual changes: 0");
 		await expect(layout.getByText("Hard Mode")).toHaveCount(0);
