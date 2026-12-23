@@ -229,6 +229,26 @@ export const MOCK_PACK_UI: PackUi = {
 	},
 };
 
+/** The settings option swaps the item column (a new `ui_rev`), as Platinum's and Celeste's do. */
+export function mockPackUi(st: MockPackState): PackUi {
+	if (!st.items.opt_hard.active) return MOCK_PACK_UI;
+	const column = MOCK_PACK_UI.layouts.item_column as { content: unknown[] };
+	return {
+		...MOCK_PACK_UI,
+		rev: MOCK_PACK_UI.rev + 1,
+		layouts: {
+			...MOCK_PACK_UI.layouts,
+			item_column: {
+				...column,
+				content: [
+					...column.content,
+					{ type: "group", header: "Hard Mode", content: item("opt_hard") },
+				],
+			},
+		},
+	};
+}
+
 export type MockPackState = {
 	rev: number;
 	items: Record<string, { active: boolean; stage: number; count: number }>;
@@ -327,7 +347,7 @@ export function mockPackState(st: MockPackState): PackState {
 	);
 	return {
 		rev: st.rev,
-		ui_rev: MOCK_PACK_UI.rev,
+		ui_rev: mockPackUi(st).rev,
 		items: Object.fromEntries(
 			Object.keys(ITEMS).map((code) => [code, itemUi(code, st)]),
 		),

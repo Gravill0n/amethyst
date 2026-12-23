@@ -24,12 +24,12 @@ import type {
 	WebTracker,
 } from "../ipc.ts";
 import {
-	MOCK_PACK_UI,
 	type MockPackState,
 	mockClickItem,
 	mockClickSection,
 	mockPackImage,
 	mockPackState,
+	mockPackUi,
 	mockPushHint,
 	mockResetOverrides,
 	seedPack,
@@ -617,8 +617,10 @@ export function createMock(
 				restart();
 				return null;
 			}
-			case "get_pack_ui":
-				return packStateOf(String(a.name)) && MOCK_PACK_UI;
+			case "get_pack_ui": {
+				const st = packStateOf(String(a.name));
+				return st && mockPackUi(st);
+			}
 			case "get_pack_state": {
 				const st = packStateOf(String(a.name));
 				return st && st.rev !== a.since ? mockPackState(st) : null;

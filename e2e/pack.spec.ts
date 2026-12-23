@@ -85,7 +85,7 @@ test("the slot page opens on Tracker with a pack, on Details without, and keeps 
 	await expect(details).toHaveAttribute("aria-selected", "true");
 
 	// French labels.
-	await page.getByRole("button", { name: "FR" }).click();
+	await page.getByRole("button", { name: "FR", exact: true }).click();
 	await expect(page.getByRole("tab", { name: "Détails" })).toHaveAttribute(
 		"aria-selected",
 		"true",
@@ -96,7 +96,7 @@ test("the slot page opens on Tracker with a pack, on Details without, and keeps 
 		"aria-selected",
 		"true",
 	);
-	await page.getByRole("button", { name: "EN" }).click();
+	await page.getByRole("button", { name: "EN", exact: true }).click();
 
 	// No pack: Details first, and the tracker tab says why it is empty.
 	await page.getByRole("link", { name: "Back to the room" }).click();
@@ -700,3 +700,111 @@ test("a pin's popover lists its visible sections, clears chests and follows the 
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
+
+for (const [width, height] of [
+	[1440, 900],
+	[900, 700],
+]) {
+	test(`pack settings swap the layout and reset restores the AP data (${width}×${height})`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		await page.addInitScript(() => {
+			if (!localStorage.getItem("PARAGLIDE_LOCALE"))
+				localStorage.setItem("PARAGLIDE_LOCALE", "en");
+		});
+		await page.setViewportSize({ width, height });
+		await page.goto("/?mockRooms=1&mockActive=1");
+		await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+		await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald/);
+		const layout = page.locator("[data-layout]");
+		const calls = (cmd: string) =>
+			page.evaluate(
+				(cmd) =>
+					(window as unknown as Mock).__mockIpcCalls.filter(
+						(c) => c.cmd === cmd,
+					).length,
+				cmd,
+			);
+		const reset = page.getByRole("button", { name: "Reset to AP data" });
+		await expect(reset).toBeDisabled();
+		await expect(reset).toHaveAccessibleDescription("Manual changes: 0");
+		await expect.poll(() => calls("get_pack_ui")).toBe(1);
+
+		// The option swaps the layout: a new ui_rev, fetched once.
+		const open = page.getByRole("button", { name: "Pack settings" });
+		await open.click();
+		const settings = page.getByRole("dialog", { name: "Pack settings" });
+		await expect(settings).toBeVisible();
+		await expect(
+			settings.getByRole("button", { name: "Close the pack settings" }),
+		).toBeFocused();
+		await expect(layout.getByText("Hard Mode")).toHaveCount(0);
+		await settings.getByRole("button", { name: "Hard Mode" }).click();
+		await expect(
+			settings.getByRole("button", { name: "Hard Mode, set manually" }),
+		).toBeVisible();
+		await expect(layout.getByText("Hard Mode", { exact: true })).toBeVisible();
+		await expect.poll(() => calls("get_pack_ui")).toBe(2);
+		await page.keyboard.press("Escape");
+		await expect(settings).toHaveCount(0);
+		await expect(open).toBeFocused();
+		// It also shows the tower's secret section.
+		await layout.getByRole("button", { name: /^Tower:/ }).click();
+		const popover = page.getByRole("dialog", { name: "Tower" });
+		await expect(popover.locator('[data-section="Secret"]')).toHaveCount(1);
+		await page.keyboard.press("Escape");
+
+		// An item and a chest: three overrides.
+		await layout.getByRole("button", { name: "Lantern" }).click();
+		await layout.getByRole("button", { name: /^Hut:/ }).click();
+		await page
+			.getByRole("dialog", { name: "Hut" })
+			.getByRole("button", { name: "Bed, chests left: 1 of 1" })
+			.click();
+		await page.keyboard.press("Escape");
+		await expect(reset).toBeEnabled();
+		await expect(reset).toHaveAccessibleDescription("Manual changes: 3");
+
+		// Cancel changes nothing.
+		const confirm = page.getByRole("dialog", { name: "Reset to AP data?" });
+		await reset.click();
+		await expect(confirm).toBeVisible();
+		await expect(confirm).toHaveAccessibleDescription(/\(3\)/);
+		await expect(confirm.getByRole("button", { name: "Cancel" })).toBeFocused();
+		await confirm.getByRole("button", { name: "Cancel" }).click();
+		await expect(confirm).toHaveCount(0);
+		await expect(reset).toBeFocused();
+		await expect(reset).toHaveAccessibleDescription("Manual changes: 3");
+		expect(await calls("reset_overrides")).toBe(0);
+
+		// Confirm restores the seed.
+		await reset.click();
+		await confirm.getByRole("button", { name: "Reset", exact: true }).click();
+		await expect(
+			page.getByRole("status").filter({ hasText: "Manual changes cleared" }),
+		).toBeVisible();
+		await expect(reset).toBeDisabled();
+		await expect(reset).toHaveAccessibleDescription("Manual changes: 0");
+		await expect(layout.getByText("Hard Mode")).toHaveCount(0);
+		await expect(layout.locator("[data-overridden]")).toHaveCount(0);
+		await expect(
+			layout.getByRole("button", { name: "Lantern" }).locator("img"),
+		).toHaveCSS("filter", "grayscale(1) brightness(0.667)");
+		expect(await calls("reset_overrides")).toBe(1);
+		await expect.poll(() => calls("get_pack_ui")).toBe(3);
+		await noHorizontalScroll(page);
+
+		// French labels.
+		await page.getByRole("button", { name: "FR", exact: true }).click();
+		await expect(
+			page.getByRole("button", { name: "Revenir aux données AP" }),
+		).toHaveAccessibleDescription("Modifications manuelles : 0");
+		await page.getByRole("button", { name: "Réglages du pack" }).click();
+		await expect(
+			page.getByRole("dialog", { name: "Réglages du pack" }),
+		).toBeVisible();
+		await page.keyboard.press("Escape");
+		expect(errors).toEqual([]);
+	});
+}

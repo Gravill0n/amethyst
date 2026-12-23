@@ -11,10 +11,12 @@ import {
 	type PackState,
 	type PackUi,
 	packImageUrl,
+	resetOverrides,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
-import { Layout } from "./layout.tsx";
+import { Layout, type LayoutCtx } from "./layout.tsx";
 import { MapStore } from "./mapview.ts";
+import { Toolbar } from "./toolbar.tsx";
 
 /** Slot `name`'s tracker: its pack UI, and its state pulled on every overview event and after
  * each click. The UI is fetched again only when `PackState.ui_rev` changes. Images come from the
@@ -76,9 +78,31 @@ export function PackView({ name }: { name: string }) {
 		);
 	if (!ui.root)
 		return <p className="text-sm text-neutral-500">{m.pack_no_layout()}</p>;
+	const ctx: LayoutCtx = {
+		ui,
+		state,
+		tabs: tabs.current,
+		maps: maps.current,
+		img: (path) => packImageUrl(runner, name, path),
+		click: (code: string, button: ItemButton) => {
+			clickItem(name, code, button)
+				.then(() => pullRef.current())
+				.catch((e) => setClickError(String(e)));
+		},
+		section: (location, index, button) => {
+			clickSection(name, location, index, button)
+				.then(() => pullRef.current())
+				.catch((e) => setClickError(String(e)));
+		},
+	};
 	// PopTracker's window is black with white text; pack backgrounds paint over it.
 	return (
 		<div className="space-y-2">
+			<Toolbar
+				settings={ui.settings && <Layout ctx={ctx} root={ui.settings} />}
+				overrides={state.overrides}
+				onReset={() => resetOverrides(name).then(() => pullRef.current())}
+			/>
 			{clickError && (
 				<p
 					role="alert"
@@ -102,26 +126,7 @@ export function PackView({ name }: { name: string }) {
 				data-layout={ui.root}
 				className="flex h-[75vh] min-h-96 flex-col overflow-auto bg-black text-sm text-white"
 			>
-				<Layout
-					ctx={{
-						ui,
-						state,
-						tabs: tabs.current,
-						maps: maps.current,
-						img: (path) => packImageUrl(runner, name, path),
-						click: (code: string, button: ItemButton) => {
-							clickItem(name, code, button)
-								.then(() => pullRef.current())
-								.catch((e) => setClickError(String(e)));
-						},
-						section: (location, index, button) => {
-							clickSection(name, location, index, button)
-								.then(() => pullRef.current())
-								.catch((e) => setClickError(String(e)));
-						},
-					}}
-					root={ui.root}
-				/>
+				<Layout ctx={ctx} root={ui.root} />
 			</div>
 		</div>
 	);
