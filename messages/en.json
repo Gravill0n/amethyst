@@ -75,6 +75,9 @@
 	"overview_logic_none": "No logic",
 	"overview_logic_loading": "Loading…",
 	"overview_logic_failed": "Pack error",
+	"overview_logic_stuck": "Stuck",
+	"overview_logic_stuck_title": "0 checks in logic, goal not done: nothing you can reach right now",
+	"overview_summary_stuck": "{count} stuck",
 	"overview_logic_errors": [
 		{
 			"declarations": ["input count", "local countPlural = count: plural"],

@@ -458,3 +458,39 @@ test("in logic column: count, labels, sort, pack errors, EN then FR", async ({
 
 	expect(errors).toEqual([]);
 });
+
+test("stuck slot: badge next to its 0, counted in the summary, EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.getItem("PARAGLIDE_LOCALE") ??
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Stuck");
+	await expect(slotRows(page)).toHaveCount(12);
+
+	const emerald = logic(page, /^Gravi_Emerald/);
+	const badge = emerald.getByText("Stuck", { exact: true });
+	await expect(badge).toBeVisible();
+	await expect(badge).toHaveAttribute(
+		"title",
+		/0 checks in logic, goal not done/,
+	);
+	await expect(emerald).toContainText(/^0/);
+	await expect(page.getByRole("table").getByText("Stuck")).toHaveCount(1);
+	await expect(page.getByText(/· 1 stuck$/)).toBeVisible();
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await expect(emerald.getByText("Bloqué", { exact: true })).toBeVisible();
+	await expect(page.getByText(/· 1 bloqué$/)).toBeVisible();
+
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(slotRows(page)).toHaveCount(12);
+	await expect(page.getByRole("table").getByText("Bloqué")).toHaveCount(0);
+	await expect(page.getByText(/bloqué/)).toHaveCount(0);
+	await noHorizontalScroll(page);
+
+	expect(errors).toEqual([]);
+});

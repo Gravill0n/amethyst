@@ -3,6 +3,7 @@ import {
 	ArrowDown,
 	ArrowUp,
 	Info,
+	OctagonPause,
 	TriangleAlert,
 	Unplug,
 	X,
@@ -152,6 +153,15 @@ function LogicCell({ id, slot }: { id: string; slot: SlotRow }) {
 			<span title={title} className={tone}>
 				{text}
 			</span>
+			{slot.stuck && (
+				<span
+					title={m.overview_logic_stuck_title()}
+					className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
+				>
+					<OctagonPause aria-hidden size={12} />
+					{m.overview_logic_stuck()}
+				</span>
+			)}
 			{errors && (
 				<Link
 					to="/room/$id/slot/$slot"
@@ -238,9 +248,11 @@ export function RoomOverview() {
 	const connected = o.slots.filter((s) => s.state.kind === "Connected").length;
 	// Web tracker rows aren't connections: count them apart.
 	const tracked = o.slots.filter((s) => s.state.kind === "WebTracker").length;
+	const stuck = o.slots.filter((s) => s.stuck).length;
 	const summary = [
 		m.overview_summary({ connected, total: o.slots.length - tracked }),
 		tracked > 0 && m.overview_summary_web_tracker({ count: tracked }),
+		stuck > 0 && m.overview_summary_stuck({ count: stuck }),
 	]
 		.filter(Boolean)
 		.join(" · ");

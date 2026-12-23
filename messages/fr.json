@@ -75,6 +75,18 @@
 	"overview_logic_none": "Aucune logique",
 	"overview_logic_loading": "Chargement…",
 	"overview_logic_failed": "Erreur de pack",
+	"overview_logic_stuck": "Bloqué",
+	"overview_logic_stuck_title": "0 vérification en logique, objectif non atteint : rien d'accessible pour l'instant",
+	"overview_summary_stuck": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} bloqué",
+				"countPlural=other": "{count} bloqués"
+			}
+		}
+	],
 	"overview_logic_errors": [
 		{
 			"declarations": ["input count", "local countPlural = count: plural"],
