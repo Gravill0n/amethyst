@@ -459,3 +459,96 @@ test("maps draw their pins in PopTracker's colours, shapes and places", async ({
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
+
+test("maps zoom with the wheel, pan by drag, reset, and keep it across tabs", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald/);
+	const layout = page.locator("[data-layout]");
+	const map = layout.getByRole("group", { name: "overworld" });
+	await expect(map).toHaveAccessibleDescription(
+		"Mouse wheel or + and − to zoom, drag or the arrow keys to pan, middle click or 0 to reset.",
+	);
+	const hut = layout.getByRole("button", { name: /^Hut:/ });
+	const box = async (l = map) => {
+		const b = await l.boundingBox();
+		if (!b) throw new Error("not laid out");
+		return b;
+	};
+	const image = () => box(map.locator("image"));
+	const pin = () => box(hut.locator("polygon").first());
+	const centred = async () => {
+		const [m, i] = [await box(), await image()];
+		return (
+			Math.abs(m.x + m.width / 2 - (i.x + i.width / 2)) <= 1 &&
+			Math.abs(m.y + m.height / 2 - (i.y + i.height / 2)) <= 1
+		);
+	};
+	await expect(hut).toBeVisible();
+
+	// Three wheel steps up over the hut: ×1.25³, the hut stays under the cursor at its size.
+	const [i0, p0] = [await image(), await pin()];
+	const cursor = { x: p0.x + p0.width / 2, y: p0.y + p0.height / 2 };
+	const scrollY = await page.evaluate(() => window.scrollY);
+	await page.mouse.move(cursor.x, cursor.y);
+	for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -100);
+	await expect(map).toHaveAttribute("data-zoom", String(1.25 ** 3));
+	const [i1, p1] = [await image(), await pin()];
+	expect(i1.width / i0.width).toBeCloseTo(1.25 ** 3, 2);
+	expect(Math.abs(p1.x + p1.width / 2 - cursor.x)).toBeLessThanOrEqual(2);
+	expect(Math.abs(p1.y + p1.height / 2 - cursor.y)).toBeLessThanOrEqual(2);
+	expect(Math.abs(p1.width - p0.width)).toBeLessThanOrEqual(1);
+	expect(await page.evaluate(() => window.scrollY)).toBe(scrollY);
+
+	// Drag left, starting on the hut: the image follows.
+	await page.mouse.down();
+	await page.mouse.move(cursor.x - 100, cursor.y, { steps: 5 });
+	await page.mouse.up();
+	expect((await image()).x).toBeCloseTo(i1.x - 100, 0);
+	await page.mouse.move(cursor.x, cursor.y);
+
+	// Wheel out past 1×: the view comes back to the centre.
+	for (let i = 0; i < 20 && !(await centred()); i++)
+		await page.mouse.wheel(0, 100);
+	await expect(map).toHaveAttribute("data-zoom", "1");
+	expect(await centred()).toBe(true);
+
+	// Middle click resets.
+	await page.mouse.wheel(0, -100);
+	await expect(map).toHaveAttribute("data-zoom", "1.25");
+	await page.mouse.click(cursor.x, cursor.y, { button: "middle" });
+	await expect(map).toHaveAttribute("data-zoom", "1");
+	expect(await centred()).toBe(true);
+
+	// Zoom survives a tab switch.
+	await page.mouse.wheel(0, -100);
+	await page.mouse.wheel(0, -100);
+	await expect(map).toHaveAttribute("data-zoom", "1.5625");
+	await layout.getByRole("tab", { name: "Cave" }).click();
+	await expect(map).toHaveCount(0);
+	await layout.getByRole("tab", { name: "Overworld" }).click();
+	await expect(map).toHaveAttribute("data-zoom", "1.5625");
+	await expect(hut).toBeVisible();
+
+	// Keys on the focused map, with a focus ring.
+	await page.keyboard.press("Tab");
+	await expect(map).toBeFocused();
+	await expect(map).toHaveCSS("outline-style", "solid");
+	await page.keyboard.press("+");
+	await expect(map).toHaveAttribute("data-zoom", String(1.5625 * 1.25));
+	const before = (await image()).x;
+	await page.keyboard.press("ArrowRight");
+	await expect.poll(async () => (await image()).x).toBeLessThan(before);
+	await page.keyboard.press("0");
+	await expect(map).toHaveAttribute("data-zoom", "1");
+	expect(await centred()).toBe(true);
+
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});

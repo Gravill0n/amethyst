@@ -1,16 +1,34 @@
 // A PopTracker 0.35.4 map widget (ui/mapwidget.cpp `MapWidget::render`, :287-392): the map image
 // fitted in its box, glows first, then each visible pin in its shape and state colours.
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import {
+	type KeyboardEvent,
+	type PointerEvent,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+	useSyncExternalStore,
+} from "react";
 import type { PackState, PackUi } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { HIGHLIGHT_COLORS, pinColors } from "./colors.ts";
-import { type Size, view } from "./mapview.ts";
+import {
+	dragPan,
+	type MapStore,
+	type Size,
+	UNZOOMED,
+	view,
+	type Zoom,
+	zoomAt,
+} from "./mapview.ts";
 
 export type Pin = PackUi["pins"][string][number];
 type Pt = [number, number];
 
 /** `drawRectGlow` & co. reach this many screen px past the pin. */
 const GLOW = 10;
+/** Screen px a press may move and still be a click. */
+const SLOP = 3;
 
 /** The pin's border outline, inner outline, and its top, left, bottom, right triangles
  * (drawhelper.cpp `drawRect`, `drawDiamond`, `drawTrapezoid`), in image px; `u` is image px per
@@ -146,6 +164,9 @@ function useBoxSize() {
 
 export type MapViewProps = {
 	name: string;
+	/** Where zoom and pan live, under this instance's `slot` in the layout. */
+	store: MapStore;
+	slot: string;
 	ui: PackUi;
 	state: PackState;
 	img: (path: string) => string;
@@ -153,14 +174,99 @@ export type MapViewProps = {
 	open?: (pin: Pin) => void;
 };
 
-export function MapView({ name, ui, state, img, open }: MapViewProps) {
+export function MapView({
+	name,
+	store,
+	slot,
+	ui,
+	state,
+	img,
+	open,
+}: MapViewProps) {
 	const map = ui.maps[name];
 	const src = map ? img(map.img) : "";
 	const natural = useNaturalSize(src);
 	const [ref, box] = useBoxSize();
 	const blur = useId();
-	// Zoom and pan (Task 19) pass through `view` here.
-	const v = natural && box?.w && box.h ? view(natural, box) : null;
+	const help = useId();
+	const id = store.key(name, slot);
+	const z = useSyncExternalStore(
+		(f) => store.subscribe(id, f),
+		() => store.get(id),
+	);
+	const v =
+		natural && box?.w && box.h ? view(natural, box, z.zoom, z.pan) : null;
+	// The latest sizes for the native wheel listener.
+	const sizes = useRef({ natural, box });
+	sizes.current = { natural, box };
+	// The press being dragged: where it started, and whether it moved past SLOP.
+	const drag = useRef<{ x: number; y: number; z: Zoom; moved: boolean }>(null);
+
+	useEffect(() => {
+		const el = ref.current;
+		if (!el) return;
+		// Native and non-passive, so the page doesn't scroll under the map.
+		const wheel = (e: WheelEvent) => {
+			const { natural: n, box: b } = sizes.current;
+			if (!n || !b?.w || !b.h || !e.deltaY) return;
+			e.preventDefault();
+			const r = el.getBoundingClientRect();
+			store.set(
+				id,
+				zoomAt(n, b, store.get(id), e.deltaY < 0, [
+					e.clientX - r.left,
+					e.clientY - r.top,
+				]),
+			);
+		};
+		el.addEventListener("wheel", wheel, { passive: false });
+		return () => el.removeEventListener("wheel", wheel);
+	}, [ref, store, id]);
+
+	function down(e: PointerEvent) {
+		if (e.button !== 0) return;
+		drag.current = { x: e.clientX, y: e.clientY, z, moved: false };
+	}
+	function move(e: PointerEvent) {
+		const d = drag.current;
+		if (!d || !natural || !box) return;
+		if (!(e.buttons & 1)) {
+			drag.current = null;
+			return;
+		}
+		const delta: [number, number] = [e.clientX - d.x, e.clientY - d.y];
+		if (!d.moved && Math.hypot(...delta) <= SLOP) return;
+		const next = dragPan(natural, box, d.z, delta);
+		if (next === d.z) return;
+		if (!d.moved) e.currentTarget.setPointerCapture(e.pointerId);
+		d.moved = true;
+		store.set(id, next);
+	}
+	function up() {
+		// Cleared after the click that follows, which a drag swallows.
+		setTimeout(() => {
+			drag.current = null;
+		});
+	}
+	function keys(e: KeyboardEvent) {
+		if (!natural || !box) return;
+		const c: [number, number] = [box.w / 2, box.h / 2];
+		const step = Math.min(box.w, box.h) / 10;
+		const pan: Record<string, [number, number]> = {
+			ArrowLeft: [step, 0],
+			ArrowRight: [-step, 0],
+			ArrowUp: [0, step],
+			ArrowDown: [0, -step],
+		};
+		let next: Zoom;
+		if (e.key === "+" || e.key === "=") next = zoomAt(natural, box, z, true, c);
+		else if (e.key === "-") next = zoomAt(natural, box, z, false, c);
+		else if (e.key === "0") next = UNZOOMED;
+		else if (pan[e.key]) next = dragPan(natural, box, z, pan[e.key]);
+		else return;
+		e.preventDefault();
+		store.set(id, next);
+	}
 	const u = v && box ? v.w / box.w : 1;
 	const pins = (ui.pins[name] ?? [])
 		.map((pin, i) => {
@@ -179,9 +285,29 @@ export function MapView({ name, ui, state, img, open }: MapViewProps) {
 			ref={ref}
 			role="group"
 			aria-label={name}
+			aria-describedby={help}
 			data-map={name}
-			className="relative min-h-[200px] min-w-[200px] flex-1 overflow-hidden"
+			data-zoom={z.zoom}
+			// biome-ignore lint/a11y/noNoninteractiveTabindex: the map takes keys to zoom and pan
+			tabIndex={0}
+			className="relative min-h-[200px] min-w-[200px] flex-1 overflow-hidden focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400"
+			onKeyDown={keys}
+			onPointerDown={down}
+			onPointerMove={move}
+			onPointerUp={up}
+			onPointerCancel={up}
+			onClickCapture={(e) => {
+				if (drag.current?.moved) e.stopPropagation();
+			}}
+			// Middle click resets (mapwidget.cpp:205-210); no autoscroll on press.
+			onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+			onAuxClick={(e) => {
+				if (e.button === 1) store.set(id, UNZOOMED);
+			}}
 		>
+			<p id={help} className="sr-only">
+				{m.pack_map_help()}
+			</p>
 			{v && natural && (
 				<svg
 					className="absolute inset-0 size-full"

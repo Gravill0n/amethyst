@@ -131,6 +131,7 @@
 	"pack_click_failed": "The click was not applied: {error}",
 	"pack_click_dismiss": "Dismiss",
 	"pack_pin": "{location}: {status}",
+	"pack_map_help": "Mouse wheel or + and − to zoom, drag or the arrow keys to pan, middle click or 0 to reset.",
 	"pack_pin_done": "all checked",
 	"pack_pin_reachable": "reachable",
 	"pack_pin_unreachable": "unreachable",

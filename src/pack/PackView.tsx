@@ -13,6 +13,7 @@ import {
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { Layout } from "./layout.tsx";
+import { MapStore } from "./mapview.ts";
 
 /** Slot `name`'s tracker: its pack UI, and its state pulled on every overview event and after
  * each click. The UI is fetched again only when `PackState.ui_rev` changes. Images come from the
@@ -29,6 +30,7 @@ export function PackView({ name }: { name: string }) {
 	const rev = useRef<number | null>(null);
 	const uiRev = useRef<number | null>(null);
 	const tabs = useRef(new Map<string, number>());
+	const maps = useRef(new MapStore());
 
 	useEffect(() => {
 		let live = true;
@@ -104,6 +106,7 @@ export function PackView({ name }: { name: string }) {
 						ui,
 						state,
 						tabs: tabs.current,
+						maps: maps.current,
 						img: (path) => packImageUrl(runner, name, path),
 						click: (code: string, button: ItemButton) => {
 							clickItem(name, code, button)

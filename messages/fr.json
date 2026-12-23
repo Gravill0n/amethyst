@@ -131,6 +131,7 @@
 	"pack_click_failed": "Le clic n'a pas été appliqué : {error}",
 	"pack_click_dismiss": "Fermer",
 	"pack_pin": "{location} : {status}",
+	"pack_map_help": "Molette ou + et − pour zoomer, glisser ou les flèches pour déplacer, clic du milieu ou 0 pour réinitialiser.",
 	"pack_pin_done": "tout est vérifié",
 	"pack_pin_reachable": "accessible",
 	"pack_pin_unreachable": "inaccessible",

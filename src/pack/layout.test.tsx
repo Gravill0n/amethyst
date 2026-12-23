@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, test, vi } from "vitest";
 import { MOCK_PACK_UI, mockPackState, seedPack } from "../mock/pack.ts";
 import { Layout } from "./layout.tsx";
+import { MapStore } from "./mapview.ts";
 
 function render(layouts: Record<string, unknown>, root: string) {
 	const ui = { ...MOCK_PACK_UI, layouts };
@@ -11,6 +12,7 @@ function render(layouts: Record<string, unknown>, root: string) {
 				ui,
 				state: mockPackState(seedPack()),
 				tabs: new Map(),
+				maps: new MapStore(),
 				img: (p) => p,
 				click: () => {},
 			}}

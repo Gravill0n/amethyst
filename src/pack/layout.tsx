@@ -12,6 +12,7 @@ import {
 import type { ItemButton, PackState, PackUi } from "../ipc.ts";
 import { Item, type ItemProps } from "./item.tsx";
 import { MapView } from "./map.tsx";
+import type { MapStore } from "./mapview.ts";
 import {
 	color,
 	hAlign,
@@ -31,6 +32,8 @@ export type LayoutCtx = {
 	ui: PackUi;
 	state: PackState;
 	tabs: Map<string, number>;
+	/** Zoom and pan per map instance, for the same reason. */
+	maps: MapStore;
 	/** A pack image path as a URL. */
 	img: (path: string) => string;
 	click: (code: string, button: ItemButton) => void;
@@ -273,7 +276,7 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 			);
 		}
 		case "map":
-			return <MapLeaf node={node} style={style} />;
+			return <MapLeaf node={node} style={style} slot={at.path} />;
 		default:
 			// recentpins, text and anything newer: not rendered (plan "Deliberately out").
 			warnOnce(
@@ -481,8 +484,16 @@ function ItemLeaf(
 }
 
 /** Each map stacked in a row; no `maps` means every map. */
-function MapLeaf({ node, style }: { node: Node; style: CSSProperties }) {
-	const { ui, state, img } = useLayout();
+function MapLeaf({
+	node,
+	style,
+	slot,
+}: {
+	node: Node;
+	style: CSSProperties;
+	slot: string;
+}) {
+	const { ui, state, img, maps: store } = useLayout();
 	const maps = Array.isArray(node.maps)
 		? node.maps.filter((x): x is string => typeof x === "string")
 		: Object.keys(ui.maps);
@@ -494,6 +505,8 @@ function MapLeaf({ node, style }: { node: Node; style: CSSProperties }) {
 					// biome-ignore lint/suspicious/noArrayIndexKey: a map may repeat
 					key={i}
 					name={name}
+					store={store}
+					slot={`${slot}/${i}`}
 					ui={ui}
 					state={state}
 					img={img}
