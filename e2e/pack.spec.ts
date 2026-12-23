@@ -894,6 +894,23 @@ for (const [width, height] of [
 		await expect(reset).toHaveAccessibleDescription("Manual changes: 3");
 		expect(await calls("reset_overrides")).toBe(0);
 
+		// Hinted, then moved by the user: the reset re-applies no hint, the view stays.
+		await page.evaluate(() => {
+			const w = window as unknown as Mock;
+			w.__mockHint("ActivateTab", "Cave");
+			w.__mockHint("Zoom overworld", "2");
+		});
+		await tick(page);
+		const tab = (name: string) => layout.getByRole("tab", { name });
+		await expect(tab("Cave")).toHaveAttribute("aria-selected", "true");
+		await tab("Overworld").click();
+		const map = layout.getByRole("group", { name: "overworld" });
+		await expect(map).toHaveAttribute("data-zoom", "2");
+		await expect(map.locator("image")).toBeVisible();
+		await map.focus();
+		await page.keyboard.press("+");
+		await expect(map).toHaveAttribute("data-zoom", "2.5");
+
 		// Confirm restores the seed.
 		await reset.click();
 		await confirm.getByRole("button", { name: "Reset", exact: true }).click();
@@ -912,6 +929,9 @@ for (const [width, height] of [
 		).toHaveCSS("filter", "grayscale(1) brightness(0.667)");
 		expect(await calls("reset_overrides")).toBe(1);
 		await expect.poll(() => calls("get_pack_ui")).toBe(3);
+		await tick(page);
+		await expect(tab("Overworld")).toHaveAttribute("aria-selected", "true");
+		await expect(map).toHaveAttribute("data-zoom", "2.5");
 		await noHorizontalScroll(page);
 
 		// French labels.
