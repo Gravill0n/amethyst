@@ -26,3 +26,28 @@ fn parity_mid() {
 fn parity_near_goal() {
     assert_eq!(parity("near_goal"), None);
 }
+
+fn ui_parity(point: &str) {
+    let report = common::ui_parity_report("platinum", &common::platinum_pack(), "standard", point);
+    if let Some(report) = report {
+        panic!("{point}: {report}");
+    }
+}
+
+#[test]
+#[ignore = "needs AMETHYST_PLATINUM_PACK"]
+fn ui_parity_start() {
+    ui_parity("start");
+}
+
+#[test]
+#[ignore = "needs AMETHYST_PLATINUM_PACK"]
+fn ui_parity_mid() {
+    ui_parity("mid");
+}
+
+#[test]
+#[ignore = "needs AMETHYST_PLATINUM_PACK"]
+fn ui_parity_near_goal() {
+    ui_parity("near_goal");
+}
