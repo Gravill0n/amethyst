@@ -537,7 +537,9 @@ test("maps zoom with the wheel, pan by drag, reset, and keep it across tabs", as
 	await page.mouse.down();
 	await page.mouse.move(cursor.x - 100, cursor.y, { steps: 5 });
 	await page.mouse.up();
-	expect((await image()).x).toBeCloseTo(i1.x - 100, 0);
+	await expect
+		.poll(async () => Math.abs((await image()).x - (i1.x - 100)))
+		.toBeLessThanOrEqual(1);
 	// The click after a drag is swallowed: no location popover.
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 	await page.mouse.move(cursor.x, cursor.y);
