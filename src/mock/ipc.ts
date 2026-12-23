@@ -433,7 +433,7 @@ export function createMock(
 		};
 	}
 
-	/** Like Rust's pack commands: null until the pack is Ready (it has no report yet).
+	/** Like Rust's pack commands: null until the pack is Ready or NoPack (it has no report yet).
 	 * ponytail: one pack state shared by every slot running a pack; per slot if a test needs two. */
 	function packStateOf(name: string): MockPackState | null {
 		const room = activeRoom();
@@ -441,7 +441,7 @@ export function createMock(
 		const d = slotDetail(room, name);
 		if (!d) throw "not one of your slots";
 		if (!d.pack) throw "no pack";
-		if (d.logic.kind !== "Ready") return null;
+		if (d.logic.kind !== "Ready" && d.logic.kind !== "NoPack") return null;
 		s.pack ??= seedPack();
 		return s.pack;
 	}

@@ -112,6 +112,32 @@ test("the slot page opens on Tracker with a pack, on Details without, and keeps 
 	expect(errors).toEqual([]);
 });
 
+test("a pack that maps nothing still runs its tracker for manual tracking", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		if (!localStorage.getItem("PARAGLIDE_LOCALE"))
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=NoPackLoaded");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await expect(page.getByRole("tab", { name: "Tracker" })).toHaveAttribute(
+		"aria-selected",
+		"true",
+	);
+	await expect(page.locator("[data-layout]")).toBeAttached();
+	await expect(
+		page.getByText("No pack runs for this slot, so there is no tracker."),
+	).toHaveCount(0);
+	// Manual tracking works: a click counts as a manual change.
+	await page.getByRole("button", { name: "Lantern" }).first().click();
+	await expect(
+		page.getByRole("button", { name: "Reset to AP data" }),
+	).toHaveAccessibleDescription("Manual changes: 1");
+	expect(errors).toEqual([]);
+});
+
 test("the mock layout renders its dock, group, tabs and canvas", async ({
 	page,
 }) => {

@@ -371,9 +371,10 @@ export function SlotPage() {
 				className="space-y-6"
 			>
 				{view === "tracker" ? (
-					none ? (
+					!s.pack ? (
 						<p className="text-sm text-neutral-500">{m.pack_none()}</p>
-					) : s.logic.kind === "Ready" ? (
+					) : s.logic.kind === "Ready" || s.logic.kind === "NoPack" ? (
+						// NoPack with a pack: it maps no AP location but still runs, for manual tracking.
 						<PackView name={s.name} />
 					) : (
 						// Loading or Failed: the pack line above says which.
