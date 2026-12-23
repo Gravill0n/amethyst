@@ -225,5 +225,8 @@
 	"hints_request_unknown_slot": "Not sent: choose one of your slots.",
 	"hints_request_not_connected": "Not sent: {slot} isn't connected to the room.",
 	"hints_request_unknown_item": "Choose an item from the list: this name isn't in the slot's game.",
-	"hints_request_not_enough_points": "Not enough hint points: {slot} can't pay for a hint yet."
+	"hints_request_not_enough_points": "Not enough hint points: {slot} can't pay for a hint yet.",
+	"hints_request_kind": "Hint about",
+	"hints_request_location": "Location",
+	"hints_request_unknown_location": "Choose a location from the list: this name isn't in the slot's game."
 }

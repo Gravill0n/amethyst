@@ -177,3 +177,25 @@ test("hintBlock: Send needs your connected slot, enough points and an exact name
 		"NotEnoughPoints",
 	);
 });
+
+test("hintBlock: a location hint needs an exact name from the slot's locations", () => {
+	const locations = ["Route 110 - Item 1", "Route 104 - Item 2"];
+	expect(hintBlock(slotRow(), locations, "Route 110 - Item 1")).toBeNull();
+	// An item name is not a location.
+	for (const target of ["Route 1", "Surf", "route 110 - item 1"])
+		expect(hintBlock(slotRow(), locations, target)).toBe("UnknownName");
+	expect(
+		hintBlock(
+			slotRow({ hint_points: 2, hint_cost: 6 }),
+			locations,
+			"Route 110 - Item 1",
+		),
+	).toBe("NotEnoughPoints");
+	expect(
+		hintBlock(
+			slotRow({ state: { kind: "Connecting" } }),
+			locations,
+			"Route 110 - Item 1",
+		),
+	).toBe("NotConnected");
+});

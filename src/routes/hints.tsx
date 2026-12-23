@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import {
 	getHintNames,
 	type HintError,
+	type HintKind,
 	type HintNames,
 	type HintRow,
 	type Overview,
@@ -93,10 +94,16 @@ export function hintBlock(
 	return null;
 }
 
-const HINT_ERROR: Record<HintError, (p: { slot: string }) => string> = {
+const HINT_ERROR: Record<
+	HintError,
+	(p: { slot: string; kind: HintKind }) => string
+> = {
 	UnknownSlot: () => m.hints_request_unknown_slot(),
 	NotConnected: m.hints_request_not_connected,
-	UnknownName: () => m.hints_request_unknown_item(),
+	UnknownName: ({ kind }) =>
+		kind === "Location"
+			? m.hints_request_unknown_location()
+			: m.hints_request_unknown_item(),
 	NotEnoughPoints: m.hints_request_not_enough_points,
 };
 
@@ -105,6 +112,7 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 	const ids = useId();
 	const [slot, setSlot] = useState("");
 	const [names, setNames] = useState<HintNames | null>(null);
+	const [kind, setKind] = useState<HintKind>("Item");
 	const [target, setTarget] = useState("");
 	// The backend's answer to the last Send: an error, or "sent".
 	const [result, setResult] = useState<HintError | "sent" | null>(null);
@@ -124,7 +132,8 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 		};
 	}, [slot]);
 
-	const block = row ? hintBlock(row, names?.items, target) : null;
+	const list = kind === "Location" ? names?.locations : names?.items;
+	const block = row ? hintBlock(row, list, target) : null;
 
 	async function submit(e: React.FormEvent) {
 		e.preventDefault();
@@ -132,7 +141,7 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 		busy.current = true;
 		setSending(true);
 		try {
-			const res = await requestHint(row.name, "Item", target);
+			const res = await requestHint(row.name, kind, target);
 			if (res.ok) {
 				setTarget("");
 				setResult("sent");
@@ -148,13 +157,13 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 	// Typing an unknown name blocks quietly until there is text; the other reasons always show.
 	const reason =
 		block && !(block === "UnknownName" && (!target || !names))
-			? HINT_ERROR[block]({ slot })
+			? HINT_ERROR[block]({ slot, kind })
 			: null;
 	const note =
 		reason ??
 		(result === "sent"
 			? m.hints_request_sent()
-			: result && HINT_ERROR[result]({ slot }));
+			: result && HINT_ERROR[result]({ slot, kind }));
 	const field = "rounded border border-neutral-300 px-2 py-1.5";
 
 	return (
@@ -192,8 +201,35 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 						})}
 					</select>
 				</div>
+				<fieldset className="flex flex-col gap-1">
+					<legend className="mb-1">{m.hints_request_kind()}</legend>
+					<div className="flex gap-3 py-1.5">
+						{(["Item", "Location"] as const).map((k) => (
+							<label key={k} className="flex items-center gap-1">
+								<input
+									type="radio"
+									name={`${ids}-kind`}
+									value={k}
+									checked={kind === k}
+									onChange={() => {
+										setKind(k);
+										setTarget("");
+										setResult(null);
+									}}
+								/>
+								{k === "Location"
+									? m.hints_request_location()
+									: m.hints_request_item()}
+							</label>
+						))}
+					</div>
+				</fieldset>
 				<div className="flex min-w-0 flex-col gap-1">
-					<label htmlFor={`${ids}-item`}>{m.hints_request_item()}</label>
+					<label htmlFor={`${ids}-item`}>
+						{kind === "Location"
+							? m.hints_request_location()
+							: m.hints_request_item()}
+					</label>
 					<input
 						id={`${ids}-item`}
 						className={`${field} w-72 max-w-full`}
@@ -209,7 +245,7 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 						}}
 					/>
 					<datalist id={`${ids}-names`}>
-						{names?.items.map((n) => (
+						{list?.map((n) => (
 							<option key={n} value={n} />
 						))}
 					</datalist>

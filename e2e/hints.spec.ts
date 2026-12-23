@@ -224,20 +224,23 @@ const ipcCalls = (page: Page) =>
 		() => (window as unknown as { __mockIpcCalls: MockCall[] }).__mockIpcCalls,
 	);
 
-/** The datalist's suggestions for the item input. */
-const suggestions = (page: Page) =>
-	page
-		.getByLabel("Item", { exact: true })
-		.evaluate((el: HTMLInputElement) =>
-			[...(el.list?.options ?? [])].map((o) => o.value),
-		);
+/** The name input: a combobox (it has a datalist), labelled "Item" or "Location" like the kind
+ * radios, hence by role. */
+const nameInput = (page: Page, label = "Item") =>
+	page.getByRole("combobox", { name: label, exact: true });
+
+/** The datalist's suggestions for the name input. */
+const suggestions = (page: Page, label = "Item") =>
+	nameInput(page, label).evaluate((el: HTMLInputElement) =>
+		[...(el.list?.options ?? [])].map((o) => o.value),
+	);
 
 test("requests an item hint on the slot's own connection", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page);
 	const send = page.getByRole("button", { name: "Send" });
-	const item = page.getByLabel("Item", { exact: true });
+	const item = nameInput(page);
 	await expect(send).toBeDisabled();
 
 	await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
@@ -293,7 +296,7 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	).toBeVisible();
 	// Switching language remounts the page; pick the slot again.
 	await page.getByLabel("Indice pour").selectOption("Gravi_Zelda");
-	await expect(page.getByLabel("Objet", { exact: true })).toBeVisible();
+	await expect(nameInput(page, "Objet")).toBeVisible();
 	await expect(page.getByText("Points d'indice : 2 · Coût : 6")).toBeVisible();
 	await expect(
 		page.getByText("Pas assez de points d'indice", { exact: false }),
@@ -313,14 +316,97 @@ test("a disconnected slot can't request a hint", async ({ page }) => {
 	});
 	await expect(emerald).toBeDisabled();
 	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
-	await expect(page.getByLabel("Item", { exact: true })).toBeDisabled();
+	await expect(nameInput(page)).toBeDisabled();
 
 	// The other slot still works, and an invented name stays blocked.
 	await slot.selectOption("Gravi_Zelda");
-	await page.getByLabel("Item", { exact: true }).fill("Master Sword of Mock");
+	await nameInput(page).fill("Master Sword of Mock");
 	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
 	expect((await ipcCalls(page)).some((c) => c.cmd === "request_hint")).toBe(
 		false,
 	);
+	expect(errors).toEqual([]);
+});
+
+test("requests a location hint on the slot's own connection", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await page.goto("/room/room-1/hints?mockRooms=1&mockActive=1");
+	const send = page.getByRole("button", { name: "Send" });
+	const itemRadio = page.getByRole("radio", { name: "Item", exact: true });
+	const locRadio = page.getByRole("radio", { name: "Location", exact: true });
+	await expect(itemRadio).toBeChecked();
+
+	await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	await nameInput(page).fill("Surf");
+	// Keyboard: arrow from Item to Location; the input empties and swaps its list.
+	await itemRadio.focus();
+	await page.keyboard.press("ArrowRight");
+	await expect(locRadio).toBeChecked();
+	const loc = nameInput(page, "Location");
+	await expect(loc).toHaveValue("");
+	await expect(page.getByText("Hint points: 12 · Cost: 5")).toBeVisible();
+	await expect
+		.poll(() => suggestions(page, "Location"))
+		.toContain("Route 110 - Item 1");
+	expect(await suggestions(page, "Location")).not.toContain("Surf");
+
+	await loc.fill("Route 1");
+	await expect(send).toBeDisabled();
+	await expect(
+		page.getByText("Choose a location from the list", { exact: false }),
+	).toBeVisible();
+	await loc.fill("Route 110 - Item 1");
+	await expect(send).toBeEnabled();
+	await send.click();
+	await expect(
+		page.getByText("Hint requested: it appears below when the server answers."),
+	).toBeVisible();
+	await expect(loc).toHaveValue("");
+
+	const calls = await ipcCalls(page);
+	expect(calls.filter((c) => c.cmd === "request_hint")).toEqual([
+		{
+			cmd: "request_hint",
+			args: {
+				name: "Gravi_Emerald",
+				kind: "Location",
+				target: "Route 110 - Item 1",
+			},
+		},
+	]);
+	expect(calls.some((c) => c.cmd === "send_chat")).toBe(false);
+
+	await tick(page);
+	await expect(page.getByText("Hint points: 7 · Cost: 5")).toBeVisible();
+	const row = hintRows(page).filter({ hasText: "Route 110 - Item 1" });
+	await expect(row.getByRole("cell").nth(1)).toContainText("Energy Tank");
+	await expect(row.getByRole("cell").nth(2)).toContainText(
+		"Gravi_Emerald against you",
+	);
+	await expect(row.getByRole("cell").nth(4)).toContainText("Not found");
+
+	// Back to Item and to Location again: empty each time; an invented name stays blocked.
+	await itemRadio.check();
+	await expect(nameInput(page)).toHaveValue("");
+	await nameInput(page).fill("Surf");
+	await locRadio.check();
+	await expect(loc).toHaveValue("");
+	await loc.fill("Route 999 - Nowhere");
+	await expect(send).toBeDisabled();
+	await noHorizontalScroll(page);
+
+	await page.getByRole("button", { name: "FR" }).click();
+	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
+	await page.getByRole("radio", { name: "Lieu", exact: true }).check();
+	await expect(nameInput(page, "Lieu")).toBeVisible();
+	await nameInput(page, "Lieu").fill("Route 999 - Nowhere");
+	await expect(
+		page.getByText("Choisissez un lieu dans la liste", { exact: false }),
+	).toBeVisible();
+	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
 	expect(errors).toEqual([]);
 });
