@@ -1271,6 +1271,27 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_new_hints_list_replaces_the_old_one() {
+        // MultiServer re-sends the whole list: here the Potion is now found and the rest are gone.
+        let update = json!({"cmd": "SetReply", "key": "_read_hints_0_1", "value": [
+            {"receiving_player": 1, "finding_player": 2, "location": 3, "item": 13,
+             "found": true, "class": "Hint"}
+        ]});
+        let map = track(&[
+            json!([room_info()]),
+            json!([data_package()]),
+            json!([connected(1)]),
+            json!([hints_reply("_read_hints_0_1")]),
+            json!([update]),
+        ]);
+        let want = vec![HintRow {
+            found: true,
+            ..hint("Alice", "Bob", "Potion", "Route 103")
+        }];
+        assert_eq!(*map["Alice"].hints, want);
+    }
+
+    #[test]
     fn other_keys_and_malformed_hints_change_nothing() {
         let rows = |frames: &[Value]| {
             let mut all = vec![
