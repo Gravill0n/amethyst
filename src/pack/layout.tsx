@@ -8,6 +8,7 @@ import {
 	useContext,
 	useId,
 	useLayoutEffect,
+	useMemo,
 	useState,
 } from "react";
 import type { ItemButton, PackState, PackUi } from "../ipc.ts";
@@ -58,6 +59,9 @@ export function warnOnce(kind: string, msg: string) {
 
 /** PopTracker gives up past this depth ("Layout depth too high!"). */
 const MAX_DEPTH = 63;
+/** Our own cap on distinct nodes per layout: layouts that each include the next twice expand
+ * to 2^depth nodes, which would freeze the page well under MAX_DEPTH. */
+const MAX_NODES = 20000;
 
 const isNode = (v: unknown): v is Node =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
@@ -79,15 +83,27 @@ type At = {
 	keys: readonly string[];
 	/** `dropshadow`, inherited from the parent unless the node sets it. */
 	shadow: boolean;
+	/** Paths rendered so far under this root, shared by the whole tree (the node budget). Paths,
+	 * not a counter, so a subtree rendering again costs nothing. */
+	seen: Set<string>;
 };
 
 /** The root: layout `root` of the pack, filling the area it is given. */
 export function Layout({ ctx, root }: { ctx: LayoutCtx; root: string }) {
+	// biome-ignore lint/correctness/useExhaustiveDependencies: a new budget for each UI and root.
+	const seen = useMemo(() => new Set<string>(), [ctx.ui, root]);
 	return (
 		<Ctx.Provider value={ctx}>
 			<LayoutNode
 				node={{ type: "layout", key: root }}
-				at={{ parent: "", path: "", depth: 0, keys: [], shadow: false }}
+				at={{
+					parent: "",
+					path: "",
+					depth: 0,
+					keys: [],
+					shadow: false,
+					seen,
+				}}
 			/>
 		</Ctx.Provider>
 	);
@@ -101,6 +117,13 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 	if (at.depth > MAX_DEPTH) {
 		warnOnce("depth", "Layout depth too high!");
 		return null;
+	}
+	if (!at.seen.has(at.path)) {
+		if (at.seen.size >= MAX_NODES) {
+			warnOnce("nodes", `Layout node budget (${MAX_NODES}) exceeded`);
+			return null;
+		}
+		at.seen.add(at.path);
 	}
 	const type = str(node.type);
 	if (type === "layout") {
@@ -135,6 +158,7 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 				depth: at.depth + 1,
 				keys: at.keys,
 				shadow,
+				seen: at.seen,
 			}}
 		/>
 	);

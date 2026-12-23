@@ -97,3 +97,27 @@ test("dropshadow is inherited from the parent unless a node sets it", () => {
 		"rgba(0, 0, 0, 0.29)",
 	]);
 });
+
+test("a layout chain that doubles at each step stops at the node budget with one warning", () => {
+	const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+	// l0 holds l1 twice, l1 holds l2 twice…: 2^16 items once expanded.
+	const layouts: Record<string, unknown> = {
+		l16: { type: "container", content: { type: "item", item: "lamp" } },
+	};
+	for (let i = 0; i < 16; i++)
+		layouts[`l${i}`] = {
+			type: "container",
+			content: [
+				{ type: "layout", key: `l${i + 1}` },
+				{ type: "layout", key: `l${i + 1}` },
+			],
+		};
+	const html = render(layouts, "l0");
+	const nodes = html.match(/data-node="container"/g)?.length ?? 0;
+	expect(nodes).toBeGreaterThan(1000);
+	expect(nodes).toBeLessThanOrEqual(20000);
+	expect(warn.mock.calls.filter((c) => /node budget/.test(c[0]))).toHaveLength(
+		1,
+	);
+	warn.mockRestore();
+});
