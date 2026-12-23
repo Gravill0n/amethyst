@@ -18,8 +18,8 @@
 //! never asks for or caches a data package, and sends nothing after that.
 //!
 //! A full session built with [`Session::watch_client_status`] also answers `Connected` with
-//! `SetNotify` + `Get` for `_read_client_status_{team}_{slot}` of every player slot of its team
-//! (see `ap::slot` for the sources).
+//! `SetNotify` + `Get` for `_read_client_status_{team}_{slot}` of every player slot of its team,
+//! then for its own `_read_hints_{team}_{slot}` (see `ap::slot` for the sources).
 //!
 //! A full session built with [`Session::with_text`] connects without `NoText` and turns every
 //! `PrintJSON` into [`HandlerEvent::Print`]; other sessions ignore PrintJSON.
@@ -124,7 +124,7 @@ impl Session {
     }
 
     /// Full sessions only: on `Connected`, also subscribe to and read the client status of every
-    /// player slot (`slot_info` type & 1) of the own team.
+    /// player slot (`slot_info` type & 1) of the own team, and the own slot's hints.
     pub fn watch_client_status(self) -> Self {
         Session {
             watch_status: !self.status_only,
@@ -286,12 +286,13 @@ impl Session {
                     players: c.players.clone(),
                 });
                 if self.watch_status {
-                    let keys: Vec<String> = c
+                    let mut keys: Vec<String> = c
                         .slot_info
                         .iter()
                         .filter(|(_, s)| s.slot_type & 1 != 0)
                         .map(|(n, _)| client_status_key(c.team, *n))
                         .collect();
+                    keys.push(hints_key(c.team, c.slot));
                     out.push(ClientMessage::SetNotify(SetNotify { keys: keys.clone() }));
                     out.push(ClientMessage::Get(Get { keys }));
                 }
@@ -398,6 +399,11 @@ impl std::fmt::Debug for Session {
 /// The read-only data storage key holding a slot's `ClientStatus`.
 pub fn client_status_key(team: i64, slot: i64) -> String {
     format!("_read_client_status_{team}_{slot}")
+}
+
+/// The read-only data storage key holding every hint where the slot finds or receives the item.
+pub fn hints_key(team: i64, slot: i64) -> String {
+    format!("_read_hints_{team}_{slot}")
 }
 
 #[cfg(test)]
@@ -723,6 +729,7 @@ mod tests {
         let keys = vec![
             "_read_client_status_1_1".to_owned(),
             "_read_client_status_1_4".to_owned(),
+            "_read_hints_1_4".to_owned(),
         ];
         let mut s = Session::new("G", "pw", "u1", temp_dir("watch")).watch_client_status();
         assert_eq!(
