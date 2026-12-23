@@ -1,1 +1,12 @@
 @import "tailwindcss";
+
+/* The UI is styled for light only; without this a dark system scheme gave dark text
+   on the webview's dark default background. */
+:root {
+	color-scheme: light;
+}
+
+body {
+	background: var(--color-white);
+	color: var(--color-neutral-900);
+}
