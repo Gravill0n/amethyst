@@ -7,6 +7,7 @@ import {
 	type ReactNode,
 	useContext,
 	useId,
+	useLayoutEffect,
 	useState,
 } from "react";
 import type { ItemButton, PackState, PackUi } from "../ipc.ts";
@@ -35,6 +36,9 @@ export type LayoutCtx = {
 	tabs: Map<string, number>;
 	/** Zoom and pan per map instance, for the same reason. */
 	maps: MapStore;
+	/** The last `state.hints` seq each target (`tab:<path>`, `map:<instance>`) applied, so a
+	 * hint applies once, and when its target mounts if it came while unmounted. */
+	hinted: Map<string, number>;
 	/** A pack image path as a URL. */
 	img: (path: string) => string;
 	click: (code: string, button: ItemButton) => void;
@@ -387,6 +391,9 @@ function Group({
 	);
 }
 
+/** A tab's name, as `LayoutNode::getHeader` reads it (layoutnode.cpp:32). */
+const tabName = (t: Node) => str(t.header) || str(t.title);
+
 /** A tab's `icon`, a pack image path (`Tabs::setTabIcon`); `item` wins, the same field. */
 const iconOf = (t: Node) => (typeof t.item === "string" ? t.item : str(t.icon));
 
@@ -403,7 +410,7 @@ function Tabbed({
 	at: At;
 	sub: (n: Node, i: number) => ReactNode;
 }) {
-	const { tabs: store, img } = useLayout();
+	const { tabs: store, img, state, hinted } = useLayout();
 	const ids = useId();
 	const tabs = (Array.isArray(node.tabs) ? node.tabs : []).filter(isNode);
 	const [saved, setSaved] = useState(() => store.get(at.path) ?? 0);
@@ -413,6 +420,24 @@ function Tabbed({
 		store.set(at.path, i);
 		setSaved(i);
 	}
+	// trackerview.cpp:795-801: `ActivateTab` picks the first tab of that name, `reset` the first.
+	const names = tabs.map(tabName).join("\0");
+	useLayoutEffect(() => {
+		const key = `tab:${at.path}`;
+		const last = hinted.get(key) ?? 0;
+		let next: number | undefined;
+		for (const h of state.hints) {
+			if (h.seq <= last) continue;
+			const i = names.split("\0").indexOf(h.value);
+			if (h.name === "ActivateTab" && i >= 0) next = i;
+			else if (h.name === "reset" && names) next = 0;
+		}
+		hinted.set(key, Math.max(last, state.hints.at(-1)?.seq ?? 0));
+		if (next !== undefined) {
+			store.set(at.path, next);
+			setSaved(next);
+		}
+	}, [state.hints, hinted, store, at.path, names]);
 	function onKey(e: KeyboardEvent) {
 		const n = tabs.length;
 		const next =
@@ -451,7 +476,7 @@ function Tabbed({
 						{iconOf(t) && (
 							<img src={img(iconOf(t))} alt="" className="h-4 w-auto" />
 						)}
-						{str(t.title) || str(t.header)}
+						{tabName(t)}
 					</button>
 				))}
 			</div>
@@ -496,7 +521,7 @@ function MapLeaf({
 	style: CSSProperties;
 	slot: string;
 }) {
-	const { ui, state, img, maps: store, click, section } = useLayout();
+	const { ui, state, img, maps: store, hinted, click, section } = useLayout();
 	const maps = Array.isArray(node.maps)
 		? node.maps.filter((x): x is string => typeof x === "string")
 		: Object.keys(ui.maps);
@@ -509,6 +534,7 @@ function MapLeaf({
 					key={i}
 					name={name}
 					store={store}
+					hinted={hinted}
 					slot={`${slot}/${i}`}
 					ui={ui}
 					state={state}

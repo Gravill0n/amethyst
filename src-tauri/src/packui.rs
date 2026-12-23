@@ -22,7 +22,7 @@ use crate::slots::Overrides;
 const ROOTS: [&str; 3] = ["tracker_default", "tracker_horizontal", "tracker_vertical"];
 const SETTINGS: &str = "settings_popup";
 
-fn next_rev() -> u64 {
+pub(crate) fn next_rev() -> u64 {
     static REV: AtomicU64 = AtomicU64::new(0);
     REV.fetch_add(1, Ordering::Relaxed) + 1
 }
@@ -144,7 +144,7 @@ impl ItemUi {
     }
 }
 
-/// A `Tracker:UiHint` (filled from Task 22 on).
+/// A `Tracker:UiHint`; the renderer applies those with a higher `seq` than it last applied.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Hint {
     pub seq: u64,
@@ -311,7 +311,7 @@ pub fn build_state(engine: &PackEngine, ui: &PackUi, overrides: &Overrides) -> P
         sections,
         pins,
         overrides: overrides.items.len() + overrides.sections.len(),
-        hints: Vec::new(),
+        hints: tracker::hints(lua),
     }
 }
 
@@ -559,6 +559,15 @@ mod tests {
             assert_eq!(*got, tracker::pin_view(e.lua(), pin.at.0, pin.at.1));
         }
         assert!(state.hints.is_empty());
+        e.lua()
+            .load(r#"Tracker:UiHint("ActivateTab", "Cave")"#)
+            .exec()
+            .unwrap();
+        let hints = build_state(&e, &ui, &overrides).hints;
+        assert_eq!(
+            (hints[0].name.as_str(), hints[0].value.as_str()),
+            ("ActivateTab", "Cave")
+        );
     }
 
     #[test]

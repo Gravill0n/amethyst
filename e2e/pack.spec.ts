@@ -19,6 +19,7 @@ async function noHorizontalScroll(page: Page) {
 
 type Mock = {
 	__mockTick: () => Promise<void>;
+	__mockHint: (name: string, value: string) => void;
 	__mockIpcCalls: { cmd: string }[];
 };
 
@@ -554,6 +555,95 @@ test("maps zoom with the wheel, pan by drag, reset, and keep it across tabs", as
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
+
+for (const size of [
+	{ width: 1440, height: 900 },
+	{ width: 900, height: 700 },
+])
+	test(`UI hints pick tabs, zoom, pan and reset the map once each (${size.width}×${size.height})`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		await page.setViewportSize(size);
+		await page.addInitScript(() => {
+			localStorage.setItem("PARAGLIDE_LOCALE", "en");
+		});
+		await page.goto("/?mockRooms=1&mockActive=1");
+		await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+		await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald/);
+		const layout = page.locator("[data-layout]");
+		const map = layout.getByRole("group", { name: "overworld" });
+		await expect(map.locator("image")).toBeVisible();
+		const hint = async (name: string, value: string) => {
+			await page.evaluate(
+				([n, v]) => (window as unknown as Mock).__mockHint(n, v),
+				[name, value],
+			);
+			await tick(page);
+		};
+		const tab = (name: string) => layout.getByRole("tab", { name });
+		const box = async (l = map) => {
+			const b = await l.boundingBox();
+			if (!b) throw new Error("not laid out");
+			return b;
+		};
+		/** The screen offset of image point `p` (overworld.png is 800×600) from the map centre. */
+		const offset = async (p: [number, number]) => {
+			const [m, i] = [await box(), await box(map.locator("image"))];
+			const k = i.width / 800;
+			return [
+				i.x + p[0] * k - (m.x + m.width / 2),
+				i.y + p[1] * k - (m.y + m.height / 2),
+			];
+		};
+		const near = async (p: [number, number]) =>
+			(await offset(p)).every((d) => Math.abs(d) <= 2);
+
+		await hint("ActivateTab", "Cave");
+		await expect(tab("Cave")).toHaveAttribute("aria-selected", "true");
+		// A manual switch sticks: the next tick doesn't apply the hint again.
+		await tab("Overworld").click();
+		await tick(page);
+		await expect(tab("Overworld")).toHaveAttribute("aria-selected", "true");
+
+		const w1 = (await box(map.locator("image"))).width;
+		await hint("Zoom overworld", "2");
+		await expect(map).toHaveAttribute("data-zoom", "2");
+		expect((await box(map.locator("image"))).width / w1).toBeCloseTo(2, 2);
+
+		await hint("Pan overworld", "100,100");
+		await expect.poll(() => near([100, 100])).toBe(true);
+		// A hint for another instance leaves this one alone.
+		await hint("Zoom overworld[1]", "3");
+		await expect(map).toHaveAttribute("data-zoom", "2");
+		// The user can still zoom after a hint; it sticks over plain ticks.
+		await map.focus();
+		await page.keyboard.press("+");
+		await expect(map).toHaveAttribute("data-zoom", "2.5");
+		await tick(page);
+		await expect(map).toHaveAttribute("data-zoom", "2.5");
+
+		await hint("reset", "");
+		await expect(map).toHaveAttribute("data-zoom", "1");
+		await expect.poll(() => near([400, 300])).toBe(true);
+		await expect(tab("Overworld")).toHaveAttribute("aria-selected", "true");
+
+		// A plain tick changes nothing.
+		const before = await offset([400, 300]);
+		await tick(page);
+		await expect(map).toHaveAttribute("data-zoom", "1");
+		expect(await offset([400, 300])).toEqual(before);
+
+		// A hint that comes while its map is unmounted applies when it mounts.
+		await tab("Cave").click();
+		await expect(map).toHaveCount(0);
+		await hint("Zoom overworld", "1.5");
+		await tab("Overworld").click();
+		await expect(map).toHaveAttribute("data-zoom", "1.5");
+
+		await noHorizontalScroll(page);
+		expect(errors).toEqual([]);
+	});
 
 test("a pin's popover lists its visible sections, clears chests and follows the pin", async ({
 	page,

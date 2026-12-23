@@ -13,6 +13,7 @@ function render(layouts: Record<string, unknown>, root: string) {
 				state: mockPackState(seedPack()),
 				tabs: new Map(),
 				maps: new MapStore(),
+				hinted: new Map(),
 				img: (p) => p,
 				click: () => {},
 				section: () => {},

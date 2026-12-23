@@ -5,6 +5,7 @@ import {
 	type PointerEvent,
 	useEffect,
 	useId,
+	useLayoutEffect,
 	useRef,
 	useState,
 	useSyncExternalStore,
@@ -15,6 +16,7 @@ import { HIGHLIGHT_COLORS, pinColors } from "./colors.ts";
 import {
 	dragPan,
 	type MapStore,
+	mapHint,
 	type Size,
 	UNZOOMED,
 	view,
@@ -167,6 +169,8 @@ export type MapViewProps = {
 	name: string;
 	/** Where zoom and pan live, under this instance's `slot` in the layout. */
 	store: MapStore;
+	/** The last hint seq each map instance applied (`LayoutCtx.hinted`). */
+	hinted: Map<string, number>;
 	slot: string;
 	ui: PackUi;
 	state: PackState;
@@ -180,6 +184,7 @@ export type MapViewProps = {
 export function MapView({
 	name,
 	store,
+	hinted,
 	slot,
 	ui,
 	state,
@@ -198,6 +203,18 @@ export function MapView({
 		(f) => store.subscribe(id, f),
 		() => store.get(id),
 	);
+	// Hints since this instance last applied one, once its image size is known (`Pan` needs it).
+	useLayoutEffect(() => {
+		if (!natural) return;
+		const key = `map:${id}`;
+		const last = hinted.get(key) ?? 0;
+		const old = store.get(id);
+		let next = old;
+		for (const h of state.hints)
+			if (h.seq > last) next = mapHint(natural, next, name, id, h);
+		hinted.set(key, Math.max(last, state.hints.at(-1)?.seq ?? 0));
+		if (next !== old) store.set(id, next);
+	}, [state.hints, hinted, natural, store, id, name]);
 	const v =
 		natural && box?.w && box.h ? view(natural, box, z.zoom, z.pan) : null;
 	// The latest sizes for the native wheel listener.

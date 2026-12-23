@@ -3,6 +3,7 @@ import {
 	dragPan,
 	getPanCenter,
 	MapStore,
+	mapHint,
 	setPanCenter,
 	UNZOOMED,
 	view,
@@ -91,4 +92,36 @@ test("the store numbers instances in mount order, keeps them, and notifies", () 
 	off();
 	store.set("ow[1]", UNZOOMED);
 	expect(hit).toHaveBeenCalledTimes(1);
+});
+
+test("hints zoom, pan and reset the named map or its numbered instance", () => {
+	const hint = (s: Zoom, key: string, name: string, value = "") =>
+		mapHint(img, s, "overworld", key, { name, value });
+	const z2 = hint(UNZOOMED, "overworld[0]", "Zoom overworld", "2");
+	expect(z2).toEqual({ zoom: 2, pan: [0, 0] });
+	expect(hint(UNZOOMED, "overworld[0]", "Zoom overworld", " 1.5x")).toEqual({
+		zoom: 1.5,
+		pan: [0, 0],
+	});
+	const panned = hint(z2, "overworld[0]", "Pan overworld", "100,150");
+	expect(getPanCenter(img, panned)).toEqual([100, 150]);
+	expect(panned.zoom).toBe(2);
+	// Indexed names reach that instance only.
+	expect(hint(UNZOOMED, "overworld[0]", "Zoom overworld[1]", "2")).toBe(
+		UNZOOMED,
+	);
+	expect(hint(UNZOOMED, "overworld[1]", "Zoom overworld[1]", "2").zoom).toBe(2);
+	// Other maps, other hints and values that aren't numbers change nothing.
+	for (const [name, value] of [
+		["Zoom cave", "2"],
+		["Zoom overworld", "big"],
+		["Zoom overworld", "0"],
+		["Pan overworld", "100"],
+		["Pan overworld", "100;100"],
+		["Pan overworld", "100,y"],
+		["ActivateTab", "Cave"],
+		["Zoomoverworld", "2"],
+	])
+		expect(hint(z2, "overworld[0]", name, value)).toBe(z2);
+	expect(hint(panned, "overworld[0]", "reset")).toBe(UNZOOMED);
 });

@@ -34,6 +34,7 @@ export function PackView({ name }: { name: string }) {
 	const uiRev = useRef<number | null>(null);
 	const tabs = useRef(new Map<string, number>());
 	const maps = useRef(new MapStore());
+	const hinted = useRef(new Map<string, number>());
 
 	useEffect(() => {
 		let live = true;
@@ -83,6 +84,7 @@ export function PackView({ name }: { name: string }) {
 		state,
 		tabs: tabs.current,
 		maps: maps.current,
+		hinted: hinted.current,
 		img: (path) => packImageUrl(runner, name, path),
 		click: (code: string, button: ItemButton) => {
 			clickItem(name, code, button)

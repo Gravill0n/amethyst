@@ -13,7 +13,7 @@
 //! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
 //! read after any item, location or chest change, so changes are batched for free.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use mlua::{
     AppDataRefMut, Function, IntoLua, Lua, MetaMethod, Result, Table, UserData, UserDataMethods,
@@ -27,7 +27,7 @@ use crate::pack::Pack;
 use crate::pack::items::{Action, Item, ItemPin, ItemType, parse_items};
 use crate::pack::locations::{Locations, MapDef};
 use crate::pack::rules::{self, AccessibilityLevel, Env, Levels, PinSection, Visibility};
-use crate::packui::ItemUi;
+use crate::packui::{Hint, ItemUi, next_rev};
 
 /// Tracker data of one Lua state (stored as app data).
 struct TrackerState {
@@ -69,7 +69,12 @@ struct TrackerState {
     maps: BTreeMap<String, MapDef>,
     /// Bumped by `AddLayouts`, `AddMaps` and `AddLocations`.
     ui_rev: u64,
+    /// The last [`MAX_HINTS`] `Tracker:UiHint` calls, oldest first.
+    hints: VecDeque<Hint>,
 }
+
+/// `Tracker:UiHint` calls kept for the renderer.
+const MAX_HINTS: usize = 64;
 
 /// A JSON item (index into `TrackerState::items`) or a LuaItem (index in [`luaitem`]).
 #[derive(Clone, Copy, PartialEq)]
@@ -129,6 +134,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         layouts: serde_json::Map::new(),
         maps: BTreeMap::new(),
         ui_rev: 0,
+        hints: VecDeque::new(),
     });
     luaitem::install(lua)?;
     let g = lua.globals();
@@ -161,10 +167,7 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         "OpenLink",
         lua.create_function(|_, _: Variadic<Value>| Ok(false))?,
     )?;
-    api(
-        "UiHint",
-        lua.create_function(|_, _: Variadic<Value>| Ok(()))?,
-    )?;
+    api("UiHint", lua.create_function(ui_hint)?)?;
     api(
         "ProviderCountForCode",
         lua.create_function(|lua, (_, code): (Value, String)| Ok(provider_count(lua, &code)))?,
@@ -207,6 +210,30 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
             add_handler(&mut state(lua).section_handlers, name, callback)
         })?,
     )
+}
+
+/// PopTracker 0.35.4 `Tracker::UiHint` (tracker.cpp:674-677): kept for the renderer, which
+/// applies them like `TrackerView` (trackerview.cpp:795-801, 936-960). `seq` is process-wide, so
+/// it keeps growing across a reset's fresh engine.
+fn ui_hint(lua: &Lua, (_, name, value): (Value, String, String)) -> Result<()> {
+    let known = matches!(name.as_str(), "ActivateTab" | "reset")
+        || name.starts_with("Zoom ")
+        || name.starts_with("Pan ");
+    if !known {
+        record_unimplemented(lua, &format!("Tracker:UiHint {name}"));
+    }
+    let mut st = state(lua);
+    if st.hints.len() == MAX_HINTS {
+        st.hints.pop_front();
+    }
+    let seq = next_rev();
+    st.hints.push_back(Hint { seq, name, value });
+    Ok(())
+}
+
+/// The kept `Tracker:UiHint` calls, oldest first.
+pub fn hints(lua: &Lua) -> Vec<Hint> {
+    state(lua).hints.iter().cloned().collect()
 }
 
 /// Replaces any handler of the same name (appending it); returns the name.
@@ -1319,6 +1346,51 @@ mod items {
             .unwrap();
         assert!(ok);
         lua
+    }
+
+    #[test]
+    fn ui_hints_are_kept_in_order_capped_and_unknown_names_logged_once() {
+        let lua = minipack_state();
+        lua.load(
+            r#"Tracker:UiHint("ActivateTab", "Cave")
+               Tracker:UiHint("Zoom Overworld", 2.5)
+               Tracker:UiHint("Pan Overworld[1]", "100,100")
+               Tracker:UiHint("reset", "")
+               Tracker:UiHint("Flash", "x")
+               Tracker:UiHint("Flash", "y")"#,
+        )
+        .exec()
+        .unwrap();
+        let got = hints(&lua);
+        let names: Vec<_> = got
+            .iter()
+            .map(|h| (h.name.as_str(), h.value.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("ActivateTab", "Cave"),
+                ("Zoom Overworld", "2.5"),
+                ("Pan Overworld[1]", "100,100"),
+                ("reset", ""),
+                ("Flash", "x"),
+                ("Flash", "y"),
+            ]
+        );
+        assert!(got.windows(2).all(|w| w[0].seq < w[1].seq));
+        let unimplemented = api_usage(&lua).unimplemented;
+        let hint_names: Vec<_> = (unimplemented.iter())
+            .filter(|n| n.starts_with("Tracker:UiHint"))
+            .collect();
+        assert_eq!(hint_names, ["Tracker:UiHint Flash"]);
+
+        lua.load(r#"for i = 1, 100 do Tracker:UiHint("ActivateTab", tostring(i)) end"#)
+            .exec()
+            .unwrap();
+        let got = hints(&lua);
+        assert_eq!(got.len(), MAX_HINTS);
+        assert_eq!(got[0].value, "37");
+        assert_eq!(got[63].value, "100");
     }
 
     #[test]

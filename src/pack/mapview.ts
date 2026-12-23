@@ -122,3 +122,37 @@ export class MapStore {
 		};
 	}
 }
+
+/** `std::stof`'s leading number of `s` and the rest after it, or null when there is none. */
+function stof(s: string): [number, string] | null {
+	const m = /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/i.exec(s);
+	return m ? [Number(m[0]), s.slice(m[0].length)] : null;
+}
+
+/** Map instance `key` (`name[n]`) of map `name` after `Tracker:UiHint` `h` (trackerview.cpp:936-960):
+ * `reset`, `Zoom <map>` and `Pan <map>` (centre `x,y` in image px); other hints and unparsable
+ * values leave `s` as it is. */
+export function mapHint(
+	img: Size,
+	s: Zoom,
+	name: string,
+	key: string,
+	h: { name: string; value: string },
+): Zoom {
+	if (h.name === "reset") return UNZOOMED;
+	const target = (prefix: string) =>
+		h.name.startsWith(prefix) &&
+		(h.name.slice(prefix.length) === name ||
+			h.name.slice(prefix.length) === key);
+	if (target("Zoom ")) {
+		const z = stof(h.value)?.[0];
+		// ponytail: PopTracker takes any float; 0 or less would break the viewBox.
+		return z !== undefined && z > 0 ? { zoom: z, pan: s.pan } : s;
+	}
+	if (target("Pan ")) {
+		const x = stof(h.value);
+		const y = x?.[1].startsWith(",") ? stof(x[1].slice(1)) : null;
+		return x && y ? setPanCenter(img, s, [x[0], y[0]]) : s;
+	}
+	return s;
+}
