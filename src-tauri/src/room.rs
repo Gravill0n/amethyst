@@ -2599,4 +2599,135 @@ pub(crate) mod tests {
             println!("{:>14} | {}", e.line.kind, text(&e));
         }
     }
+
+    /// By hand, against a local AP server only: `AMETHYST_LOCAL_SERVER=127.0.0.1:38281
+    /// AMETHYST_LOCAL_SLOTS=<your slots, comma-separated> cargo test --lib
+    /// room::tests::local_hints_match -- --ignored --nocapture`.
+    /// Runs your slots with their auto-picked packs (`AMETHYST_PACKS_DIR` or PopTracker's
+    /// folders) and prints each one's hints, points, cost, logic and stuck. Then, per slot, a
+    /// second runner with that slot as its chat slot sends a bare `!hint` (free, lists the slot's
+    /// hints as `Hint` lines) and the listing must equal the hint rows of that slot.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn local_hints_match_the_servers_listing() {
+        let server = std::env::var("AMETHYST_LOCAL_SERVER").expect("set AMETHYST_LOCAL_SERVER");
+        assert!(server.starts_with("127.0.0.1:") || server.starts_with("localhost:"));
+        let mine: Vec<String> = std::env::var("AMETHYST_LOCAL_SLOTS")
+            .expect("set AMETHYST_LOCAL_SLOTS")
+            .split(',')
+            .map(str::to_owned)
+            .collect();
+        let p = probe(&server, "", &mine[0]).await.unwrap();
+        let room_for = |slots: &[String]| Room {
+            server: server.clone(),
+            known_slot: slots[0].clone(),
+            seed_name: p.seed_name.clone(),
+            my_slots: slots.to_vec(),
+            slots: p.slots.clone(),
+            team: p.team,
+            ..room(&server, &[])
+        };
+        let wait = |what: &str, ok: &dyn Fn() -> bool| {
+            let start = Instant::now();
+            while !ok() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(120),
+                    "timed out: {what}"
+                );
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        };
+        let all = room_for(&mine);
+        let catalog = crate::pack::catalog::scan(&crate::slots::pack_dirs(None));
+        let packs = crate::app::slot_packs(&cache_dir("local-hints-config"), &all, &catalog);
+        let runner = RoomRunner::start(&all, "", &cache_dir("local-hints"), packs);
+        let ov = tokio::task::block_in_place(|| {
+            wait("your slots connected, logic settled", &|| {
+                runner.snapshot().slots.iter().filter(|r| r.mine).all(|r| {
+                    r.state == ConnState::Connected
+                        && r.hint_points.is_some()
+                        && !matches!(r.logic, Some(SlotLogic::Loading))
+                })
+            });
+            std::thread::sleep(Duration::from_secs(2));
+            runner.snapshot()
+        });
+        type Key = (String, String, String, String, bool);
+        let key = |h: &HintRow| {
+            (
+                h.receiving.clone(),
+                h.item.clone(),
+                h.finding.clone(),
+                h.location.clone(),
+                h.found,
+            )
+        };
+        println!("{} hint rows in the overview", ov.hints.len());
+        for r in ov.slots.iter().filter(|r| r.mine) {
+            let ours: std::collections::BTreeSet<Key> = ov
+                .hints
+                .iter()
+                .filter(|h| h.receiving == r.name || h.finding == r.name)
+                .map(key)
+                .collect();
+            let solo = RoomRunner::start(
+                &room_for(std::slice::from_ref(&r.name)),
+                "",
+                &cache_dir("local-hints-solo"),
+                Default::default(),
+            );
+            let listed: std::collections::BTreeSet<Key> = tokio::task::block_in_place(|| {
+                wait("solo chat slot connected", &|| solo.say("!hint").is_ok());
+                wait("!hint reply", &|| {
+                    solo.chat().iter().any(|e| e.line.kind == "CommandResult")
+                });
+                std::thread::sleep(Duration::from_secs(1));
+                solo.chat()
+                    .iter()
+                    .filter(|e| e.line.kind == "Hint")
+                    .map(|e| {
+                        let of = |k: crate::ap::print::ChatPartKind| {
+                            e.line.parts.iter().filter(move |p| p.kind == k)
+                        };
+                        let players: Vec<_> = of(crate::ap::print::ChatPartKind::Player).collect();
+                        let first = |k| of(k).next().unwrap().text.clone();
+                        (
+                            players[0].text.clone(),
+                            first(crate::ap::print::ChatPartKind::Item),
+                            players[1].text.clone(),
+                            first(crate::ap::print::ChatPartKind::Location),
+                            of(crate::ap::print::ChatPartKind::HintStatus)
+                                .next()
+                                .unwrap()
+                                .flags
+                                == Some(40),
+                        )
+                    })
+                    .collect()
+            });
+            solo.stop();
+            let count = |s: &std::collections::BTreeSet<Key>| {
+                let f = |k: &&Key| k.0 == r.name;
+                let a = |k: &&Key| k.2 == r.name;
+                let found = |k: &&Key| k.4;
+                (
+                    s.len(),
+                    s.iter().filter(f).count(),
+                    s.iter().filter(a).count(),
+                    s.iter().filter(found).count(),
+                )
+            };
+            println!(
+                "{}: points {:?} cost {:?} logic {:?} stuck {} | app (all, for, against, found) {:?} | server !hint {:?}",
+                r.name,
+                r.hint_points,
+                r.hint_cost,
+                r.logic,
+                r.stuck,
+                count(&ours),
+                count(&listed)
+            );
+            assert_eq!(ours, listed, "{}", r.name);
+        }
+    }
 }
