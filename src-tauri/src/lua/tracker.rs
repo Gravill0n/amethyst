@@ -236,6 +236,11 @@ pub fn hints(lua: &Lua) -> Vec<Hint> {
     state(lua).hints.iter().cloned().collect()
 }
 
+/// Replaces the kept `Tracker:UiHint` calls (a reset keeps the old engine's).
+pub fn set_hints(lua: &Lua, hints: Vec<Hint>) {
+    state(lua).hints = hints.into();
+}
+
 /// Replaces any handler of the same name (appending it); returns the name.
 fn add_handler(handlers: &mut Vec<Handler>, name: String, callback: Value) -> Result<String> {
     handlers.retain(|h| h.name != name);
@@ -416,6 +421,38 @@ fn json_providers<'a>(st: &'a TrackerState, code: &str) -> &'a [usize] {
         .map_or(&[], Vec::as_slice)
 }
 
+/// The codes `item` is indexed under: its own, then its stages' (a composite's stages are
+/// its parts' codes).
+fn provided_codes(item: &Item) -> impl Iterator<Item = &String> {
+    let stages = (item.stages.iter()).filter(|_| item.kind != ItemType::CompositeToggle);
+    item.codes.iter().chain(stages.flat_map(|s| &s.codes))
+}
+
+/// The key a manual pin on the JSON item `code` finds is saved under: the item's first
+/// declared code that finds it, so every code of one item gives one key.
+pub fn pin_key(lua: &Lua, code: &str) -> Option<String> {
+    let ItemKey::Json(i) = find_item(lua, code)? else {
+        return None;
+    };
+    let st = state(lua);
+    provided_codes(&st.items[i])
+        .find(|c| json_providers(&st, c).first() == Some(&i))
+        .cloned()
+}
+
+/// Whether pins on codes `a` and `b` set the same JSON item, or a composite and one of its
+/// parts (each pushes its state to the other, so only the latest click may stay pinned).
+pub fn pins_overlap(lua: &Lua, a: &str, b: &str) -> bool {
+    let (Some(ItemKey::Json(a)), Some(ItemKey::Json(b))) = (find_item(lua, a), find_item(lua, b))
+    else {
+        return false;
+    };
+    a == b
+        || (state(lua).composites.iter()).any(|(c, parts)| {
+            (*c == a && parts.contains(&Some(b))) || (*c == b && parts.contains(&Some(a)))
+        })
+}
+
 /// The item a non-`@` code finds (`FindObjectForCode`, `getItemByCode`): the first
 /// JSON item that can provide it, else the first LuaItem.
 fn find_item(lua: &Lua, code: &str) -> Option<ItemKey> {
@@ -426,15 +463,17 @@ fn find_item(lua: &Lua, code: &str) -> Option<ItemKey> {
 
 /// A manual click on the item `code` finds (`Tracker::changeItemState`, tracker.cpp:948-979).
 /// A JSON item changes like a Lua write (logic goes stale, composites follow, watches fire)
-/// and its state after that is returned to pin. A LuaItem only gets its click callback.
-pub fn click_item(lua: &Lua, code: &str, action: Action) -> Option<ItemPin> {
+/// and its state after that is returned to pin, with its [`pin_key`]. A LuaItem only gets its
+/// click callback.
+pub fn click_item(lua: &Lua, code: &str, action: Action) -> Option<(String, ItemPin)> {
     match find_item(lua, code)? {
         ItemKey::Json(i) => {
             if !state(lua).items[i].change_state(action) {
                 return None;
             }
             on_change(lua, i);
-            Some(state(lua).items[i].pin())
+            let pin = state(lua).items[i].pin();
+            Some((pin_key(lua, code)?, pin))
         }
         ItemKey::Lua(i) => {
             luaitem::click(lua, i, action);
@@ -467,11 +506,11 @@ pub fn click_section(lua: &Lua, loc: &str, index: usize, clear: bool) -> Section
         } else {
             Action::Secondary
         };
-        for code in hosted {
-            if let Some(pin) = click_item(lua, &code, action) {
-                out.items.push((code, pin));
-            }
-        }
+        out.items.extend(
+            hosted
+                .iter()
+                .filter_map(|code| click_item(lua, code, action)),
+        );
     }
     let changed = {
         let mut st = state(lua);
@@ -621,11 +660,7 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
                 let idx = {
                     let mut st = state(lua);
                     let idx = st.items.len();
-                    let stages = item
-                        .stages
-                        .iter()
-                        .filter(|_| item.kind != ItemType::CompositeToggle);
-                    for code in item.codes.iter().chain(stages.flat_map(|s| &s.codes)) {
+                    for code in provided_codes(&item) {
                         let list = st.providers.entry(code.clone()).or_default();
                         if list.last() != Some(&idx) {
                             list.push(idx);
@@ -1887,11 +1922,15 @@ mod items {
         let pin = click_item(&lua, "SWORD", Action::Primary);
         assert_eq!(
             pin,
-            Some(ItemPin {
-                active: true,
-                stage: 0,
-                count: 0
-            })
+            Some((
+                "sword".to_owned(),
+                ItemPin {
+                    active: true,
+                    stage: 0,
+                    count: 0
+                }
+            )),
+            "keyed by the item's declared code"
         );
         assert!(state(&lua).stale);
         assert_eq!(
@@ -1909,10 +1948,10 @@ mod items {
     #[test]
     fn click_composite_drives_its_parts() {
         let lua = typed_state();
-        let pin = click_item(&lua, "grab", Action::Primary).unwrap();
+        let (_, pin) = click_item(&lua, "grab", Action::Primary).unwrap();
         assert_eq!((pin.active, pin.stage), (true, 3), "right part starts on");
         assert_eq!(
-            click_item(&lua, "grab", Action::Secondary).unwrap().stage,
+            click_item(&lua, "grab", Action::Secondary).unwrap().1.stage,
             1
         );
         let (l, r): (bool, bool) = lua

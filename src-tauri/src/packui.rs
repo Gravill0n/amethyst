@@ -285,10 +285,15 @@ pub fn build_ui(engine: &PackEngine, smooth: Smooth, disabled_filter: &str) -> P
 
 pub fn build_state(engine: &PackEngine, ui: &PackUi, overrides: &Overrides) -> PackState {
     let lua = engine.lua();
+    // Saved keys may be any code of their item: compare the items' pin keys.
+    let pinned: BTreeSet<String> = (overrides.items.keys())
+        .filter_map(|k| tracker::pin_key(lua, k))
+        .collect();
     let items = (ui.codes.iter())
         .filter_map(|code| {
             let mut item = tracker::item_ui(lua, code)?;
-            item.overridden = overrides.items.contains_key(code);
+            item.overridden = !pinned.is_empty()
+                && tracker::pin_key(lua, code).is_some_and(|k| pinned.contains(&k));
             Some((code.clone(), item))
         })
         .collect();
@@ -530,16 +535,14 @@ mod tests {
         assert_eq!(hut[1].img.as_deref(), Some("images/bed.png"));
         assert_eq!(hut[1].opened_img.as_deref(), Some("images/hut_open.png"));
 
+        let pin = ItemPin {
+            active: false,
+            stage: 0,
+            count: 0,
+        };
+        // `Mirror_Shield` (a saved key that is not the item's first code) pins `shield` too.
         let overrides = Overrides {
-            items: [(
-                "sword".to_owned(),
-                ItemPin {
-                    active: false,
-                    stage: 0,
-                    count: 0,
-                },
-            )]
-            .into(),
+            items: [("sword".to_owned(), pin), ("Mirror_Shield".to_owned(), pin)].into(),
             sections: [("Shrine/Gift".to_owned(), 1)].into(),
         };
         let state = build_state(&e, &ui, &overrides);
@@ -550,8 +553,9 @@ mod tests {
             ["bow", "glove1", "mode", "rupee", "shield", "sword"]
         );
         assert!(state.items["sword"].overridden);
+        assert!(state.items["shield"].overridden);
         assert!(!state.items["bow"].overridden);
-        assert_eq!(state.overrides, 2);
+        assert_eq!(state.overrides, 3);
         assert_eq!(state.sections.len(), locs.sections.len());
         assert_eq!(state.pins.keys().collect::<Vec<_>>(), ["world"]);
         assert_eq!(state.pins["world"].len(), world.len());

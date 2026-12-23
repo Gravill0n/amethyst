@@ -209,8 +209,13 @@ impl PackEngine {
     }
 
     /// A manual click on the item `code` finds; the JSON item's new state if it changed.
-    pub fn click_item(&self, code: &str, action: Action) -> Option<ItemPin> {
+    pub fn click_item(&self, code: &str, action: Action) -> Option<(String, ItemPin)> {
         tracker::click_item(&self.lua, code, action)
+    }
+
+    /// Whether pins on codes `a` and `b` would fight (see [`tracker::pins_overlap`]).
+    pub fn pins_overlap(&self, a: &str, b: &str) -> bool {
+        tracker::pins_overlap(&self.lua, a, b)
     }
 
     /// A manual click on section `index` of location ID `loc`: `clear` clears a chest, else

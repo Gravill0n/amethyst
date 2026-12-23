@@ -16,8 +16,9 @@ use crate::ap::protocol::ClientMessage;
 use crate::ap::session::HandlerEvent;
 use crate::engine::PackEngine;
 use crate::lua::archipelago::SessionInfo;
+use crate::lua::tracker;
 use crate::pack::Pack;
-use crate::pack::items::Action;
+use crate::pack::items::{Action, ItemPin};
 use crate::pack::rules::AccessibilityLevel;
 use crate::packui::{self, PackState, PackUi, UiCache};
 use crate::slots::Overrides;
@@ -227,6 +228,9 @@ impl Worker {
         // What a reset replays: the current connection's session and AP events.
         let mut session = None;
         let mut log = Vec::new();
+        // The hints before a reset: its replay's watches call `Tracker:UiHint` again, which
+        // must not move the user's view.
+        let mut kept_hints = None;
         // A message, then the rest of the queue: one evaluation per batch. The first pass
         // (right after the load) has no message.
         let mut first = None;
@@ -246,15 +250,17 @@ impl Worker {
                         log.push(ev);
                     }
                     Msg::ClickItem { code, action } => {
-                        if let Some(pin) = self.engine.click_item(&code, action) {
-                            self.overrides.items.insert(code, pin);
+                        if let Some((key, pin)) = self.engine.click_item(&code, action) {
+                            self.pin_item(key, pin);
                             (self.save)(&self.overrides);
                         }
                     }
                     Msg::ClickSection { loc, index, clear } => {
                         let click = self.engine.click_section(&loc, index, clear);
                         if !click.items.is_empty() || click.section.is_some() {
-                            self.overrides.items.extend(click.items);
+                            for (key, pin) in click.items {
+                                self.pin_item(key, pin);
+                            }
                             self.overrides.sections.extend(click.section);
                             (self.save)(&self.overrides);
                         }
@@ -265,6 +271,7 @@ impl Worker {
                         (self.save)(&self.overrides);
                         self.missing.clear();
                         self.ui.clear();
+                        kept_hints.get_or_insert_with(|| tracker::hints(self.engine.lua()));
                         self.engine = match load() {
                             Ok(engine) => engine,
                             Err(e) => {
@@ -288,8 +295,14 @@ impl Worker {
             }
             self.apply_pins();
             // PackEngine::settle evaluates even under BulkUpdate.
-            if !self.engine.bulk_update() {
+            let bulk = self.engine.bulk_update();
+            if !bulk {
                 self.engine.settle();
+            }
+            if let Some(hints) = kept_hints.take() {
+                tracker::set_hints(self.engine.lua(), hints);
+            }
+            if !bulk {
                 reports.send_replace(self.report());
             }
             flush(&self.engine, epoch, outgoing);
@@ -298,6 +311,14 @@ impl Worker {
                 Err(_) => return,
             }
         }
+    }
+
+    /// Pins `key`, dropping the pins it would fight (other codes of that item, a linked
+    /// composite or part), so the latest click stands.
+    fn pin_item(&mut self, key: String, pin: ItemPin) {
+        let engine = &self.engine;
+        (self.overrides.items).retain(|k, _| !engine.pins_overlap(k, &key));
+        self.overrides.items.insert(key, pin);
     }
 
     /// Re-applies every pin through the setters Lua uses, so watches fire. Pins the pack
@@ -814,6 +835,119 @@ mod tests {
         // Still the same connection: new AP data goes on as before.
         h.send(item(2));
         assert_eq!(probe(&h, &mut rx).0, ["item"]);
+    }
+
+    /// Loads `types.json` (the `grab` composite); `Retrieved("probe")` makes the next settle
+    /// (after the pins) queue
+    /// `Get {"probe:<shield.Active> <l_grab.Active> <shield watches> <grab watches>"}`.
+    const LINK_HANDLERS: &str = r#"
+        Tracker:AddItems("items/types.json")
+        SW, GW = 0, 0
+        ScriptHost:AddWatchForCode("w", "*", function(codes)
+            if codes:sub(1, 6) == "shield" then SW = SW + 1 end
+            if codes:sub(1, 4) == "grab" then GW = GW + 1 end
+        end)
+        Archipelago:AddRetrievedHandler("link", function(key)
+            if key == "probe" then PROBE = true end
+        end)
+        ScriptHost:AddOnFrameHandler("link", function()
+            if not PROBE then return end
+            PROBE = false
+            local function on(c) return tostring(Tracker:FindObjectForCode(c).Active) end
+            Archipelago:Get({ "probe:" .. on("shield") .. " " .. on("l_grab") .. " " .. SW .. " " .. GW })
+        end)"#;
+
+    fn link_handle() -> (EngineHandle, UnboundedReceiver<Outgoing>, Saved) {
+        let saved = Saved::default();
+        let cell = saved.clone();
+        let slot = SlotPack {
+            pack: minipack(),
+            overrides: Overrides::default(),
+            save: Box::new(move |o| *cell.lock().unwrap() = o.clone()),
+        };
+        let (tx, rx) = unbounded_channel();
+        let h = spawn_with(slot, tx, |e| e.lua().load(LINK_HANDLERS).exec().unwrap());
+        (h, rx, saved)
+    }
+
+    fn click(h: &EngineHandle, code: &str, action: Action) {
+        h.send(Msg::ClickItem {
+            code: code.into(),
+            action,
+        });
+    }
+
+    /// `shield` and `Mirror_Shield` find one item: the latest click wins every batch after.
+    #[test]
+    fn two_codes_of_one_item_keep_one_pin() {
+        let (h, mut rx, saved) = link_handle();
+        connect(&h, 1, 0);
+        assert_eq!(probe(&h, &mut rx).1, "true false 0 0");
+        click(&h, "shield", Action::Secondary); // off
+        click(&h, "Mirror_Shield", Action::Primary); // on again
+        assert_eq!(probe(&h, &mut rx).1, "true false 2 0", "the latest click");
+        assert_eq!(
+            probe(&h, &mut rx).1,
+            "true false 2 0",
+            "re-applied, no watch"
+        );
+        let keys: Vec<String> = saved.lock().unwrap().items.keys().cloned().collect();
+        assert_eq!(keys, ["shield"]);
+    }
+
+    /// A composite click replaces the pin of a part it moved, and the other way round.
+    #[test]
+    fn a_composite_and_its_parts_keep_the_latest_pin() {
+        let (h, mut rx, saved) = link_handle();
+        connect(&h, 1, 0);
+        click(&h, "l_grab", Action::Primary); // left on: stage 3
+        click(&h, "grab", Action::Primary); // left bit off: stage 2
+        assert_eq!(probe(&h, &mut rx).1, "true false 0 2");
+        assert_eq!(probe(&h, &mut rx).1, "true false 0 2", "re-applied");
+        let keys: Vec<String> = saved.lock().unwrap().items.keys().cloned().collect();
+        assert_eq!(keys, ["grab"]);
+
+        click(&h, "l_grab", Action::Primary); // left on again
+        assert_eq!(probe(&h, &mut rx).1, "true true 0 3");
+        assert_eq!(probe(&h, &mut rx).1, "true true 0 3", "re-applied");
+        let keys: Vec<String> = saved.lock().unwrap().items.keys().cloned().collect();
+        assert_eq!(keys, ["l_grab"]);
+    }
+
+    /// A reset's replay fires the pack's watches again; their `UiHint`s must not move the view.
+    #[test]
+    fn reset_exposes_no_new_ui_hints() {
+        let (tx, mut rx) = unbounded_channel();
+        let h = spawn_with(minipack(), tx, |e| {
+            e.lua().load(PIN_HANDLERS).exec().unwrap();
+            e.lua()
+                .load(
+                    r#"Tracker:UiHint("ActivateTab", "Load")
+                    ScriptHost:AddWatchForCode("hint", "sword", function()
+                        Tracker:UiHint("ActivateTab", "Cave")
+                    end)"#,
+                )
+                .exec()
+                .unwrap();
+        });
+        connect(&h, 1, 1);
+        probe(&h, &mut rx);
+        let hints = |h: &EngineHandle| {
+            h.reports()
+                .borrow()
+                .pack_state
+                .clone()
+                .unwrap()
+                .hints
+                .clone()
+        };
+        let before = hints(&h);
+        let values: Vec<_> = before.iter().map(|x| x.value.as_str()).collect();
+        assert_eq!(values, ["Load", "Cave"], "the first load's hints");
+
+        h.send(Msg::ResetOverrides);
+        probe(&h, &mut rx);
+        assert_eq!(hints(&h), before);
     }
 
     #[test]
