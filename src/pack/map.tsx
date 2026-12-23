@@ -292,7 +292,8 @@ export function MapView({
 		store.set(id, next);
 	}
 	const u = v && box ? v.w / box.w : 1;
-	const pins = (ui.pins[name] ?? [])
+	// `state.pins` is aligned with the UI of its `ui_rev`: none while the other UI is shown.
+	const pins = (ui.rev === state.ui_rev ? (ui.pins[name] ?? []) : [])
 		.map((pin, i) => {
 			const [st, hl] = state.pins[name]?.[i] ?? [-1, 0];
 			return { pin, i, st, hl };

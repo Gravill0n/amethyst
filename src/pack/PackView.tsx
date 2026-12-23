@@ -1,5 +1,5 @@
 import { TriangleAlert, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import {
 	clickItem,
 	clickSection,
@@ -17,6 +17,33 @@ import { m } from "../paraglide/messages.js";
 import { Layout, type LayoutCtx } from "./layout.tsx";
 import { MapStore } from "./mapview.ts";
 import { Toolbar } from "./toolbar.tsx";
+
+/** One pull of slot `name`: its state, and when its `ui_rev` changed the UI first, so both land
+ * in the same render. Revs grow process-wide, so a reply no newer than the last is dropped:
+ * overlapping pulls (a click's and an overview event's) can resolve out of order. */
+export async function pullPack(
+	name: string,
+	refs: { rev: RefObject<number | null>; uiRev: RefObject<number | null> },
+	live: () => boolean,
+	set: { state: (st: PackState) => void; ui: (ui: PackUi | null) => void },
+) {
+	const { rev, uiRev } = refs;
+	const st = await getPackState(name, rev.current);
+	if (!live() || !st || (rev.current !== null && st.rev <= rev.current)) return;
+	rev.current = st.rev;
+	if (st.ui_rev !== uiRev.current) {
+		uiRev.current = st.ui_rev;
+		const next = await getPackUi(name);
+		// A later pull fetches a newer UI and shows its own state with it.
+		if (!live() || uiRev.current !== st.ui_rev) return;
+		// Not evaluated yet after all: ask again on the next state.
+		if (!next) uiRev.current = null;
+		set.ui(next);
+		// A newer state came in meanwhile and is already shown.
+		if (rev.current !== st.rev) return;
+	}
+	set.state(st);
+}
 
 /** Slot `name`'s tracker: its pack UI, and its state pulled on every overview event and after
  * each click. The UI is fetched again only when `PackState.ui_rev` changes. Images come from the
@@ -39,19 +66,11 @@ export function PackView({ name }: { name: string }) {
 	useEffect(() => {
 		let live = true;
 		const fail = (e: unknown) => live && setError(String(e));
-		async function pull() {
-			const st = await getPackState(name, rev.current);
-			if (!live || !st) return;
-			rev.current = st.rev;
-			setState(st);
-			if (st.ui_rev === uiRev.current) return;
-			uiRev.current = st.ui_rev;
-			const next = await getPackUi(name);
-			if (!live) return;
-			// Not evaluated yet after all: ask again on the next state.
-			if (!next) uiRev.current = null;
-			setUi(next);
-		}
+		const pull = () =>
+			pullPack(name, { rev, uiRev }, () => live, {
+				state: setState,
+				ui: setUi,
+			});
 		pullRef.current = pull;
 		pull().catch(fail);
 		getOverview().then((o) => live && o && setRunner(o.runner), fail);
