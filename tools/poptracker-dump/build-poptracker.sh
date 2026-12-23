@@ -5,6 +5,7 @@
 set -euo pipefail
 
 TAG=v0.35.4
+COMMIT=492845889f0a7cd6ec36496feffc20d7a5ed5f6c
 PATCH="$(cd "$(dirname "$0")" && pwd)/pins.patch"
 SRC="${AMETHYST_POPTRACKER_SRC:-$HOME/.cache/amethyst-m3/PopTracker}"
 
@@ -19,6 +20,7 @@ if [ ! -d "$SRC/.git" ]; then
 fi
 cd "$SRC"
 [ "$(git describe --tags --exact-match HEAD)" = "$TAG" ] || { echo "$SRC is not at $TAG" >&2; exit 1; }
+[ "$(git rev-parse HEAD)" = "$COMMIT" ] || { echo "$SRC: $TAG is not $COMMIT" >&2; exit 1; }
 if git apply --reverse --check "$PATCH" 2>/dev/null; then
     echo "pins.patch already applied"
 else
