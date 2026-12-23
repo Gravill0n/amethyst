@@ -88,6 +88,8 @@ export type MockState = {
 	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | "Stuck" | null;
 	/** `mockSetPackError`: set_slot_pack fails. */
 	setPackError?: boolean;
+	/** `mockHintError`: request_hint fails with this HintError, or throws (`throw`). */
+	hintError?: string | null;
 	/** Saved pack choices by slot name; absent means Auto. */
 	choices: Record<string, PackChoice>;
 	/** The invented pack's state (src/mock/pack.ts); absent in state saved before it existed. */
@@ -377,6 +379,8 @@ const SEED_CHAT: ChatLine[] = [
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
  * received by the slot; Location: found by the slot there) and takes the cost.
+ * `mockHintError=<HintError>` makes request_hint fail with it once its checks pass (no hint, no
+ * points spent); `mockHintError=throw` makes it throw instead.
  * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -433,6 +437,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			? (params.get("mockLogic") as MockState["logic"])
 			: null,
 		setPackError: params.get("mockSetPackError") === "1",
+		hintError: params.get("mockHintError"),
 		choices: {},
 		pack: seedPack(),
 		hints:
@@ -642,6 +647,8 @@ export function createMock(
 		if (!list?.includes(target)) throw "UnknownName";
 		const cost = row.hint_cost ?? 0;
 		if ((row.hint_points ?? 0) < cost) throw "NotEnoughPoints";
+		if (s.hintError === "throw") throw new Error("mock: request_hint failed");
+		if (s.hintError) throw s.hintError;
 		// Someone else's slot holds your item, or receives what sits at your location.
 		const other =
 			room.slots.find((x) => !room.my_slots.includes(x.name))?.name ?? name;

@@ -410,3 +410,63 @@ test("requests a location hint on the slot's own connection", async ({
 	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
 	expect(errors).toEqual([]);
 });
+
+// Errors the backend gives after the page's own checks pass; `throw` is a failed invoke.
+for (const [error, text] of [
+	[
+		"NotEnoughPoints",
+		"Not enough hint points: Gravi_Emerald can't pay for a hint yet.",
+	],
+	[
+		"UnknownName",
+		"Choose an item from the list: this name isn't in the slot's game.",
+	],
+	["NotConnected", "Not sent: Gravi_Emerald isn't connected to the room."],
+	["UnknownSlot", "Not sent: choose one of your slots."],
+	["throw", "Not sent: Gravi_Emerald isn't connected to the room."],
+]) {
+	test(`a backend ${error} shows its reason and adds no hint`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		await useEnglish(page);
+		await openHints(page, `&mockHintError=${error}`);
+		await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
+		await expect.poll(() => suggestions(page)).toContain("Surf");
+		await nameInput(page).fill("Surf");
+		await page.getByRole("button", { name: "Send" }).click();
+		await expect(page.getByText(text)).toBeVisible();
+		await expect(
+			page.getByText("Hint requested", { exact: false }),
+		).toHaveCount(0);
+		expect(
+			(await ipcCalls(page)).filter((c) => c.cmd === "request_hint"),
+		).toHaveLength(1);
+
+		await tick(page);
+		await expect(page.getByText("Hint points: 12 · Cost: 5")).toBeVisible();
+		await expect(hintRows(page)).toHaveCount(5);
+		await expect(hintRows(page).filter({ hasText: "Surf" })).toHaveCount(0);
+		expect(errors).toEqual([]);
+	});
+}
+
+test("a backend error shows its reason in FR", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await openHints(page, "&mockHintError=NotEnoughPoints");
+	await page.getByRole("button", { name: "FR" }).click();
+	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page, "Objet")).toContain("Surf");
+	await nameInput(page, "Objet").fill("Surf");
+	await page.getByRole("button", { name: "Envoyer" }).click();
+	await expect(
+		page.getByText(
+			"Pas assez de points d'indice : Gravi_Emerald ne peut pas encore payer un indice.",
+		),
+	).toBeVisible();
+	await expect(page.getByText("Indice demandé", { exact: false })).toHaveCount(
+		0,
+	);
+	expect(errors).toEqual([]);
+});
