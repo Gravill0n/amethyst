@@ -204,5 +204,14 @@
 	"hints_status_avoid": "Avoid",
 	"hints_status_priority": "Priority",
 	"hints_not_found": "Not found · {status}",
-	"hints_empty": "No hints yet"
+	"hints_empty": "No hints yet",
+	"hints_filter_slot": "Slot",
+	"hints_filter_dir": "Direction",
+	"hints_filter_state": "State",
+	"hints_filter_all": "All",
+	"hints_dir_for": "For you",
+	"hints_dir_against": "Against you",
+	"hints_state_unfound": "Unfound",
+	"hints_state_found": "Found",
+	"hints_filter_empty": "No hint matches these filters"
 }

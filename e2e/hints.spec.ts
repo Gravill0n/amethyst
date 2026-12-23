@@ -45,6 +45,11 @@ async function openHints(page: Page, params = "") {
 	await expect(page.getByRole("heading", { name: "Hints" })).toBeVisible();
 }
 
+const selected = (page: Page, label: string) =>
+	page.getByLabel(label).evaluate((el: HTMLSelectElement) => {
+		return el.selectedOptions[0]?.text;
+	});
+
 async function seededTable(page: Page) {
 	for (const col of [
 		"Receiving player",
@@ -57,6 +62,10 @@ async function seededTable(page: Page) {
 			page.getByRole("columnheader", { name: col, exact: true }),
 		).toBeVisible();
 	const rows = hintRows(page);
+	// Unfound by default; State = All shows every seeded hint.
+	await expect(rows).toHaveCount(5);
+	await page.getByLabel("State").selectOption({ label: "All" });
+	await expect(page).toHaveURL(/\?state=all$/);
 	await expect(rows).toHaveCount(7);
 
 	// Unfound first; found rows say so in text.
@@ -121,8 +130,12 @@ test("hints page lists hints for and against your slots, live, in EN and FR", as
 		await expect(
 			page.getByRole("columnheader", { name: col, exact: true }),
 		).toBeVisible();
-	await expect(page.getByText("pour vous").first()).toBeVisible();
-	await expect(page.getByText("contre vous").first()).toBeVisible();
+	await expect(
+		page.getByText("pour vous", { exact: true }).first(),
+	).toBeVisible();
+	await expect(
+		page.getByText("contre vous", { exact: true }).first(),
+	).toBeVisible();
 	await expect(
 		page.getByRole("cell", { name: "Non trouvé · Prioritaire" }),
 	).toBeVisible();
@@ -130,6 +143,10 @@ test("hints page lists hints for and against your slots, live, in EN and FR", as
 		page.getByRole("cell", { name: "Trouvé", exact: true }),
 	).toHaveCount(2);
 	await expect(page.getByText("Entrée : Misery Mire")).toBeVisible();
+	for (const label of ["Emplacement", "Sens", "État"])
+		await expect(page.getByLabel(label, { exact: true })).toBeVisible();
+	await page.getByLabel("Sens").selectOption({ label: "Contre vous" });
+	await expect(hintRows(page)).toHaveCount(3);
 
 	await page.getByRole("link", { name: "Retour au salon" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
@@ -153,6 +170,50 @@ test("hosted room shows the same hints", async ({ page }) => {
 	await useEnglish(page);
 	await openHints(page, "&mockWebTracker=1");
 	await seededTable(page);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("filters hints by slot, direction and state, kept in the URL", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await openHints(page);
+	const rows = hintRows(page);
+	await expect(rows).toHaveCount(5);
+	expect(await selected(page, "State")).toBe("Unfound");
+
+	await page.getByLabel("State").selectOption({ label: "All" });
+	await expect(rows).toHaveCount(7);
+	await page.getByLabel("Slot").selectOption("Gravi_Zelda");
+	await expect(rows).toHaveCount(4);
+	// Against Gravi_Zelda: only the Missile in its world, not the Progressive Glove it receives
+	// from Gravi_Emerald (yours too).
+	await page.getByLabel("Direction").selectOption({ label: "Against you" });
+	await expect(rows).toHaveCount(1);
+	await expect(rows.filter({ hasText: "Missile" })).toHaveCount(1);
+	await expect(page).toHaveURL(/slot=Gravi_Zelda/);
+	await expect(page).toHaveURL(/dir=against/);
+	await expect(page).toHaveURL(/state=all/);
+
+	await page.reload();
+	await expect(rows).toHaveCount(1);
+	expect(await selected(page, "Slot")).toBe("Gravi_Zelda");
+	expect(await selected(page, "Direction")).toBe("Against you");
+	expect(await selected(page, "State")).toBe("All");
+
+	// Received by Gravi_Zelda and found: none.
+	await page.getByLabel("Direction").selectOption({ label: "For you" });
+	await page.getByLabel("State").selectOption({ label: "Found" });
+	await expect(rows).toHaveCount(0);
+	await expect(page.getByText("No hint matches these filters")).toBeVisible();
+
+	await page.goto("/room/room-1/hints?state=bogus&dir=up&slot=Nobody");
+	await expect(rows).toHaveCount(5);
+	expect(await selected(page, "Slot")).toBe("All");
+	expect(await selected(page, "Direction")).toBe("All");
+	expect(await selected(page, "State")).toBe("Unfound");
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });

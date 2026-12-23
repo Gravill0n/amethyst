@@ -213,5 +213,14 @@
 	"hints_status_avoid": "À éviter",
 	"hints_status_priority": "Prioritaire",
 	"hints_not_found": "Non trouvé · {status}",
-	"hints_empty": "Pas encore d'indices"
+	"hints_empty": "Pas encore d'indices",
+	"hints_filter_slot": "Emplacement",
+	"hints_filter_dir": "Sens",
+	"hints_filter_state": "État",
+	"hints_filter_all": "Tous",
+	"hints_dir_for": "Pour vous",
+	"hints_dir_against": "Contre vous",
+	"hints_state_unfound": "Non trouvés",
+	"hints_state_found": "Trouvés",
+	"hints_filter_empty": "Aucun indice ne correspond à ces filtres"
 }

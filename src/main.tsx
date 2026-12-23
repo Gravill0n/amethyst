@@ -13,7 +13,7 @@ import { getRoom, listRooms } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
-import { HintsPage } from "./routes/hints.tsx";
+import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
 import { loadOverview, RoomOverview } from "./routes/room.tsx";
 import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
@@ -104,6 +104,7 @@ const slotRoute = createRoute({
 const hintsRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id/hints",
+	validateSearch: validateHintsSearch,
 	loader: ({ params }) => loadOverview(params.id),
 	component: HintsPage,
 	errorComponent: () => (
