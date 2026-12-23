@@ -87,6 +87,20 @@ pub struct SlotStatus {
     pub epoch: u64,
     /// Every hint where this slot finds or receives the item (full slots), as last read.
     pub hints: Arc<Vec<HintRow>>,
+    /// The slot's hint points (full slots), as of the last `Connected` or `RoomUpdate`.
+    pub hint_points: i64,
+    /// `RoomInfo.hint_cost` (percent), set at each `Connected` (full slots); see [`hint_cost`].
+    pub hint_cost_pct: i64,
+}
+
+/// A hint's price in points, as MultiServer `get_hint_cost` computes it: `pct` percent of the
+/// slot's `total` locations, truncated, at least 1 (0 when hints are free).
+pub fn hint_cost(pct: i64, total: usize) -> i64 {
+    if pct != 0 {
+        1.max((pct as f64 * 0.01 * total as f64) as i64)
+    } else {
+        0
+    }
 }
 
 /// One hint, named: players from the roster (their number when unknown), the item from the
@@ -355,11 +369,11 @@ async fn run_slot(
     }
 }
 
-/// Hands `ev` to the pack (chat lines and errors have no pack handler), with the session's
+/// Hands `ev` to the pack (chat lines, errors and hint points have no pack handler), with the session's
 /// info first at `Connected`.
 fn feed(engine: &EngineHandle, epoch: u64, s: &Session, ev: &HandlerEvent) {
     match ev {
-        HandlerEvent::Print(_) | HandlerEvent::Error(_) => return,
+        HandlerEvent::Print(_) | HandlerEvent::Error(_) | HandlerEvent::HintPoints(_) => return,
         HandlerEvent::Clear(_) => {
             if let Some(info) = SessionInfo::of(s) {
                 engine.send(Msg::Session { epoch, info });
@@ -427,6 +441,11 @@ impl Tracker {
                 // `Connected` replays every item from index 0.
                 status.items = Arc::default();
                 status.names = s.names(&slot.game);
+                status.hint_cost_pct = s.hint_cost();
+            }
+            HandlerEvent::HintPoints(n) => {
+                status.hint_points = *n;
+                return;
             }
             HandlerEvent::Item { id, .. } => Arc::make_mut(&mut status.items).push(*id),
             HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. }
@@ -1273,6 +1292,35 @@ pub(crate) mod tests {
             rows(&[json!([hints_reply("_read_hints_0_1")]), json!([bad])]),
             good
         );
+    }
+
+    #[test]
+    fn hint_points_follow_connected_and_every_room_update() {
+        let mut c = connected(1);
+        c["hint_points"] = json!(4);
+        let base = [json!([room_info()]), json!([data_package()]), json!([c])];
+        let alice = |extra: &[Value]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            track(&all).remove("Alice").unwrap()
+        };
+        let at_connect = alice(&[]);
+        assert_eq!((at_connect.hint_points, at_connect.hint_cost_pct), (4, 10));
+        // A check earns points; a spent hint sends the points alone.
+        let after = alice(&[
+            json!([{"cmd": "RoomUpdate", "checked_locations": [3], "hint_points": 5}]),
+            json!([{"cmd": "RoomUpdate", "hint_points": 1}]),
+        ]);
+        assert_eq!((after.hint_points, after.checked), (1, 3));
+    }
+
+    #[test]
+    fn hint_cost_matches_multiserver() {
+        assert_eq!(hint_cost(0, 500), 0);
+        assert_eq!(hint_cost(10, 230), 23);
+        // int() truncates the float product (0.29 * 100 = 28.999…).
+        assert_eq!(hint_cost(29, 100), 28);
+        assert_eq!(hint_cost(1, 5), 1);
     }
 
     fn items(index: i64, ids: &[(i64, i64)]) -> Value {

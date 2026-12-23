@@ -10,6 +10,8 @@
 //! - ReceivedItems: only the item whose index equals the expected one is emitted; anything else is
 //!   skipped (PopTracker leaves a Sync on a gap as a TODO; so do we, but we log it).
 //! - RoomUpdate: Location only for ids not yet checked.
+//! - HintPoints (no PopTracker handler; the pack never sees it): after the Locations of
+//!   `Connected`, and after those of any `RoomUpdate` carrying `hint_points`.
 //! - Retrieved: one event per key, ordered by key (apclientpp hands over a `std::map`).
 //! - SetReply: original_value is null when absent. Bounced: the whole packet.
 //! - Names come from the own slot's game, then "Archipelago", else "Unknown".
@@ -59,6 +61,8 @@ pub enum HandlerEvent {
         original_value: Value,
     },
     Bounced(Value),
+    /// The slot's hint points, from `Connected` or a `RoomUpdate`.
+    HintPoints(i64),
     Print(ChatLine),
     Error(String),
 }
@@ -92,6 +96,8 @@ pub struct Session {
     slot: Option<SlotState>,
     next_item: i64,
     seed_name: String,
+    /// `RoomInfo.hint_cost`: a hint's price, in percent of the slot's locations.
+    hint_cost: i64,
     /// Set by [`Session::expect_seed`].
     expected_seed: Option<String>,
 }
@@ -111,6 +117,7 @@ impl Session {
             slot: None,
             next_item: 0,
             seed_name: String::new(),
+            hint_cost: 0,
             expected_seed: None,
         }
     }
@@ -168,6 +175,11 @@ impl Session {
         &self.seed_name
     }
 
+    /// `RoomInfo.hint_cost` of the last `RoomInfo` (0 before it).
+    pub fn hint_cost(&self) -> i64 {
+        self.hint_cost
+    }
+
     /// Uses `data` for `game` as if it came from the cache (replay: no download needed).
     pub fn preload_datapackage(&mut self, game: &str, data: &GameData) {
         self.names.insert(game, data);
@@ -212,6 +224,7 @@ impl Session {
         let mut ev = Vec::new();
         if let ServerMessage::RoomInfo(r) = msg {
             self.seed_name.clone_from(&r.seed_name);
+            self.hint_cost = r.hint_cost;
         }
         match msg {
             ServerMessage::RoomInfo(_) if self.status_only => out.push(self.connect()),
@@ -275,6 +288,7 @@ impl Session {
                             name: self.names.location_name(&game, id),
                         }),
                 );
+                ev.push(HandlerEvent::HintPoints(c.hint_points));
                 self.slot = Some(SlotState {
                     team: c.team,
                     slot: c.slot,
@@ -319,10 +333,10 @@ impl Session {
                 }
             }
             ServerMessage::RoomUpdate(u) => {
-                let (Some(slot), Some(ids)) = (&mut self.slot, &u.checked_locations) else {
+                let Some(slot) = &mut self.slot else {
                     return (out, ev);
                 };
-                for &id in ids {
+                for &id in u.checked_locations.iter().flatten() {
                     if slot.checked.insert(id) {
                         slot.missing.remove(&id);
                         ev.push(HandlerEvent::Location {
@@ -331,6 +345,7 @@ impl Session {
                         });
                     }
                 }
+                ev.extend(u.hint_points.map(HandlerEvent::HintPoints));
             }
             ServerMessage::Retrieved(r) => {
                 let mut keys: Vec<_> = r.keys.iter().collect();
@@ -568,7 +583,12 @@ mod tests {
             packet(json!({"cmd": "ReceivedItems", "index": 5, "items": [
                 {"item": 13, "location": 1, "player": 1}
             ]})),
-            packet(json!({"cmd": "RoomUpdate", "checked_locations": [102, 101, 999]})),
+            packet(
+                json!({"cmd": "RoomUpdate", "checked_locations": [102, 101, 999],
+                          "hint_points": 7}),
+            ),
+            // Spending points: no new checks, only the points.
+            packet(json!({"cmd": "RoomUpdate", "hint_points": 2})),
             packet(json!({"cmd": "Retrieved", "keys": {"z": 1, "a": null}})),
             packet(json!({"cmd": "SetReply", "key": "k", "value": 2})),
             packet(json!({"cmd": "SetReply", "key": "k", "value": 3, "original_value": 2})),
@@ -582,12 +602,15 @@ mod tests {
                 HandlerEvent::Clear(json!({"goal": 1})),
                 loc(103, "Route 103"),
                 loc(102, "Route 102"),
+                HandlerEvent::HintPoints(0),
                 // Names from the own game (Emerald), even for an item another game sent.
                 item(0, 13, "Potion", 1),
                 item(1, 20, "Badge", 4),
                 item(2, -1, "Nothing", 0),
                 loc(101, "Route 101"),
                 loc(999, "Unknown"),
+                HandlerEvent::HintPoints(7),
+                HandlerEvent::HintPoints(2),
                 HandlerEvent::Retrieved {
                     key: "a".into(),
                     value: Value::Null
@@ -616,6 +639,7 @@ mod tests {
         assert_eq!(slot.game, "Pokemon Emerald");
         assert_eq!(slot.checked, BTreeSet::from([101, 102, 103, 999]));
         assert!(slot.missing.is_empty());
+        assert_eq!(s.hint_cost(), 10);
     }
 
     #[test]
@@ -650,9 +674,9 @@ mod tests {
             .handle_frame(&frame, |s, e| seen.push((s.slot().is_some(), e.clone())))
             .unwrap();
         assert!(out.is_empty());
-        assert_eq!(seen.len(), 4, "{seen:?}");
+        assert_eq!(seen.len(), 5, "{seen:?}");
         assert!(seen.iter().all(|(connected, _)| *connected));
-        assert_eq!(seen[3].1, item(0, 13, "Unknown", 1));
+        assert_eq!(seen[4].1, item(0, 13, "Unknown", 1));
 
         assert_eq!(
             s.handle_frame(
