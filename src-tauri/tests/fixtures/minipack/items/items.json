@@ -28,5 +28,5 @@
     "type": "progressive",
     "stages": [{ "codes": "glove1" }, { "codes": "glove2" }]
   },
-  { "name": "Rupees", "type": "consumable", "codes": "rupee" }
+  { "name": "Rupees", "type": "consumable", "codes": "rupee", "overlay_background": "#000000", "overlay_align": "left", "badge_font_size": "12" }
 ]

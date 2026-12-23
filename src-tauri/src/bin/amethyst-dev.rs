@@ -28,6 +28,8 @@ USAGE:
     amethyst-dev dump    --pack DIR [--variant UID] --replay IN.jsonl --datapackage IN.json
                          [--cache-dir DIR]
     amethyst-dev expected POPTRACKER.LOG
+    amethyst-dev ui-codes --pack DIR [--variant UID]
+    amethyst-dev expected-ui POPTRACKER.LOG
     amethyst-dev overview --server HOST:PORT --slot NAME [--cache-dir DIR]
                           [--mine A,B] [--for SECS]
 
@@ -37,7 +39,10 @@ overview probes the room, connects every slot (--mine ones full, the others stat
 a table every 10 s and, after --for SECS (default: until killed), a connection summary.
 The data package cache defaults to $XDG_CACHE_HOME/amethyst/datapackage.
 dump/expected print {\"sections\": {\"@code\": {\"level\", \"available\"} | null}} on stdout;
-dump prints the pack's API usage on stderr. --record writes inbound frames only.";
+dump prints the pack's API usage on stderr. --record writes inbound frames only.
+ui-codes prints the Lua chunk for make-override.sh's 5th argument (every section and location ID)
+and its counts on stderr; expected-ui prints {\"ui\", \"pins\"} from the log's last
+AMETHYST_UI / AMETHYST_PINS lines (docs/m3-fixtures.md).";
 
 const QUIET: Duration = Duration::from_secs(2);
 /// Like the PopTracker dump script's idle delay.
@@ -78,6 +83,9 @@ enum Cmd {
     DsSet(Conn, Vec<(String, i64)>),
     Dump(Dump),
     Expected(PathBuf),
+    /// Pack dir and variant.
+    UiCodes(PathBuf, Option<String>),
+    ExpectedUi(PathBuf),
     /// Connection, your slots, run time in seconds.
     Overview(Conn, Vec<String>, Option<u64>),
 }
@@ -108,7 +116,8 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
         "overview" => [&CONN_FLAGS[..], &["--mine", "--for"]].concat(),
         "dump" if replay => [&REPLAY_FLAGS[..], &["--pack", "--variant", "--cache-dir"]].concat(),
         "dump" => [&CONN_FLAGS[..], &LIVE_FLAGS, &["--pack", "--variant"]].concat(),
-        "expected" => vec![],
+        "expected" | "expected-ui" => vec![],
+        "ui-codes" => vec!["--pack", "--variant"],
         c => return Err(format!("unknown command {c:?}")),
     };
     if let Some(f) = flags.keys().find(|f| !allowed.contains(f)) {
@@ -116,11 +125,21 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
     }
     let mut take = |f: &str| flags.remove(f);
     let path = |v: Option<String>| v.map(PathBuf::from);
-    if cmd == "expected" {
+    if cmd == "expected" || cmd == "expected-ui" {
         return match positional[..] {
-            [log] => Ok(Cmd::Expected(log.into())),
-            _ => Err("expected needs exactly one LOG".into()),
+            [log] if cmd == "expected" => Ok(Cmd::Expected(log.into())),
+            [log] => Ok(Cmd::ExpectedUi(log.into())),
+            _ => Err(format!("{cmd} needs exactly one LOG")),
         };
+    }
+    if cmd == "ui-codes" {
+        if let Some(a) = positional.first() {
+            return Err(format!("unexpected argument {a:?}"));
+        }
+        return Ok(Cmd::UiCodes(
+            path(take("--pack")).ok_or("--pack is required")?,
+            take("--variant"),
+        ));
     }
     let mut sets = Vec::new();
     for a in positional {
@@ -280,13 +299,16 @@ fn write(path: &Path, text: &str) -> Result<(), String> {
     fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
-fn dump(d: &Dump) -> Result<(), String> {
-    let mut pack =
-        Pack::open(&d.pack).map_err(|e| format!("open pack {}: {e}", d.pack.display()))?;
-    if let Some(v) = &d.variant {
+fn load(dir: &Path, variant: &Option<String>) -> Result<PackEngine, String> {
+    let mut pack = Pack::open(dir).map_err(|e| format!("open pack {}: {e}", dir.display()))?;
+    if let Some(v) = variant {
         pack = pack.with_variant(v).map_err(|e| e.to_string())?;
     }
-    let engine = PackEngine::load(pack).map_err(|e| format!("lua: {e}"))?;
+    PackEngine::load(pack).map_err(|e| format!("lua: {e}"))
+}
+
+fn dump(d: &Dump) -> Result<(), String> {
+    let engine = load(&d.pack, &d.variant)?;
     match &d.source {
         Source::Replay {
             frames,
@@ -342,6 +364,25 @@ fn expected(log: &Path) -> Result<(), String> {
     println!(
         "{}",
         dump::Dump::from_poptracker_log(&read(log)?)?.to_json()
+    );
+    Ok(())
+}
+
+fn ui_codes(dir: &Path, variant: &Option<String>) -> Result<(), String> {
+    let engine = load(dir, variant)?;
+    let (chunk, [sections, locations, pins]) = dump::ui_codes(&engine);
+    for e in engine.errors() {
+        eprintln!("pack error: {e}");
+    }
+    eprintln!("{sections} sections, {locations} locations, {pins} map locations");
+    print!("{chunk}");
+    Ok(())
+}
+
+fn expected_ui(log: &Path) -> Result<(), String> {
+    println!(
+        "{}",
+        dump::UiExpected::from_poptracker_log(&read(log)?)?.to_json()
     );
     Ok(())
 }
@@ -543,6 +584,8 @@ fn main() -> ExitCode {
         Cmd::DsSet(c, sets) => ds_set(c, sets),
         Cmd::Dump(d) => dump(d),
         Cmd::Expected(log) => expected(log),
+        Cmd::UiCodes(dir, variant) => ui_codes(dir, variant),
+        Cmd::ExpectedUi(log) => expected_ui(log),
         Cmd::Overview(c, mine, secs) => overview(c, mine, *secs),
     };
     match result {
@@ -626,6 +669,12 @@ mod tests {
             "expected",
             "expected a b",
             "expected a --server h:1",
+            "expected-ui",
+            "expected-ui a b",
+            "ui-codes",
+            "ui-codes --variant v",
+            "ui-codes --pack /p x",
+            "ui-codes --pack /p --server h:1",
         ] {
             assert!(parse_args(&args(bad), None).is_err(), "{bad:?}");
         }
@@ -817,6 +866,18 @@ mod tests {
         assert_eq!(
             parse_args(&args("expected a.log"), None),
             Ok(Cmd::Expected("a.log".into()))
+        );
+        assert_eq!(
+            parse_args(&args("expected-ui a.log"), None),
+            Ok(Cmd::ExpectedUi("a.log".into()))
+        );
+        assert_eq!(
+            parse_args(&args("ui-codes --pack /p --variant standard"), None),
+            Ok(Cmd::UiCodes("/p".into(), Some("standard".into())))
+        );
+        assert_eq!(
+            parse_args(&args("ui-codes --pack /p"), None),
+            Ok(Cmd::UiCodes("/p".into(), None))
         );
     }
 }

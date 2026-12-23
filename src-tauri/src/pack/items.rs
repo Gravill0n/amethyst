@@ -10,7 +10,28 @@
 
 use std::io::{Error, ErrorKind, Result};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// A click on an item (PopTracker `BaseItem::Action`, baseitem.h:27-34). Mouse buttons
+/// map as left = Primary, middle = Toggle, right = Secondary, back = Prev, forward = Next
+/// (trackerview.cpp:234-247).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    Primary,
+    Toggle,
+    Secondary,
+    Prev,
+    Next,
+}
+
+/// An item's raw state, pinned by a manual click (PopTracker's saved `state`/`count`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemPin {
+    pub active: bool,
+    pub stage: usize,
+    pub count: i64,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ItemType {
@@ -135,12 +156,15 @@ pub struct Item {
     /// Lua `.MinCount`/`.MaxCount`; `max_count < min_count` means no maximum.
     pub min_count: i64,
     pub max_count: i64,
-    /// Lua `.Increment` (click step, stored only).
+    /// Lua `.Increment`/`.Decrement`: consumable click steps.
     pub increment: i64,
+    pub decrement: i64,
     /// Lua `.BadgeText`/`.BadgeTextColor` (UI only).
     pub badge_text: String,
     pub badge_text_color: String,
-    /// Lua `:SetOverlayAlign`/`:SetOverlayFontSize` (UI only).
+    /// JSON `overlay_background`, `overlay_align` and `overlay_font_size` (else
+    /// `badge_font_size`); Lua `:SetOverlayAlign`/`:SetOverlayFontSize` (UI only).
+    pub overlay_background: String,
     pub overlay_align: String,
     pub overlay_font_size: i64,
     images: Images,
@@ -219,6 +243,7 @@ pub fn parse_items(json: &Value) -> Result<(Vec<Item>, Vec<String>)> {
         if kind == ItemType::Consumable && count > 0 {
             active = true;
         }
+        let increment = int(&v["increment"], 1);
         items.push(Item {
             name: v["name"].as_str().unwrap_or("").to_owned(),
             kind,
@@ -228,11 +253,14 @@ pub fn parse_items(json: &Value) -> Result<(Vec<Item>, Vec<String>)> {
             loop_stages: kind == ItemType::ProgressiveToggle || flag(&v["loop"], false),
             min_count,
             max_count,
-            increment: int(&v["increment"], 1),
+            increment,
+            decrement: int(&v["decrement"], increment),
             badge_text: String::new(),
             badge_text_color: String::new(),
-            overlay_align: String::new(),
-            overlay_font_size: 0,
+            // jsonitem.cpp:66-68.
+            overlay_background: v["overlay_background"].as_str().unwrap_or("").to_owned(),
+            overlay_align: v["overlay_align"].as_str().unwrap_or("").to_owned(),
+            overlay_font_size: int(&v["overlay_font_size"], int(&v["badge_font_size"], 0)),
             images: Images::parse(v, true),
             icon_override: None,
             active,
@@ -450,6 +478,159 @@ impl Item {
             _ => &self.codes,
         };
         codes.first().map(String::as_str)
+    }
+
+    /// The raw state a manual override pins.
+    pub fn pin(&self) -> ItemPin {
+        ItemPin {
+            active: self.active,
+            stage: self.stage,
+            count: self.count,
+        }
+    }
+
+    /// Restores a pinned raw state (no clamping, like PopTracker's `setState`); returns whether it changed.
+    pub fn set_pin(&mut self, pin: ItemPin) -> bool {
+        let changed = self.set_state(pin.active, Some(pin.stage)) | (self.count != pin.count);
+        self.count = pin.count;
+        changed
+    }
+
+    /// A click, ported from PopTracker 0.35.4 `JsonItem::_changeStateImpl`
+    /// (jsonitem.cpp:200-370) and `changeState` (jsonitem.h:225-241, drops the icon
+    /// override). Returns whether PopTracker emits `onChange`; a composite and a
+    /// consumable's Toggle can report a change that keeps the state. Static items ignore clicks.
+    // ponytail: no `IgnoreUserInput`; no target pack sets it.
+    pub fn change_state(&mut self, action: Action) -> bool {
+        use Action::*;
+        let len = self.stages.len() as i64;
+        let (mut a, mut n, mut count) = (self.active, self.stage as i64, self.count);
+        match self.kind {
+            ItemType::Toggle => match action {
+                Primary | Next if a => return false,
+                Primary | Next => a = true,
+                Secondary | Prev if !a || !self.allow_disabled => return false,
+                Secondary | Prev => a = false,
+                Toggle if self.allow_disabled => a = !a,
+                Toggle => {}
+            },
+            ItemType::Progressive if !self.allow_disabled => match action {
+                Primary | Next => {
+                    n += 1;
+                    if n >= len {
+                        n = if self.loop_stages { 0 } else { n - 1 };
+                    }
+                }
+                Secondary | Prev => {
+                    n -= 1;
+                    if n < 0 {
+                        n = if self.loop_stages && len > 0 {
+                            len - 1
+                        } else {
+                            n + 1
+                        };
+                    }
+                }
+                Toggle => {
+                    n += 1;
+                    if n >= len {
+                        n = 0;
+                    }
+                }
+            },
+            // allow_disabled: a virtual "off" stage before the first one.
+            ItemType::Progressive => match action {
+                Primary | Next if !a => a = true,
+                Primary | Next => {
+                    n += 1;
+                    if n >= len {
+                        if self.loop_stages {
+                            (n, a) = (0, false);
+                        } else {
+                            n -= 1;
+                        }
+                    }
+                }
+                Secondary | Prev if a && n == 0 => a = false,
+                Secondary | Prev => {
+                    n -= 1;
+                    if n < 0 {
+                        if self.loop_stages && len > 0 {
+                            (n, a) = (len - 1, true);
+                        } else {
+                            n += 1;
+                        }
+                    }
+                }
+                Toggle => {
+                    if a {
+                        n += 1;
+                    } else {
+                        a = true;
+                    }
+                    if n >= len {
+                        (n, a) = (0, false);
+                    }
+                }
+            },
+            ItemType::ProgressiveToggle => match action {
+                Primary | Toggle => a = !a,
+                Secondary | Next => {
+                    n += 1;
+                    if n >= len {
+                        // Right click always loops.
+                        n = if self.loop_stages || action == Secondary {
+                            0
+                        } else {
+                            n - 1
+                        };
+                    }
+                }
+                Prev => {
+                    n -= 1;
+                    if n < 0 {
+                        n = if self.loop_stages && len > 0 {
+                            len - 1
+                        } else {
+                            n + 1
+                        };
+                    }
+                }
+            },
+            ItemType::Consumable => {
+                count = match action {
+                    Primary | Next => self.clamp_count(count + self.increment),
+                    Secondary | Prev => self.clamp_count(count - self.decrement),
+                    Toggle if self.max_count >= self.min_count && count + 1 > self.max_count => {
+                        self.min_count
+                    }
+                    Toggle => count + 1,
+                };
+                if count == self.count && action != Toggle {
+                    return false;
+                }
+                a = count > 0;
+            }
+            ItemType::CompositeToggle => {
+                match action {
+                    Primary => n ^= 1,
+                    Secondary => n ^= 2,
+                    _ => {}
+                }
+                if n >= len {
+                    return false;
+                }
+                a = true;
+            }
+            ItemType::Static => return false,
+        }
+        let changed = (a, n as usize, count) != (self.active, self.stage, self.count);
+        if !changed && !matches!(self.kind, ItemType::Consumable | ItemType::CompositeToggle) {
+            return false;
+        }
+        (self.active, self.stage, self.count) = (a, n as usize, count);
+        self.icon_override = None;
+        true
     }
 
     /// Progressive items with `allow_disabled` have an implicit "off" stage 0.
@@ -675,5 +856,222 @@ mod tests {
         assert!(!bow.active());
         assert!(bow.set_active(false), "forced to true");
         assert!(bow.active());
+    }
+
+    fn one(json: &str) -> Item {
+        let v: Value = serde_json::from_str(&format!("[{json}]")).unwrap();
+        parse_items(&v).unwrap().0.remove(0)
+    }
+
+    /// Runs `actions` and returns (changed, active, stage, count) after each.
+    fn clicks(item: &mut Item, actions: &[Action]) -> Vec<(bool, bool, usize, i64)> {
+        actions
+            .iter()
+            .map(|&a| {
+                let changed = item.change_state(a);
+                (changed, item.active, item.stage, item.count)
+            })
+            .collect()
+    }
+
+    use Action::*;
+
+    // jsonitem.cpp:201-213: left/fwd on, right/back off, middle flips.
+    #[test]
+    fn click_toggle() {
+        let mut t = one(r#"{"type": "toggle", "codes": "t"}"#);
+        t.set_icon(Some("x.png".into()));
+        let r = clicks(&mut t, &[Primary, Next, Secondary, Prev, Toggle, Toggle]);
+        let on: Vec<(bool, bool)> = r.iter().map(|r| (r.0, r.1)).collect();
+        assert_eq!(
+            on,
+            [
+                (true, true),
+                (false, true),
+                (true, false),
+                (false, false),
+                (true, true),
+                (true, false)
+            ]
+        );
+        assert_ne!(t.icon(), "x.png", "a click drops the icon override");
+    }
+
+    // jsonitem.cpp:214-238: no allow_disabled; middle always loops, left/right only with `loop`.
+    #[test]
+    fn click_progressive_without_allow_disabled() {
+        let stages = r#""stages": [{"codes": "a"}, {"codes": "b"}, {"codes": "c"}]"#;
+        let mut p = one(&format!(
+            r#"{{"type": "progressive", "allow_disabled": false, {stages}}}"#
+        ));
+        let st: Vec<(bool, usize)> = clicks(
+            &mut p,
+            &[Primary, Next, Primary, Toggle, Secondary, Prev, Toggle],
+        )
+        .iter()
+        .map(|r| (r.0, r.2))
+        .collect();
+        assert_eq!(
+            st,
+            [
+                (true, 1),
+                (true, 2),
+                (false, 2),
+                (true, 0),
+                (false, 0),
+                (false, 0),
+                (true, 1)
+            ]
+        );
+
+        let mut l = one(&format!(
+            r#"{{"type": "progressive", "allow_disabled": false, "loop": true, {stages}}}"#
+        ));
+        let st: Vec<(bool, usize)> = clicks(&mut l, &[Secondary, Primary, Next])
+            .iter()
+            .map(|r| (r.0, r.2))
+            .collect();
+        assert_eq!(
+            st,
+            [(true, 2), (true, 0), (true, 1)],
+            "loop wraps both ways"
+        );
+    }
+
+    // jsonitem.cpp:239-283: allow_disabled adds an "off" stage before the first one.
+    #[test]
+    fn click_progressive_with_allow_disabled() {
+        let stages = r#""stages": [{"codes": "a"}, {"codes": "b"}]"#;
+        let mut p = one(&format!(r#"{{"type": "progressive", {stages}}}"#));
+        let mut seen = Vec::new();
+        for a in [
+            Secondary, Primary, Primary, Primary, Prev, Secondary, Toggle, Toggle, Toggle,
+        ] {
+            seen.push((p.change_state(a), p.current_stage()));
+        }
+        assert_eq!(
+            seen,
+            [
+                (false, 0),
+                (true, 1),
+                (true, 2),
+                (false, 2),
+                (true, 1),
+                (true, 0),
+                (true, 1),
+                (true, 2),
+                (true, 0)
+            ],
+            "off stage, no loop on left/right, middle loops through off"
+        );
+
+        let mut l = one(&format!(
+            r#"{{"type": "progressive", "loop": true, {stages}}}"#
+        ));
+        let mut seen = Vec::new();
+        for a in [Secondary, Next, Primary] {
+            seen.push((l.change_state(a), l.current_stage()));
+        }
+        assert_eq!(
+            seen,
+            [(true, 2), (true, 0), (true, 1)],
+            "loop wraps through off"
+        );
+    }
+
+    // jsonitem.cpp:284-319: left/middle flip, right/fwd next (right always loops), back prev.
+    #[test]
+    fn click_progressive_toggle() {
+        let mut p =
+            one(r#"{"type": "progressive_toggle", "stages": [{"codes": "a"}, {"codes": "b"}]}"#);
+        let r = clicks(
+            &mut p,
+            &[
+                Primary, Toggle, Secondary, Secondary, Next, Next, Prev, Prev,
+            ],
+        );
+        let st: Vec<(bool, bool, usize)> = r.iter().map(|r| (r.0, r.1, r.2)).collect();
+        assert_eq!(
+            st,
+            [
+                (true, true, 0),
+                (true, false, 0),
+                (true, false, 1),
+                (true, false, 0),
+                (true, false, 1),
+                (true, false, 0),
+                (true, false, 1),
+                (true, false, 0)
+            ]
+        );
+    }
+
+    // jsonitem.cpp:320-347: +increment / -decrement clamped; middle +1 wrapping to min.
+    #[test]
+    fn click_consumable() {
+        let mut c = one(
+            r#"{"type": "consumable", "codes": "c", "min_quantity": 1, "max_quantity": 6, "increment": 2, "decrement": 3}"#,
+        );
+        let r = clicks(
+            &mut c,
+            &[Primary, Next, Primary, Next, Secondary, Prev, Prev],
+        );
+        let st: Vec<(bool, i64)> = r.iter().map(|r| (r.0, r.3)).collect();
+        assert_eq!(
+            st,
+            [
+                (true, 3),
+                (true, 5),
+                (true, 6),
+                (false, 6),
+                (true, 3),
+                (true, 1),
+                (false, 1)
+            ]
+        );
+        assert!(c.active);
+        let r = clicks(&mut c, &[Toggle; 6]);
+        let st: Vec<(bool, i64)> = r.iter().map(|r| (r.0, r.3)).collect();
+        assert_eq!(
+            st,
+            [
+                (true, 2),
+                (true, 3),
+                (true, 4),
+                (true, 5),
+                (true, 6),
+                (true, 1)
+            ]
+        );
+
+        let mut free = one(r#"{"type": "consumable", "codes": "f"}"#);
+        assert_eq!(free.decrement, 1, "decrement defaults to increment");
+        assert_eq!(
+            clicks(&mut free, &[Primary, Secondary]),
+            [(true, true, 0, 1), (true, false, 0, 0)]
+        );
+    }
+
+    // jsonitem.cpp:364-368: static items ignore every click.
+    #[test]
+    fn click_static() {
+        let mut s = typed("Marker");
+        for a in [Primary, Toggle, Secondary, Prev, Next] {
+            assert!(!s.change_state(a));
+        }
+        assert!(s.active);
+    }
+
+    // jsonitem.cpp:348-358: left flips the left part bit, right the right one; other
+    // buttons still report a change.
+    #[test]
+    fn click_composite_toggle() {
+        let mut g = typed("Grabs");
+        let st: Vec<(bool, usize)> =
+            clicks(&mut g, &[Primary, Secondary, Primary, Toggle, Secondary])
+                .iter()
+                .map(|r| (r.0, r.2))
+                .collect();
+        assert_eq!(st, [(true, 1), (true, 3), (true, 2), (true, 2), (true, 0)]);
     }
 }

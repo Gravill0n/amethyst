@@ -1,5 +1,8 @@
 # M2 ground truth: PopTracker dumps for Platinum and Celeste
 
+The transcripts and dumps here were re-recorded in M3 together with the UI dumps; see
+[m3-fixtures.md](m3-fixtures.md).
+
 Same method as [m0-fixtures.md](m0-fixtures.md) (read it first: server, override
 search order, dump line format, validation). What changes for M2:
 

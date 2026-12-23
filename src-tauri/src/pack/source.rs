@@ -72,7 +72,7 @@ impl ZipPack {
 
     /// Reads file `key` (a name from [`zip_key`]), looked up case-insensitively like miniz
     /// `mz_zip_reader_locate_file_v2` with flags 0 (PopTracker `zip.cpp` `Zip::readFile`).
-    pub(super) fn read(&self, key: &str, limit: u64) -> Result<String> {
+    pub(super) fn read(&self, key: &str, limit: u64) -> Result<Vec<u8>> {
         let index = *self
             .files
             .get(&key.to_ascii_lowercase())
@@ -89,7 +89,7 @@ impl ZipPack {
         if bytes.len() as u64 > limit {
             return Err(too_big());
         }
-        String::from_utf8(bytes).map_err(|e| Error::new(ErrorKind::InvalidData, e))
+        Ok(bytes)
     }
 }
 

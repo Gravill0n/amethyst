@@ -16,6 +16,7 @@ use crate::ap::session::HandlerEvent;
 use crate::lua::archipelago::SessionInfo;
 use crate::lua::{self, ApiUsage, archipelago, asyncscript, scripthost, tracker};
 use crate::pack::Pack;
+use crate::pack::items::{Action, ItemPin};
 use crate::pack::rules::AccessibilityLevel;
 
 /// A section as Lua reads it: `.AccessibilityLevel` and `.AvailableChestCount`.
@@ -31,6 +32,14 @@ pub struct Snapshot {
     pub sections: BTreeMap<String, SectionState>,
     /// A location's `.AccessibilityLevel` (its own rules; never `Cleared`).
     pub locations: BTreeMap<String, AccessibilityLevel>,
+}
+
+/// What a manual section click changed, to pin: hosted items by code (`clear_as_group`)
+/// and the real section's full ID with its cleared count.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SectionClick {
+    pub items: Vec<(String, ItemPin)>,
+    pub section: Option<(String, i64)>,
 }
 
 /// [`PackEngine::settle`] passes before it gives up on callbacks that keep queueing.
@@ -181,6 +190,48 @@ impl PackEngine {
     /// path) finds via `Tracker:FindObjectForCode`; `None` if it finds no section.
     pub fn section_for_code(&self, code: &str) -> Option<SectionState> {
         tracker::section_for_code(&self.lua, code)
+    }
+
+    /// Whether section `idx` (an index into the loaded locations' sections) is shown.
+    pub fn section_visible(&self, idx: usize) -> bool {
+        tracker::section_visible(&self.lua, idx)
+    }
+
+    /// PopTracker's pin state of map location `ml` of location `loc`: bits 1 reachable,
+    /// 2 unreachable, 4 sequence break, 8 inspect; 0 all done; -1 hidden.
+    pub fn pin_state(&self, loc: usize, ml: usize) -> i8 {
+        tracker::pin_state(&self.lua, loc, ml)
+    }
+
+    /// The highest `Highlight` of the open sections pin `ml` of `loc` shows.
+    pub fn location_highlight(&self, loc: usize, ml: usize) -> i64 {
+        tracker::location_highlight(&self.lua, loc, ml)
+    }
+
+    /// A manual click on the item `code` finds; the JSON item's new state if it changed.
+    pub fn click_item(&self, code: &str, action: Action) -> Option<(String, ItemPin)> {
+        tracker::click_item(&self.lua, code, action)
+    }
+
+    /// Whether pins on codes `a` and `b` would fight (see [`tracker::pins_overlap`]).
+    pub fn pins_overlap(&self, a: &str, b: &str) -> bool {
+        tracker::pins_overlap(&self.lua, a, b)
+    }
+
+    /// A manual click on section `index` of location ID `loc`: `clear` clears a chest, else
+    /// un-clears one.
+    pub fn click_section(&self, loc: &str, index: usize, clear: bool) -> SectionClick {
+        tracker::click_section(&self.lua, loc, index, clear)
+    }
+
+    /// Re-applies the item pin of `code`; `None` if no JSON item has it, else whether it changed.
+    pub fn apply_item_pin(&self, code: &str, pin: ItemPin) -> Option<bool> {
+        tracker::apply_item_pin(&self.lua, code, pin)
+    }
+
+    /// Re-applies the cleared count of section `full_id`; `None` if there is no such section.
+    pub fn apply_section_pin(&self, full_id: &str, cleared: i64) -> Option<bool> {
+        tracker::apply_section_pin(&self.lua, full_id, cleared)
     }
 }
 

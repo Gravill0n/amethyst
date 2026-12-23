@@ -1,0 +1,13 @@
+[
+  {
+    "name": "Dup",
+    "sections": [{ "name": "S" }],
+    "children": [{ "name": "Kid", "sections": [{ "name": "K" }] }]
+  },
+  { "name": "Dup", "sections": [{ "name": "S" }] },
+  {
+    "name": "Dup",
+    "sections": [{ "name": "S" }],
+    "children": [{ "name": "Kid", "sections": [{ "name": "K" }] }]
+  }
+]

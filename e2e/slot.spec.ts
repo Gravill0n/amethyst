@@ -41,6 +41,7 @@ test("your slots open their page: with a pack, without one, and others' get an a
 
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
+	await page.getByRole("tab", { name: "Details" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Emerald" }),
 	).toBeVisible();
@@ -89,6 +90,7 @@ test("slot page in French", async ({ page }) => {
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Détails" }).click();
 	await expect(page.getByText(/^Pack : .+ · variante /)).toBeVisible();
 	await expect(
 		page.getByRole("heading", { name: "Objets reçus" }),
@@ -120,6 +122,7 @@ test("choose a slot's pack and variant: no pack, a listed pack, automatic; EN th
 	const logicCell = row.getByRole("cell").nth(3);
 	await expect(chat.getByRole("listitem").first()).toBeVisible();
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
 
 	const pack = page.getByLabel("Pack", { exact: true });
 	const variant = page.getByLabel("Variant", { exact: true });
@@ -150,6 +153,7 @@ test("choose a slot's pack and variant: no pack, a listed pack, automatic; EN th
 
 	// A listed pack (not the game's) with its second variant, saved from the keyboard.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
 	await pack.selectOption({ label: "Pokemon Platinum Archipelago" });
 	await expect(variant).toHaveValue("standard");
 	await variant.selectOption({ label: "Map Tracker (Vertical)" });
@@ -204,6 +208,7 @@ test("a failed pack save shows an alert and leaves the chooser usable, EN and FR
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1&mockSetPackError=1");
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
 	const pack = page.getByLabel("Pack", { exact: true });
 	await pack.selectOption({ label: "No pack" });
 	await page.getByRole("button", { name: "Save" }).click();
@@ -240,6 +245,7 @@ test("pack errors show the pack's total and say when only the first ones are lis
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=ManyErrors");
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
 	await page.getByText(/^Pack errors \(143\)$/).click();
 	await expect(
 		page.getByText("Showing the first 20 distinct errors."),
@@ -265,6 +271,7 @@ test("a pack that maps nothing shows No logic next to the pack line", async ({
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=NoPackLoaded");
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
 	const line = page.getByText(/^Pack: Pokémon Emerald AP Tracker /);
 	await expect(line).toBeVisible();
 	await expect(line.getByText("No logic")).toBeVisible();

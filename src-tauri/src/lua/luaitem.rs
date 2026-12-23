@@ -17,6 +17,8 @@ use mlua::{
 };
 
 use super::{bind, record_used, report_error, tracker};
+use crate::pack::items::Action;
+use crate::packui::ItemUi;
 
 /// One `ScriptHost:CreateLuaItem` item.
 #[derive(Default)]
@@ -77,17 +79,30 @@ fn items(lua: &Lua) -> AppDataRefMut<'_, LuaItems> {
 
 /// First LuaItem that can provide `code`, in creation order.
 pub fn find(lua: &Lua, code: &str) -> Option<usize> {
-    let n = items(lua).0.len();
-    (0..n).find(|&i| can_provide(lua, i, code))
+    candidates(lua, code).find(|&i| can_provide(lua, i, code))
 }
 
 /// `ProviderCountForCode` over all LuaItems (tracker.cpp:605-611).
 pub fn provider_count(lua: &Lua, code: &str) -> i64 {
-    let n = items(lua).0.len();
-    (0..n)
+    candidates(lua, code)
         .filter(|&i| can_provide(lua, i, code))
         .map(|i| provides(lua, i, code))
         .sum()
+}
+
+/// The LuaItems that may provide `code`: those whose `PotentialCodes` hold it, and those
+/// without `PotentialCodes` (they ask `CanProvideCodeFunc`). One borrow for the whole scan:
+/// packs like Celeste have a thousand LuaItems.
+fn candidates(lua: &Lua, code: &str) -> std::vec::IntoIter<usize> {
+    let items = items(lua);
+    let maybe = |item: &LuaItem| {
+        (item.potential_codes.as_ref()).is_none_or(|codes| codes.iter().any(|c| c == code))
+    };
+    let found: Vec<usize> = (items.0.iter().enumerate())
+        .filter(|(_, item)| maybe(item))
+        .map(|(i, _)| i)
+        .collect();
+    found.into_iter()
 }
 
 /// luaitem.cpp:206-224: `PotentialCodes` (exact match) wins over `CanProvideCodeFunc`.
@@ -120,6 +135,50 @@ fn provides(lua: &Lua, i: usize, code: &str) -> i64 {
         Some(Err(e)) => {
             report_error(lua, format!("Error calling Item:ProvidesCode: {e}"));
             0
+        }
+    }
+}
+
+/// What LuaItem `i` shows. `.IconMods` go on top of `.Icon`'s own `:mods` (`parseFullImg`);
+/// a LuaItem has no count.
+pub fn ui(lua: &Lua, i: usize) -> ItemUi {
+    let items = items(lua);
+    let item = &items.0[i];
+    let mut icon = item.icon.clone();
+    if !item.icon_mods.is_empty() {
+        icon.push(if icon.contains(':') { ',' } else { ':' });
+        icon.push_str(&item.icon_mods.join(","));
+    }
+    let mut ui = ItemUi {
+        name: item.name.clone(),
+        icon,
+        overlay: item.overlay.clone(),
+        overlay_color: item.overlay_color.clone(),
+        overlay_bg: item.overlay_background.clone(),
+        overlay_align: item.overlay_align.clone(),
+        overlay_font_size: item.overlay_font_size,
+        overridden: false,
+    };
+    ui.show_count(0, 0);
+    ui
+}
+
+/// A click (luaitem.cpp:257-298): Secondary and Prev call `OnRightClickFunc`, Toggle
+/// `OnMiddleClickFunc`, the rest `OnLeftClickFunc`, with the item. Returns whether a
+/// callback ran without error; an error is logged.
+pub fn click(lua: &Lua, i: usize, action: Action) -> bool {
+    let (key, name) = match action {
+        Action::Secondary | Action::Prev => ("OnRightClickFunc", "onRightClick"),
+        Action::Toggle => ("OnMiddleClickFunc", "onMiddleClick"),
+        Action::Primary | Action::Next => ("OnLeftClickFunc", "onLeftClick"),
+    };
+    let f = items(lua).0[i].slots.get(key).cloned();
+    match call(f, LuaItemRef(i)) {
+        None => false,
+        Some(Ok(_)) => true,
+        Some(Err(e)) => {
+            report_error(lua, format!("Error calling Item:{name}: {e}"));
+            false
         }
     }
 }

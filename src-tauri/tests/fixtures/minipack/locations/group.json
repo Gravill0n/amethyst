@@ -1,0 +1,6 @@
+[
+  {
+    "name": "Altar",
+    "sections": [{ "name": "Offering", "item_count": 2, "hosted_item": "sword, nope", "clear_as_group": true }]
+  }
+]

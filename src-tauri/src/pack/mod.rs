@@ -7,7 +7,7 @@ pub mod rules;
 mod source;
 
 use std::fs;
-use std::io::{Error, ErrorKind, Result};
+use std::io::{Error, ErrorKind, Read, Result};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
@@ -59,6 +59,13 @@ struct RawManifest {
     variants: serde_json::Map<String, serde_json::Value>, // ordered (preserve_order)
 }
 
+/// Image scaling flags from `settings.json` (see [`Pack::smooth`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Smooth {
+    pub items: bool,
+    pub maps: bool,
+}
+
 /// A pack (extracted directory or `.zip`) with a selected variant.
 #[derive(Debug, Clone)]
 pub struct Pack {
@@ -76,11 +83,11 @@ impl Pack {
     pub fn open(path: &Path) -> Result<Pack> {
         let (source, text) = if path.is_file() {
             let zip = ZipPack::open(path)?;
-            let text = strip_bom(zip.read("manifest.json", MAX_ENTRY_BYTES)?);
+            let text = text_of(zip.read("manifest.json", MAX_ENTRY_BYTES)?)?;
             (Source::Zip(Arc::new(zip)), text)
         } else {
             let root = find_root(path)?.canonicalize()?;
-            let text = read_bom_stripped(&root.join("manifest.json"))?;
+            let text = text_of(read_capped(&root.join("manifest.json"))?)?;
             (Source::Dir(root), text)
         };
         let raw: RawManifest = serde_json::from_value(parse_jsonc(&text)?)?;
@@ -157,24 +164,53 @@ impl Pack {
         Ok(path)
     }
 
-    /// Reads a pack text file (JSON, Lua, ...) with the UTF-8 BOM stripped, from the variant
-    /// dir first (PopTracker `Pack::ReadFile`, `pack.cpp:220-250`). Zip lookups ignore ASCII
+    /// Reads a pack file, from the variant dir first (PopTracker `Pack::ReadFile`,
+    /// `pack.cpp:220-250`), capped at [`MAX_ENTRY_BYTES`]. One leading `/` is dropped, as
+    /// PopTracker's `sanitizePath` does (packs write `/images/x.png`). Zip lookups ignore ASCII
     /// case like PopTracker's; directory lookups follow the filesystem.
-    pub fn read_text(&self, rel: &str) -> Result<String> {
+    pub fn read_bytes(&self, rel: &str) -> Result<Vec<u8>> {
+        let rel = rel.strip_prefix('/').unwrap_or(rel);
         match &self.source {
-            Source::Dir(root) => read_bom_stripped(&self.resolve(root, rel)?),
+            Source::Dir(root) => read_capped(&self.resolve(root, rel)?),
             Source::Zip(zip) => {
                 let key = zip_key(rel)?;
                 let shadow = format!("{}/{key}", self.variant);
                 let key = if zip.has(&shadow) { shadow } else { key };
-                Ok(strip_bom(zip.read(&key, MAX_ENTRY_BYTES)?))
+                zip.read(&key, MAX_ENTRY_BYTES)
             }
         }
+    }
+
+    /// Reads a pack text file (JSON, Lua, ...) with the UTF-8 BOM stripped (see [`Self::read_bytes`]).
+    pub fn read_text(&self, rel: &str) -> Result<String> {
+        text_of(self.read_bytes(rel)?)
     }
 
     /// Reads a pack JSON file: BOM stripped, JSONC accepted (see [`parse_jsonc`]).
     pub fn read_json(&self, rel: &str) -> Result<serde_json::Value> {
         parse_jsonc(&self.read_text(rel)?)
+    }
+
+    /// `settings.json` `smooth_scaling` / `smooth_map_scaling`, with PopTracker 0.35.4's
+    /// defaults (`trackerview.cpp:287-296`, `trackerview.h:77-78`): items pixelated, maps smooth.
+    pub fn smooth(&self) -> Smooth {
+        let settings = self.read_json("settings.json").unwrap_or_default();
+        let flag = |key: &str, dflt| settings.get(key).and_then(|v| v.as_bool()).unwrap_or(dflt);
+        Smooth {
+            items: flag("smooth_scaling", false),
+            maps: flag("smooth_map_scaling", true),
+        }
+    }
+
+    /// `settings.json` `disabled_image_filter`, what `@disabled` in image mods means: a
+    /// comma-separated filter list, `grey` when absent or not a string (`pack.cpp:333-334`).
+    pub fn disabled_filter(&self) -> String {
+        let settings = self.read_json("settings.json").unwrap_or_default();
+        (settings
+            .get("disabled_image_filter")
+            .and_then(|v| v.as_str()))
+        .unwrap_or("grey")
+        .to_owned()
     }
 
     /// Whether the AP slot `game` is this pack's `game_name` (accent/case-insensitive).
@@ -211,8 +247,23 @@ fn find_root(dir: &Path) -> Result<PathBuf> {
     }
 }
 
-fn read_bom_stripped(path: &Path) -> Result<String> {
-    Ok(strip_bom(fs::read_to_string(path)?))
+/// Reads `path`, refusing files over [`MAX_ENTRY_BYTES`].
+fn read_capped(path: &Path) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_ENTRY_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_ENTRY_BYTES {
+        return Err(invalid(&format!("{}: too big", path.display())));
+    }
+    Ok(bytes)
+}
+
+/// UTF-8 text with the BOM stripped.
+fn text_of(bytes: Vec<u8>) -> Result<String> {
+    String::from_utf8(bytes)
+        .map(strip_bom)
+        .map_err(|e| Error::new(ErrorKind::InvalidData, e))
 }
 
 fn strip_bom(text: String) -> String {
@@ -277,6 +328,48 @@ pub(crate) mod tests {
 
     fn minipack() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack")
+    }
+
+    #[test]
+    fn smooth_reads_settings_with_poptracker_defaults() {
+        let pack = Pack::open(&minipack()).unwrap();
+        assert_eq!(
+            pack.smooth(),
+            Smooth {
+                items: true,
+                maps: true
+            }
+        );
+        let bare = crate::engine::temp_pack("smooth", "");
+        assert_eq!(
+            bare.smooth(),
+            Smooth {
+                items: false,
+                maps: true
+            }
+        );
+    }
+
+    #[test]
+    fn disabled_filter_reads_settings_with_poptracker_default() {
+        let bare = crate::engine::temp_pack("disabled-filter", "");
+        assert_eq!(bare.disabled_filter(), "grey");
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-disabled-filter-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{ "disabled_image_filter": "greyscale, dim" }"#,
+        )
+        .unwrap();
+        assert_eq!(bare.disabled_filter(), "greyscale, dim");
+        std::fs::write(
+            dir.join("settings.json"),
+            r#"{ "disabled_image_filter": 1 }"#,
+        )
+        .unwrap();
+        assert_eq!(bare.disabled_filter(), "grey");
     }
 
     #[test]
@@ -625,6 +718,50 @@ pub(crate) mod tests {
         ] {
             assert!(pack.read_text(rel).is_err(), "{rel:?}");
         }
+    }
+
+    #[test]
+    fn read_bytes_drops_one_leading_slash_in_dirs_and_zips() {
+        let png = vec![0x89, b'P', b'N', b'G', 0, 0xff];
+        let dir = temp_pack("bytes", r#"{"v":{"flags":["ap"]}}"#);
+        fs::create_dir_all(dir.join("images")).unwrap();
+        fs::write(dir.join("images/x.png"), &png).unwrap();
+        let zip = temp_zip(
+            "bytes",
+            &[
+                (
+                    "manifest.json".into(),
+                    br#"{"package_uid":"p","variants":{"v":{"flags":["ap"]}}}"#.to_vec(),
+                ),
+                ("images/x.png".into(), png.clone()),
+            ],
+        );
+        let reads = |path: &Path| {
+            let pack = Pack::open(path).unwrap();
+            let bad = ["//images/x.png", "/../images/x.png", "/", "\\x.png"];
+            (
+                pack.read_bytes("images/x.png").unwrap(),
+                pack.read_bytes("/images/x.png").unwrap(),
+                bad.map(|rel| pack.read_bytes(rel).is_err()),
+            )
+        };
+        let (from_dir, from_zip) = (reads(&dir), reads(&zip));
+        fs::remove_dir_all(&dir).unwrap();
+        fs::remove_file(&zip).unwrap();
+        for reads in [from_dir, from_zip] {
+            assert_eq!(reads, (png.clone(), png.clone(), [true; 4]));
+        }
+    }
+
+    #[test]
+    fn dir_files_over_the_size_limit_are_refused() {
+        let dir = temp_pack("dir-cap", r#"{"v":{"flags":["ap"]}}"#);
+        let big = fs::File::create(dir.join("big.png")).unwrap();
+        big.set_len(MAX_ENTRY_BYTES + 1).unwrap(); // sparse
+        drop(big);
+        let read = Pack::open(&dir).unwrap().read_bytes("big.png");
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(read.is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -12,11 +12,13 @@ use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
+use crate::logic::SlotPack;
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
+use crate::packui::{PackState, PackUi};
 use crate::room::{
-    self, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError,
-    SlotChoice, SlotDetail,
+    self, ItemButton, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner,
+    SayError, SectionButton, SlotChoice, SlotDetail,
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
@@ -665,11 +667,15 @@ async fn save_room(app: AppHandle, input: SaveRoomInput) -> Result<RoomId, SaveE
     .await
 }
 
-/// Your slots of `room` and their pack, by slot name, from each slot's saved choice: `Auto` takes
+/// Your slots of `room` and their pack with its saved overrides, by slot name, from each slot's saved choice: `Auto` takes
 /// the first pack of `catalog` matching the slot's game, `Pack` that uid and variant, `None`
 /// nothing. Slots left out (no match, a missing pack or variant, or `None`) show `NoPack`. Logs
 /// each of your slots' outcome. Opens pack manifests (zips): call on the blocking pool only.
-pub fn slot_packs(config_dir: &Path, room: &Room, catalog: &[PackInfo]) -> BTreeMap<String, Pack> {
+pub fn slot_packs(
+    config_dir: &Path,
+    room: &Room,
+    catalog: &[PackInfo],
+) -> BTreeMap<String, SlotPack> {
     let mut packs = BTreeMap::new();
     for s in room
         .slots
@@ -702,7 +708,26 @@ pub fn slot_packs(config_dir: &Path, room: &Room, catalog: &[PackInfo]) -> BTree
                     "slot {} ({}): pack {} {} ({})",
                     s.name, s.game, p.manifest.name, p.manifest.version, p.variant
                 );
-                packs.insert(s.name.clone(), p);
+                let uid = p.manifest.package_uid.clone();
+                let (dir, seed, slot) = (
+                    config_dir.to_owned(),
+                    room.seed_name.clone(),
+                    s.name.clone(),
+                );
+                let overrides = slots::load_overrides(&dir, &seed, &slot, &uid);
+                let save = Box::new(move |o: &slots::Overrides| {
+                    if let Err(e) = slots::save_overrides(&dir, &seed, &slot, &uid, o) {
+                        eprintln!("slot {slot}: saving overrides: {e}");
+                    }
+                });
+                packs.insert(
+                    s.name.clone(),
+                    SlotPack {
+                        pack: p,
+                        overrides,
+                        save,
+                    },
+                );
             }
             None => eprintln!("slot {} ({}): no pack", s.name, s.game),
         }
@@ -993,6 +1018,149 @@ async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
     .await
 }
 
+/// `f` on the active room's runner; `Err` with no active room.
+async fn on_runner<T: Send + 'static>(
+    app: AppHandle,
+    f: impl FnOnce(&RoomRunner) -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    blocking(app, |_, state| {
+        state
+            .runner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or_else(|| Err("no active room".into()), f)
+    })
+    .await
+}
+
+/// Your slot's pack UI; `null` until its pack has evaluated once.
+#[tauri::command]
+async fn get_pack_ui(app: AppHandle, name: String) -> Result<Option<Arc<PackUi>>, String> {
+    on_runner(app, move |r| r.pack_ui(&name)).await
+}
+
+/// Your slot's pack state; `null` while its `rev` is still `since`.
+#[tauri::command]
+async fn get_pack_state(
+    app: AppHandle,
+    name: String,
+    since: Option<u64>,
+) -> Result<Option<Arc<PackState>>, String> {
+    on_runner(app, move |r| r.pack_state(&name, since)).await
+}
+
+#[tauri::command]
+async fn click_item(
+    app: AppHandle,
+    name: String,
+    code: String,
+    button: ItemButton,
+) -> Result<(), String> {
+    on_runner(app, move |r| r.click_item(&name, &code, button)).await
+}
+
+#[tauri::command]
+async fn click_section(
+    app: AppHandle,
+    name: String,
+    location: String,
+    section: usize,
+    button: SectionButton,
+) -> Result<(), String> {
+    on_runner(app, move |r| {
+        r.click_section(&name, &location, section, button)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn reset_overrides(app: AppHandle, name: String) -> Result<(), String> {
+    on_runner(app, move |r| r.reset_overrides(&name)).await
+}
+
+/// Image types the `pack:` scheme serves (the target packs only use png and jpg).
+const PACK_IMAGE_TYPES: [(&str, &str); 4] = [
+    ("png", "image/png"),
+    ("jpg", "image/jpeg"),
+    ("jpeg", "image/jpeg"),
+    ("gif", "image/gif"),
+];
+
+/// Serves a `pack:` URL's path, `/<runner>/<slot>/<file>` percent-encoded as a whole by
+/// `convertFileSrc`, with `<slot>` percent-encoded once more (`packImageUrl` in `src/ipc.ts`),
+/// since slot names may hold `/`. Only image `file`s of your slot `slot`'s pack in the current
+/// runner `runner`, through the pack's trust boundary (`Pack::read_bytes`). Malformed → 400,
+/// anything else refused → 404; callers send only the status, never why. Blocking (file reads).
+pub fn pack_file(
+    runner: &Mutex<Option<RoomRunner>>,
+    uri_path: &str,
+) -> Result<(Vec<u8>, &'static str), tauri::http::StatusCode> {
+    use tauri::http::StatusCode;
+    let bad = StatusCode::BAD_REQUEST;
+    let path = uri_path
+        .strip_prefix('/')
+        .and_then(percent_decode)
+        .ok_or(bad)?;
+    let (id, rest) = path.split_once('/').ok_or(bad)?;
+    let (slot, file) = rest.split_once('/').ok_or(bad)?;
+    let id: u64 = id.parse().map_err(|_| bad)?;
+    let slot = percent_decode(slot).ok_or(bad)?;
+    let ext = Path::new(file)
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+    let mime = PACK_IMAGE_TYPES
+        .iter()
+        .find(|(e, _)| ext.as_deref() == Some(*e))
+        .map(|(_, mime)| *mime)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let pack = runner
+        .lock()
+        .unwrap()
+        .as_ref()
+        .filter(|r| r.id() == id)
+        .and_then(|r| r.pack(&slot).ok())
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let bytes = pack.read_bytes(file).map_err(|_| StatusCode::NOT_FOUND)?;
+    Ok((bytes, mime))
+}
+
+/// `%XX` decoded (nothing else), as UTF-8; None on a bad escape or bytes.
+fn percent_decode(s: &str) -> Option<String> {
+    let mut out = Vec::with_capacity(s.len());
+    let mut bytes = s.bytes();
+    while let Some(b) = bytes.next() {
+        out.push(if b == b'%' {
+            let mut hex = || char::from(bytes.next()?).to_digit(16);
+            (hex()? * 16 + hex()?) as u8
+        } else {
+            b
+        });
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The response to a `pack:` request (see [`pack_file`]): cached for good, since a URL names one
+/// runner's pack; errors carry only their status.
+fn pack_response(
+    file: Result<(Vec<u8>, &'static str), tauri::http::StatusCode>,
+) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, header};
+    let builder = Response::builder().header(header::X_CONTENT_TYPE_OPTIONS, "nosniff");
+    match file {
+        Ok((body, mime)) => builder
+            .header(header::CONTENT_TYPE, mime)
+            .header(header::CACHE_CONTROL, "max-age=31536000, immutable")
+            .body(body),
+        Err(status) => builder
+            .status(status)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body(status.canonical_reason().unwrap_or_default().into()),
+    }
+    .expect("static headers are valid")
+}
+
 /// Async: network I/O only, never the keyring.
 #[tauri::command]
 async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
@@ -1024,6 +1192,15 @@ pub fn run() {
             }));
             Ok(())
         })
+        // Pack images (`packImageUrl` in `src/ipc.ts`), read on the blocking pool.
+        .register_asynchronous_uri_scheme_protocol("pack", |ctx, request, responder| {
+            let app = ctx.app_handle().clone();
+            let path = request.uri().path().to_owned();
+            tauri::async_runtime::spawn_blocking(move || {
+                let state = app.state::<AppState>();
+                responder.respond(pack_response(pack_file(&state.runner, &path)));
+            });
+        })
         .invoke_handler(tauri::generate_handler![
             list_rooms,
             delete_room,
@@ -1039,6 +1216,11 @@ pub fn run() {
             set_slot_pack,
             get_chat,
             send_chat,
+            get_pack_ui,
+            get_pack_state,
+            click_item,
+            click_section,
+            reset_overrides,
             resolve_room_page
         ])
         .run(tauri::generate_context!())
@@ -2173,7 +2355,7 @@ mod tests {
         let resolve = || -> Vec<(String, String)> {
             slot_packs(&config, &r, &catalog)
                 .into_iter()
-                .map(|(name, p)| (name, p.variant))
+                .map(|(name, p)| (name, p.pack.variant))
                 .collect()
         };
         let got = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
@@ -2240,9 +2422,16 @@ mod tests {
         let variant = || {
             slot_packs(&config, &file.rooms[0], &catalog)
                 .remove("Alice")
-                .map(|p| p.variant)
+                .map(|p| p.pack.variant)
         };
         assert_eq!(variant().as_deref(), Some("standard"));
+
+        // Overrides saved before a pack switch survive it.
+        let pins = slots::Overrides {
+            sections: [("Loc/Sec".to_owned(), 1)].into(),
+            ..Default::default()
+        };
+        slots::save_overrides(&config, "SEED", "Alice", "minipack", &pins).unwrap();
 
         let alt = SlotChoice::Pack {
             uid: "minipack".into(),
@@ -2250,8 +2439,20 @@ mod tests {
         };
         save_slot_pack(&config, &file, "Alice", &alt.clone().into()).unwrap();
         assert_eq!(variant().as_deref(), Some("alt"));
+        // The runner gets them, and its saves land in the same file.
+        let slot = slot_packs(&config, &file.rooms[0], &catalog)
+            .remove("Alice")
+            .unwrap();
+        assert_eq!(slot.overrides, pins);
+        (slot.save)(&slots::Overrides::default());
+        assert!(slots::load_overrides(&config, "SEED", "Alice", "minipack").is_empty());
+        slots::save_overrides(&config, "SEED", "Alice", "minipack", &pins).unwrap();
         // A relaunch reads the same file.
         assert_eq!(slots::load(&config, "SEED", "Alice"), alt.into());
+        assert_eq!(
+            slots::load_overrides(&config, "SEED", "Alice", "minipack"),
+            pins
+        );
 
         save_slot_pack(&config, &file, "Alice", &PackChoice::None).unwrap();
         assert_eq!(variant(), None);
@@ -2355,5 +2556,123 @@ mod tests {
             assert_eq!(PackChoice::from(got), want);
         }
         assert!(serde_json::from_value::<SlotChoice>(json!("auto")).is_err());
+    }
+
+    /// What `packImageUrl` + `convertFileSrc` build: the slot encoded, then the whole path
+    /// (both `encodeURIComponent`; encoding every non-alphanumeric byte decodes the same).
+    fn pack_url(runner: u64, slot: &str, file: &str) -> String {
+        let enc = |s: &str| {
+            s.bytes()
+                .map(|b| match b {
+                    b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => char::from(b).to_string(),
+                    _ => format!("%{b:02X}"),
+                })
+                .collect::<String>()
+        };
+        format!("/{}", enc(&format!("{runner}/{}/{file}", enc(slot))))
+    }
+
+    #[tokio::test]
+    async fn pack_scheme_serves_only_images_of_your_slots_in_the_current_runner() {
+        use crate::pack::tests::{minipack_entries, temp_zip};
+        use tauri::http::StatusCode;
+        let png = b"\x89PNG fake".to_vec();
+        let mut entries = minipack_entries("Minipack-v1");
+        entries.push(("Minipack-v1/images/a b.png".into(), png.clone()));
+        entries.push(("Minipack-v1/images/notes.txt".into(), b"text".to_vec()));
+        let zip = temp_zip("pack-scheme", &entries);
+        let pack = Pack::open(&zip).unwrap();
+        let (me, other) = ("Al/ice é", "Bob");
+        let room = Room {
+            server: "127.0.0.1:1".into(),
+            my_slots: vec![me.into()],
+            slots: [me, other]
+                .iter()
+                .zip(1..)
+                .map(|(name, slot)| ProbeSlot {
+                    slot,
+                    name: (*name).into(),
+                    game: "Pokémon Minipack".into(),
+                })
+                .collect(),
+            ..room("a", false)
+        };
+        let packs = [me, other]
+            .map(|n| (n.to_owned(), SlotPack::from(pack.clone())))
+            .into();
+        let runner = RoomRunner::start(&room, "", &temp_dir("pack-scheme-cache"), packs);
+        let id = runner.id();
+        let state = Mutex::new(Some(runner));
+        let get = |path: &str| pack_file(&state, path);
+
+        let ok = Ok((png.clone(), "image/png"));
+        assert_eq!(get(&pack_url(id, me, "images/a b.png")), ok);
+        assert_eq!(
+            get(&pack_url(id, me, "/images/A B.PNG")),
+            ok,
+            "zip case, leading /"
+        );
+        let not_found = Err(StatusCode::NOT_FOUND);
+        for (runner, slot, file) in [
+            (id + 1, me, "images/a b.png"),     // stale runner
+            (id, other, "images/a b.png"),      // another player's slot
+            (id, "Nobody", "images/a b.png"),   // not in the room
+            (id, "Al", "ice é/images/a b.png"), // slot left unencoded is another slot
+            (id, me, "images/notes.txt"),       // not an image
+            (id, me, "manifest.json"),
+            (id, me, "../images/a b.png"),
+            (id, me, "//etc/passwd.png"),
+            (id, me, "images/missing.png"),
+        ] {
+            assert_eq!(
+                get(&pack_url(runner, slot, file)),
+                not_found,
+                "{slot} {file}"
+            );
+        }
+        let bad = Err(StatusCode::BAD_REQUEST);
+        for path in [
+            "",
+            "/",
+            "/1%2",
+            "/1%zz",
+            "/%FF",
+            "/x%2Fa%2Fb.png",
+            "/1%2Fa.png",
+        ] {
+            assert_eq!(get(path), bad, "{path}");
+        }
+        assert_eq!(
+            get(&format!("/{id}%2F%25ZZ%2Fa.png")),
+            bad,
+            "bad slot escape"
+        );
+
+        state.lock().unwrap().take();
+        assert_eq!(
+            get(&pack_url(id, me, "images/a b.png")),
+            not_found,
+            "no room"
+        );
+        std::fs::remove_file(&zip).unwrap();
+    }
+
+    #[test]
+    fn pack_responses_say_nothing_but_their_status() {
+        use tauri::http::{StatusCode, header};
+        let ok = pack_response(Ok((vec![1, 2], "image/gif")));
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(ok.headers()[header::CONTENT_TYPE], "image/gif");
+        assert!(
+            ok.headers()[header::CACHE_CONTROL]
+                .to_str()
+                .unwrap()
+                .contains("immutable")
+        );
+        assert_eq!(ok.body(), &[1, 2]);
+        let gone = pack_response(Err(StatusCode::NOT_FOUND));
+        assert_eq!(gone.status(), StatusCode::NOT_FOUND);
+        assert_eq!(gone.body(), b"Not Found");
+        assert_eq!(gone.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     }
 }

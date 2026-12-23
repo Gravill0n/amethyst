@@ -4,8 +4,9 @@
 
 mod common;
 
-use amethyst::dump::Dump;
-use common::{SHOWN, diff_report, fixture};
+use amethyst::dump::{Dump, UiExpected};
+use common::{SHOWN, diff_report, fixture, ui_diff_report};
+use serde_json::json;
 
 fn parity(point: &str) {
     if let Some(report) = common::parity_report("emerald", &common::emerald_pack(), point) {
@@ -29,6 +30,36 @@ fn parity_mid() {
 #[ignore = "needs AMETHYST_EMERALD_PACK"]
 fn parity_near_goal() {
     parity("near_goal");
+}
+
+/// Pins compared by [`ui_parity`] (on the maps our UI shows), so a dropped map fails it.
+const UI_PINS: usize = 2959;
+
+fn ui_parity(point: &str) {
+    let (report, pins) =
+        common::ui_parity_report("emerald", &common::emerald_pack(), "standard", point);
+    if let Some(report) = report {
+        panic!("{point}: {report}");
+    }
+    assert_eq!(pins, UI_PINS, "{point}: pins compared");
+}
+
+#[test]
+#[ignore = "needs AMETHYST_EMERALD_PACK"]
+fn ui_parity_start() {
+    ui_parity("start");
+}
+
+#[test]
+#[ignore = "needs AMETHYST_EMERALD_PACK"]
+fn ui_parity_mid() {
+    ui_parity("mid");
+}
+
+#[test]
+#[ignore = "needs AMETHYST_EMERALD_PACK"]
+fn ui_parity_near_goal() {
+    ui_parity("near_goal");
 }
 
 #[test]
@@ -83,4 +114,26 @@ fn diff_report_shows_at_most_fifty_lines() {
     assert_eq!(report.lines().count(), 1 + SHOWN + 1);
     assert!(report.starts_with(&format!("{n} of {n} codes differ\n")));
     assert!(report.ends_with(&format!("... and {} more", n - SHOWN)));
+}
+
+#[test]
+fn ui_diff_report_names_the_map_location_and_both_pin_values() {
+    let expected: UiExpected =
+        serde_json::from_str(&fixture("emerald", "mid.ui.expected.json")).unwrap();
+    assert_eq!(ui_diff_report(&expected, &expected), None);
+
+    let mut ours = expected.clone();
+    let pin = &mut ours.pins.as_mut().unwrap()["pins"]["rt_104"][3];
+    let before = pin.clone();
+    pin[1] = json!(if before[1] == json!(1) { 2 } else { 1 });
+    let after = pin.clone();
+
+    let report = ui_diff_report(&ours, &expected).unwrap();
+    let lines: Vec<&str> = report.lines().collect();
+    assert!(lines[0].starts_with("1 of "), "{report}");
+    assert_eq!(
+        lines[1],
+        format!("pin rt_104#3: ours {after} vs poptracker {before}")
+    );
+    assert!(lines[1].contains(before[0].as_str().unwrap()));
 }

@@ -1,7 +1,7 @@
 // IPC contract with the Rust side (src-tauri/src/{rooms,room}.rs, ap/slot.rs).
 // Fields are snake_case and enums are serde-tagged `{kind, detail}`, exactly as Rust serialises them.
 // Commands: https://v2.tauri.app/develop/calling-rust/  Events: https://v2.tauri.app/develop/calling-frontend/
-import { invoke } from "@tauri-apps/api/core";
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { z } from "zod";
 
@@ -252,6 +252,105 @@ export const WebTrackerError = z.enum([
 ]);
 export type WebTrackerError = z.infer<typeof WebTrackerError>;
 
+/** packui.rs `PackUi`: a slot pack's static UI, rebuilt only when its `rev` changes. */
+const Shape = z.enum(["rect", "diamond", "trapezoid"]).nullable();
+export const PackUi = z.object({
+	rev: z.int(),
+	/** The first of `tracker_default`, `tracker_horizontal`, `tracker_vertical` the pack has. */
+	root: z.string().nullable(),
+	/** `settings_popup` when the pack has it. */
+	settings: z.string().nullable(),
+	/** Raw PopTracker layouts reachable from `root` and `settings`, by key. */
+	layouts: z.record(z.string(), z.unknown()),
+	smooth: z.object({ items: z.boolean(), maps: z.boolean() }),
+	/** `settings.json` `disabled_image_filter` (default `grey`): what `@disabled` stands for. */
+	disabled_filter: z.string(),
+	maps: z.record(
+		z.string(),
+		z.object({
+			img: z.string(),
+			location_size: z.int(),
+			location_border_thickness: z.int(),
+			location_shape: Shape,
+		}),
+	),
+	/** Per map, its pins with the map's defaults applied. */
+	pins: z.record(
+		z.string(),
+		z.array(
+			z.object({
+				location: z.string(),
+				x: z.int(),
+				y: z.int(),
+				size: z.int(),
+				border: z.int(),
+				shape: Shape,
+			}),
+		),
+	),
+	/** By location ID; `sections` index is what `clickSection` takes. */
+	locations: z.record(
+		z.string(),
+		z.object({
+			name: z.string(),
+			sections: z.array(
+				z.object({
+					name: z.string(),
+					count: z.int(),
+					hosted: z.array(z.string()),
+					img: z.string().nullable(),
+					opened_img: z.string().nullable(),
+					overlay_bg: z.string().nullable(),
+					/** Index into `PackState.sections` (a `ref` points at its target). */
+					real: z.int(),
+				}),
+			),
+		}),
+	),
+});
+export type PackUi = z.infer<typeof PackUi>;
+
+/** An item as PopTracker shows it; `icon` is `path` or `path:mods`, an empty `overlay` is none. */
+export const ItemUi = z.object({
+	name: z.string(),
+	icon: z.string(),
+	overlay: z.string(),
+	overlay_color: z.string(),
+	overlay_bg: z.string(),
+	overlay_align: z.enum(["left", "center", "right"]),
+	/** 0 or less: that much off the default size. */
+	overlay_font_size: z.int(),
+	overridden: z.boolean(),
+});
+export type ItemUi = z.infer<typeof ItemUi>;
+
+/** `Tracker:UiHint`; apply those with a higher `seq` than the last applied, in order. */
+export const Hint = z.object({
+	seq: z.int(),
+	name: z.string(),
+	value: z.string(),
+});
+export type Hint = z.infer<typeof Hint>;
+
+/** packui.rs `PackState`: a slot pack's dynamic state, per evaluation. */
+export const PackState = z.object({
+	rev: z.int(),
+	/** The `PackUi.rev` it goes with: refetch the UI when it changes. */
+	ui_rev: z.int(),
+	/** By item code. */
+	items: z.record(z.string(), ItemUi),
+	/** Per section index: [available, level, visible, highlight, reach]; levels as rules.rs numbers
+	 * them. `reach` is `Tracker::isReachable`'s rule level, which `level` replaces with Cleared. */
+	sections: z.array(z.tuple([z.int(), z.int(), z.boolean(), z.int(), z.int()])),
+	/** Per map, [state, highlight] aligned with `PackUi.pins`; state −1 is hidden. */
+	pins: z.record(z.string(), z.array(z.tuple([z.int(), z.int()]))),
+	overrides: z.int(),
+	hints: z.array(Hint),
+});
+export type PackState = z.infer<typeof PackState>;
+
+export type ItemButton = "Left" | "Right" | "Middle" | "Back" | "Forward";
+
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
 export type DeleteResult = z.infer<typeof DeleteResult>;
 
@@ -410,4 +509,61 @@ export function resolveRoomPage(
  */
 export function onChat(cb: (e: ChatEvent) => void): Promise<UnlistenFn> {
 	return listen("chat", (e) => cb(ChatEvent.parse(e.payload)));
+}
+
+// Pack UI commands reject with "no active room", "not one of your slots" or "no pack".
+
+/** Null until the slot's pack has evaluated once. */
+export async function getPackUi(name: string): Promise<PackUi | null> {
+	return PackUi.nullable().parse(await invoke("get_pack_ui", { name }));
+}
+
+/** Null before the first evaluation, or while its `rev` is still `since`. */
+export async function getPackState(
+	name: string,
+	since: number | null,
+): Promise<PackState | null> {
+	return PackState.nullable().parse(
+		await invoke("get_pack_state", { name, since }),
+	);
+}
+
+/** A manual click on item `code`, pinned until `resetOverrides`. */
+export async function clickItem(
+	name: string,
+	code: string,
+	button: ItemButton,
+): Promise<void> {
+	await invoke("click_item", { name, code, button });
+}
+
+/** Left clears one chest of section `section` (its index in the location), Right un-clears one. */
+export async function clickSection(
+	name: string,
+	location: string,
+	section: number,
+	button: "Left" | "Right",
+): Promise<void> {
+	await invoke("click_section", { name, location, section, button });
+}
+
+/** Drops the slot's manual overrides and replays its AP data. */
+export async function resetOverrides(name: string): Promise<void> {
+	await invoke("reset_overrides", { name });
+}
+
+/**
+ * A pack image of `runner`'s (`Overview.runner`) slot `slot`, served by the `pack:` scheme
+ * (`pack_file` in src-tauri/src/app.rs). `convertFileSrc` encodes the whole path once; the slot is
+ * encoded once more since slot names may hold `/`.
+ */
+export function packImageUrl(
+	runner: number,
+	slot: string,
+	path: string,
+): string {
+	return convertFileSrc(
+		`${runner}/${encodeURIComponent(slot)}/${path}`,
+		"pack",
+	);
 }

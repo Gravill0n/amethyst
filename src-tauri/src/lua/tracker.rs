@@ -13,7 +13,7 @@
 //! `.AccessibilityLevel` re-resolves all access rules ([`rules::compute`]) on the first
 //! read after any item, location or chest change, so changes are batched for free.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use mlua::{
     AppDataRefMut, Function, IntoLua, Lua, MetaMethod, Result, Table, UserData, UserDataMethods,
@@ -22,21 +22,26 @@ use mlua::{
 
 use super::luaitem::{self, LuaItemRef};
 use super::{bind, record_unimplemented, record_used, report_error, stub};
-use crate::engine::{SectionState, Snapshot};
+use crate::engine::{SectionClick, SectionState, Snapshot};
 use crate::pack::Pack;
-use crate::pack::items::{Item, ItemType, parse_items};
-use crate::pack::locations::Locations;
-use crate::pack::rules::{self, AccessibilityLevel, Env, Levels};
+use crate::pack::items::{Action, Item, ItemPin, ItemType, parse_items};
+use crate::pack::locations::{Locations, MapDef};
+use crate::pack::rules::{self, AccessibilityLevel, Env, Levels, PinSection, Visibility};
+use crate::packui::{Hint, ItemUi, next_rev};
 
 /// Tracker data of one Lua state (stored as app data).
 struct TrackerState {
     pack: Pack,
     items: Vec<Item>,
+    /// Lowercased code → the JSON items that can provide it, in load order (codes never change).
+    providers: HashMap<String, Vec<usize>>,
     /// Composite toggles and their left/right part items (indices into `items`).
     composites: Vec<(usize, [Option<usize>; 2])>,
     locations: Locations,
     watches: Vec<Watch>,
     levels: Levels,
+    /// Computed with `levels`.
+    visibility: Visibility,
     /// `levels` predate a change.
     stale: bool,
     /// `levels` are being computed (reads meanwhile see `None`).
@@ -58,7 +63,18 @@ struct TrackerState {
     frame_handlers: Vec<Handler>,
     /// `ScriptHost:AddOnLocationSectionChangedHandler` handlers, in registration order.
     section_handlers: Vec<Handler>,
+    /// `Tracker:AddLayouts` layouts by key, raw JSON; a later key replaces the earlier one.
+    layouts: serde_json::Map<String, serde_json::Value>,
+    /// `Tracker:AddMaps` maps by name; a later name replaces the earlier one.
+    maps: BTreeMap<String, MapDef>,
+    /// Bumped by `AddLayouts`, `AddMaps` and `AddLocations`.
+    ui_rev: u64,
+    /// The last [`MAX_HINTS`] `Tracker:UiHint` calls, oldest first.
+    hints: VecDeque<Hint>,
 }
+
+/// `Tracker:UiHint` calls kept for the renderer.
+const MAX_HINTS: usize = 64;
 
 /// A JSON item (index into `TrackerState::items`) or a LuaItem (index in [`luaitem`]).
 #[derive(Clone, Copy, PartialEq)]
@@ -99,10 +115,12 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     lua.set_app_data(TrackerState {
         pack,
         items: Vec::new(),
+        providers: HashMap::new(),
         composites: Vec::new(),
         locations: Locations::default(),
         watches: Vec::new(),
         levels: Levels::default(),
+        visibility: Visibility::default(),
         stale: true,
         updating: false,
         bulk_update: false,
@@ -113,6 +131,10 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
         bulk_sections: Vec::new(),
         frame_handlers: Vec::new(),
         section_handlers: Vec::new(),
+        layouts: serde_json::Map::new(),
+        maps: BTreeMap::new(),
+        ui_rev: 0,
+        hints: VecDeque::new(),
     });
     luaitem::install(lua)?;
     let g = lua.globals();
@@ -138,24 +160,14 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
     let api = |key, f| bind(lua, &tracker, "Tracker", key, f);
     api("AddItems", lua.create_function(add_items)?)?;
     api("AddLocations", lua.create_function(add_locations)?)?;
-    // UI only: nothing to evaluate in M0.
-    api(
-        "AddMaps",
-        lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
-    )?;
-    api(
-        "AddLayouts",
-        lua.create_function(|_, _: Variadic<Value>| Ok(true))?,
-    )?;
+    api("AddMaps", lua.create_function(add_maps)?)?;
+    api("AddLayouts", lua.create_function(add_layouts)?)?;
     // PopTracker asks the user before opening an https link; we never open links.
     api(
         "OpenLink",
         lua.create_function(|_, _: Variadic<Value>| Ok(false))?,
     )?;
-    api(
-        "UiHint",
-        lua.create_function(|_, _: Variadic<Value>| Ok(()))?,
-    )?;
+    api("UiHint", lua.create_function(ui_hint)?)?;
     api(
         "ProviderCountForCode",
         lua.create_function(|lua, (_, code): (Value, String)| Ok(provider_count(lua, &code)))?,
@@ -175,12 +187,12 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
                     _ => Ok(Value::Nil),
                 };
             }
-            let item = st.items.iter().position(|i| i.can_provide(&code));
             drop(st);
-            if let Some(i) = item {
-                return ItemRef(i).into_lua(lua);
+            match find_item(lua, &code) {
+                Some(ItemKey::Json(i)) => ItemRef(i).into_lua(lua),
+                Some(ItemKey::Lua(i)) => LuaItemRef(i).into_lua(lua),
+                None => Ok(Value::Nil),
             }
-            luaitem::find(lua, &code).map(LuaItemRef).into_lua(lua)
         })?,
     )?;
     let script_host: Table = g.get("ScriptHost")?;
@@ -198,6 +210,35 @@ pub fn install(lua: &Lua, pack: Pack) -> Result<()> {
             add_handler(&mut state(lua).section_handlers, name, callback)
         })?,
     )
+}
+
+/// PopTracker 0.35.4 `Tracker::UiHint` (tracker.cpp:674-677): kept for the renderer, which
+/// applies them like `TrackerView` (trackerview.cpp:795-801, 936-960). `seq` is process-wide, so
+/// it keeps growing across a reset's fresh engine.
+fn ui_hint(lua: &Lua, (_, name, value): (Value, String, String)) -> Result<()> {
+    let known = matches!(name.as_str(), "ActivateTab" | "reset")
+        || name.starts_with("Zoom ")
+        || name.starts_with("Pan ");
+    if !known {
+        record_unimplemented(lua, &format!("Tracker:UiHint {name}"));
+    }
+    let mut st = state(lua);
+    if st.hints.len() == MAX_HINTS {
+        st.hints.pop_front();
+    }
+    let seq = next_rev();
+    st.hints.push_back(Hint { seq, name, value });
+    Ok(())
+}
+
+/// The kept `Tracker:UiHint` calls, oldest first.
+pub fn hints(lua: &Lua) -> Vec<Hint> {
+    state(lua).hints.iter().cloned().collect()
+}
+
+/// Replaces the kept `Tracker:UiHint` calls (a reset keeps the old engine's).
+pub fn set_hints(lua: &Lua, hints: Vec<Hint>) {
+    state(lua).hints = hints.into();
 }
 
 /// Replaces any handler of the same name (appending it); returns the name.
@@ -356,11 +397,13 @@ fn state(lua: &Lua) -> AppDataRefMut<'_, TrackerState> {
 /// JSON items first, then LuaItems (tracker.cpp:571-617). LuaItem callbacks may use
 /// the tracker, so no state borrow is held across them.
 fn provider_count(lua: &Lua, code: &str) -> i64 {
-    let json: i64 = state(lua)
-        .items
-        .iter()
-        .map(|i| i.provider_count(code))
-        .sum();
+    let json: i64 = {
+        let st = state(lua);
+        json_providers(&st, code)
+            .iter()
+            .map(|&i| st.items[i].provider_count(code))
+            .sum()
+    };
     json + luaitem::provider_count(lua, code)
 }
 
@@ -369,6 +412,149 @@ fn can_provide(lua: &Lua, key: ItemKey, code: &str) -> bool {
         ItemKey::Json(i) => state(lua).items[i].can_provide(code),
         ItemKey::Lua(i) => luaitem::can_provide(lua, i, code),
     }
+}
+
+/// The JSON items that can provide `code` (ASCII case-insensitive), in load order.
+fn json_providers<'a>(st: &'a TrackerState, code: &str) -> &'a [usize] {
+    st.providers
+        .get(&code.to_ascii_lowercase())
+        .map_or(&[], Vec::as_slice)
+}
+
+/// The codes `item` is indexed under: its own, then its stages' (a composite's stages are
+/// its parts' codes).
+fn provided_codes(item: &Item) -> impl Iterator<Item = &String> {
+    let stages = (item.stages.iter()).filter(|_| item.kind != ItemType::CompositeToggle);
+    item.codes.iter().chain(stages.flat_map(|s| &s.codes))
+}
+
+/// The key a manual pin on the JSON item `code` finds is saved under: the item's first
+/// declared code that finds it, so every code of one item gives one key.
+pub fn pin_key(lua: &Lua, code: &str) -> Option<String> {
+    let ItemKey::Json(i) = find_item(lua, code)? else {
+        return None;
+    };
+    let st = state(lua);
+    provided_codes(&st.items[i])
+        .find(|c| json_providers(&st, c).first() == Some(&i))
+        .cloned()
+}
+
+/// Whether pins on codes `a` and `b` set the same JSON item, or a composite and one of its
+/// parts (each pushes its state to the other, so only the latest click may stay pinned).
+pub fn pins_overlap(lua: &Lua, a: &str, b: &str) -> bool {
+    let (Some(ItemKey::Json(a)), Some(ItemKey::Json(b))) = (find_item(lua, a), find_item(lua, b))
+    else {
+        return false;
+    };
+    a == b
+        || (state(lua).composites.iter()).any(|(c, parts)| {
+            (*c == a && parts.contains(&Some(b))) || (*c == b && parts.contains(&Some(a)))
+        })
+}
+
+/// The item a non-`@` code finds (`FindObjectForCode`, `getItemByCode`): the first
+/// JSON item that can provide it, else the first LuaItem.
+fn find_item(lua: &Lua, code: &str) -> Option<ItemKey> {
+    let json = json_providers(&state(lua), code).first().copied();
+    json.map(ItemKey::Json)
+        .or_else(|| luaitem::find(lua, code).map(ItemKey::Lua))
+}
+
+/// A manual click on the item `code` finds (`Tracker::changeItemState`, tracker.cpp:948-979).
+/// A JSON item changes like a Lua write (logic goes stale, composites follow, watches fire)
+/// and its state after that is returned to pin, with its [`pin_key`]. A LuaItem only gets its
+/// click callback.
+pub fn click_item(lua: &Lua, code: &str, action: Action) -> Option<(String, ItemPin)> {
+    match find_item(lua, code)? {
+        ItemKey::Json(i) => {
+            if !state(lua).items[i].change_state(action) {
+                return None;
+            }
+            on_change(lua, i);
+            let pin = state(lua).items[i].pin();
+            Some((pin_key(lua, code)?, pin))
+        }
+        ItemKey::Lua(i) => {
+            luaitem::click(lua, i, action);
+            None
+        }
+    }
+}
+
+/// A manual click on section `index` of location ID `loc` (`MapTooltip::MakeLocationIcon`,
+/// maptooltip.cpp:246-270). The first location with that exact ID is used and a `ref` acts on the
+/// section it points to. With `clear_as_group`, each hosted item gets Primary (`clear`)
+/// or Secondary first. Then the section clears or un-clears a chest: logic goes stale and
+/// section handlers fire.
+pub fn click_section(lua: &Lua, loc: &str, index: usize, clear: bool) -> SectionClick {
+    let mut out = SectionClick::default();
+    let Some((real, group, hosted)) = ({
+        let st = state(lua);
+        let locs = &st.locations;
+        locs.locations.iter().find(|l| l.id == loc).and_then(|l| {
+            let real = locs.real_section(*l.sections.get(index)?)?;
+            let s = &locs.sections[real];
+            Some((real, s.clear_as_group, s.hosted_items.clone()))
+        })
+    }) else {
+        return out;
+    };
+    if group {
+        let action = if clear {
+            Action::Primary
+        } else {
+            Action::Secondary
+        };
+        out.items.extend(
+            hosted
+                .iter()
+                .filter_map(|code| click_item(lua, code, action)),
+        );
+    }
+    let changed = {
+        let mut st = state(lua);
+        let changed = st.locations.sections[real].click(clear);
+        st.stale |= changed;
+        changed
+    };
+    if changed {
+        section_changed(lua, real);
+        let st = state(lua);
+        let s = &st.locations.sections[real];
+        out.section = Some((s.full_id.clone(), s.cleared()));
+    }
+    out
+}
+
+/// Re-applies a manual item pin to the JSON item `code` finds, like a Lua write (watches
+/// fire). `None` if no JSON item has `code`, else whether the state changed.
+pub fn apply_item_pin(lua: &Lua, code: &str, pin: ItemPin) -> Option<bool> {
+    let ItemKey::Json(i) = find_item(lua, code)? else {
+        return None;
+    };
+    let changed = state(lua).items[i].set_pin(pin);
+    if changed {
+        on_change(lua, i);
+    }
+    Some(changed)
+}
+
+/// Re-applies a manual section pin (`cleared` chests) to the section `full_id` names, like a
+/// Lua `.AvailableChestCount` write. `None` if there is no such section, else whether it changed.
+pub fn apply_section_pin(lua: &Lua, full_id: &str, cleared: i64) -> Option<bool> {
+    let changed = {
+        let mut st = state(lua);
+        let idx = st.locations.find_section(full_id)?;
+        let s = &mut st.locations.sections[idx];
+        let changed = s.set_available_chest_count(s.item_count - cleared);
+        st.stale |= changed;
+        changed.then_some(idx)
+    };
+    if let Some(idx) = changed {
+        section_changed(lua, idx);
+    }
+    Some(changed.is_some())
 }
 
 /// LuaItem `i` changed (its `onChange`, tracker.cpp:1210-1227): logic goes stale and its
@@ -385,7 +571,7 @@ pub(super) fn lua_item_changed(lua: &Lua, i: usize) {
     }
 }
 
-/// Recomputes the access levels if something changed since the last computation.
+/// Recomputes the access levels and visibility if something changed since the last computation.
 pub fn fresh_levels(lua: &Lua) {
     let locs = {
         let mut st = state(lua);
@@ -398,15 +584,15 @@ pub fn fresh_levels(lua: &Lua) {
         // ponytail: snapshot so rule funcs can use the tracker meanwhile; Rc the locations if this shows in profiles.
         st.locations.clone()
     };
-    let levels = rules::compute(
-        &locs,
-        &mut LuaEnv {
-            lua,
-            memo: HashMap::new(),
-        },
-    );
+    let mut env = LuaEnv {
+        lua,
+        memo: HashMap::new(),
+    };
+    let levels = rules::compute(&locs, &mut env);
+    state(lua).levels = levels;
+    let visibility = rules::compute_visibility(&locs, &mut env);
     let mut st = state(lua);
-    st.levels = levels;
+    st.visibility = visibility;
     st.updating = false;
 }
 
@@ -473,6 +659,13 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
             for item in items {
                 let idx = {
                     let mut st = state(lua);
+                    let idx = st.items.len();
+                    for code in provided_codes(&item) {
+                        let list = st.providers.entry(code.clone()).or_default();
+                        if list.last() != Some(&idx) {
+                            list.push(idx);
+                        }
+                    }
                     st.items.push(item);
                     st.stale = true;
                     st.items.len() - 1
@@ -491,7 +684,10 @@ fn add_items(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
 fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
     let json = state(lua).pack.read_json(&path);
     let added = json.and_then(|j| state(lua).locations.add_json(&j));
-    state(lua).stale = true;
+    let mut st = state(lua);
+    st.stale = true;
+    st.ui_rev += 1;
+    drop(st);
     match added {
         Ok(unsupported) => {
             for key in unsupported {
@@ -504,6 +700,76 @@ fn add_locations(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
             Ok(false)
         }
     }
+}
+
+/// PopTracker 0.35.4 `Tracker::AddMaps` (tracker.cpp:478-503): an array of maps, each
+/// replacing the map of the same name; entries without a string `name` are skipped.
+fn add_maps(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
+    let json = state(lua).pack.read_json(&path);
+    let Ok(serde_json::Value::Array(maps)) = json else {
+        eprintln!("Tracker:AddMaps({path}) failed: not a readable JSON array");
+        return Ok(false);
+    };
+    let mut st = state(lua);
+    for map in &maps {
+        match map["name"].as_str() {
+            Some(name) if map.is_object() => {
+                st.maps.insert(name.to_owned(), MapDef::from_json(map));
+            }
+            _ => eprintln!("Tracker:AddMaps({path}): bad map"),
+        }
+    }
+    st.ui_rev += 1;
+    Ok(true)
+}
+
+/// PopTracker 0.35.4 `Tracker::AddLayouts` (tracker.cpp:505-538): an object of layouts,
+/// each replacing the layout of the same key; non-object values are skipped. A legacy
+/// `{"layouts": {...}}` file is unwrapped, a legacy broadcast layout becomes
+/// `tracker_broadcast`.
+fn add_layouts(lua: &Lua, (_, path): (Value, String)) -> Result<bool> {
+    let json = state(lua).pack.read_json(&path);
+    let Ok(serde_json::Value::Object(mut layouts)) = json else {
+        eprintln!("Tracker:AddLayouts({path}) failed: not a readable JSON object");
+        return Ok(false);
+    };
+    if let Some(serde_json::Value::Object(inner)) = layouts.get("layouts") {
+        layouts = inner.clone();
+    } else if layouts.get("type").is_some_and(|t| t.is_string())
+        && layouts
+            .get("content")
+            .is_some_and(|c| c.is_array() || c.is_object())
+    {
+        layouts = serde_json::Map::from_iter([(
+            "tracker_broadcast".to_owned(),
+            serde_json::Value::Object(layouts),
+        )]);
+    }
+    let mut st = state(lua);
+    for (key, layout) in layouts {
+        if !layout.is_object() {
+            eprintln!("Tracker:AddLayouts({path}): bad layout {key}");
+            continue;
+        }
+        st.layouts.insert(key, layout);
+    }
+    st.ui_rev += 1;
+    Ok(true)
+}
+
+/// Layouts added so far, by key (raw JSON, in first-added order).
+pub fn layouts(lua: &Lua) -> serde_json::Map<String, serde_json::Value> {
+    state(lua).layouts.clone()
+}
+
+/// Maps added so far, by name.
+pub fn maps(lua: &Lua) -> BTreeMap<String, MapDef> {
+    state(lua).maps.clone()
+}
+
+/// Revision of the layouts, maps and locations; changes on every add.
+pub fn ui_rev(lua: &Lua) -> u64 {
+    state(lua).ui_rev
 }
 
 /// Replaces any watch of the same name; returns the name.
@@ -727,6 +993,7 @@ impl UserData for ItemRef {
                     "MinCount" => Ok(Value::Integer(item.min_count)),
                     "MaxCount" => Ok(Value::Integer(item.max_count)),
                     "Increment" => Ok(Value::Integer(item.increment)),
+                    "Decrement" => Ok(Value::Integer(item.decrement)),
                     "Type" => Err(item.kind.as_str().to_owned()),
                     "BadgeText" => Err(item.badge_text.clone()),
                     "BadgeTextColor" => Err(item.badge_text_color.clone()),
@@ -786,6 +1053,10 @@ impl UserData for ItemRef {
                     }
                     "Increment" => {
                         state(lua).items[this.0].increment = number(value)?;
+                        false
+                    }
+                    "Decrement" => {
+                        state(lua).items[this.0].decrement = number(value)?;
                         false
                     }
                     // Overlay changes emit `onChange` too, so they fire watches.
@@ -961,6 +1232,126 @@ pub fn snapshot(lua: &Lua) -> Snapshot {
     snap
 }
 
+/// Whether section `idx` is shown (`Tracker::isVisible(loc, sec)`).
+pub fn section_visible(lua: &Lua, idx: usize) -> bool {
+    fresh_levels(lua);
+    let st = state(lua);
+    st.visibility.section(&st.locations, idx)
+}
+
+/// The pin state of map location `ml` of location `loc` (`CalculateLocationState`).
+pub fn pin_state(lua: &Lua, loc: usize, ml: usize) -> i8 {
+    match pin_sections(lua, loc, ml) {
+        Some(secs) => rules::pin_state(&secs),
+        None => -1,
+    }
+}
+
+/// The pin highlight of map location `ml` of location `loc` (`CalculateLocationHighlight`).
+pub fn location_highlight(lua: &Lua, loc: usize, ml: usize) -> i64 {
+    pin_sections(lua, loc, ml).map_or(0, |secs| rules::pin_highlight(&secs))
+}
+
+/// [`pin_state`] and [`location_highlight`] in one pass.
+pub fn pin_view(lua: &Lua, loc: usize, ml: usize) -> (i8, i64) {
+    match pin_sections(lua, loc, ml) {
+        Some(secs) => (rules::pin_state(&secs), rules::pin_highlight(&secs)),
+        None => (-1, 0),
+    }
+}
+
+/// The loaded locations and sections.
+pub fn locations(lua: &Lua) -> Locations {
+    state(lua).locations.clone()
+}
+
+/// `Tracker::isReachable(loc, sec)` (tracker.cpp:1162-1168): the rule level of the section
+/// `idx` shows (its `ref` target), never `Cleared`. The popover colours section names by it.
+pub fn section_reach(lua: &Lua, idx: usize) -> AccessibilityLevel {
+    fresh_levels(lua);
+    let st = state(lua);
+    (st.locations.real_section(idx)).map_or(AccessibilityLevel::None, |r| st.levels.section(r))
+}
+
+/// Every section, by index: its Lua state, whether it shows, and its `Highlight`.
+pub fn section_views(lua: &Lua) -> Vec<(SectionState, bool, i64)> {
+    fresh_levels(lua);
+    let n = state(lua).locations.sections.len();
+    (0..n)
+        .map(|i| {
+            let s = section_state(lua, i);
+            let st = state(lua);
+            let visible = st.visibility.section(&st.locations, i);
+            (s, visible, st.highlights.get(&i).copied().unwrap_or(0))
+        })
+        .collect()
+}
+
+/// What the item a layout code finds shows (`Tracker::getItemByCode`, then
+/// `TrackerView::updateItem`); `None` if no item provides `code`.
+pub fn item_ui(lua: &Lua, code: &str) -> Option<ItemUi> {
+    match find_item(lua, code)? {
+        ItemKey::Json(i) => {
+            let st = state(lua);
+            let item = &st.items[i];
+            let mut ui = ItemUi {
+                name: item.name.clone(),
+                icon: item.icon(),
+                overlay: item.badge_text.clone(),
+                overlay_color: item.badge_text_color.clone(),
+                overlay_bg: item.overlay_background.clone(),
+                overlay_align: item.overlay_align.clone(),
+                overlay_font_size: item.overlay_font_size,
+                overridden: false,
+            };
+            ui.show_count(item.acquired_count(), item.max_count);
+            Some(ui)
+        }
+        ItemKey::Lua(i) => Some(luaitem::ui(lua, i)),
+    }
+}
+
+/// The sections pin `ml` of `loc` reads, or `None` when the pin is hidden. An unresolved
+/// `ref` (a blank section) is left out. (PopTracker looks the location up by ID, which is
+/// `loc` itself: duplicate IDs are renamed at load.)
+fn pin_sections(lua: &Lua, loc: usize, ml: usize) -> Option<Vec<PinSection>> {
+    fresh_levels(lua);
+    let reals: Vec<usize> = {
+        let st = state(lua);
+        if !st.visibility.map_location(loc, ml) {
+            return None;
+        }
+        let locs = &st.locations;
+        locs.locations[loc]
+            .sections
+            .iter()
+            .filter_map(|&s| locs.real_section(s))
+            .collect()
+    };
+    let secs = reals.into_iter().map(|r| {
+        let codes = state(lua).locations.sections[r].hosted_items.clone();
+        // `getItemByCode(code).getType() != NONE`: some JSON item or LuaItem provides it.
+        let hosted = codes
+            .iter()
+            .filter(|c| {
+                !json_providers(&state(lua), c).is_empty() || luaitem::find(lua, c).is_some()
+            })
+            .map(|c| provider_count(lua, c) != 0)
+            .collect();
+        let st = state(lua);
+        let s = &st.locations.sections[r];
+        PinSection {
+            visible: st.visibility.sections.get(r).copied().unwrap_or(true),
+            cleared: s.available_chest_count() <= 0,
+            item_count: s.item_count,
+            hosted,
+            level: st.levels.section(r),
+            highlight: st.highlights.get(&r).copied().unwrap_or(0),
+        }
+    });
+    Some(secs.collect())
+}
+
 /// Number of `ScriptHost:AddWatchForCode` watches.
 pub fn watch_count(lua: &Lua) -> usize {
     state(lua).watches.len()
@@ -988,6 +1379,51 @@ mod items {
             .unwrap();
         assert!(ok);
         lua
+    }
+
+    #[test]
+    fn ui_hints_are_kept_in_order_capped_and_unknown_names_logged_once() {
+        let lua = minipack_state();
+        lua.load(
+            r#"Tracker:UiHint("ActivateTab", "Cave")
+               Tracker:UiHint("Zoom Overworld", 2.5)
+               Tracker:UiHint("Pan Overworld[1]", "100,100")
+               Tracker:UiHint("reset", "")
+               Tracker:UiHint("Flash", "x")
+               Tracker:UiHint("Flash", "y")"#,
+        )
+        .exec()
+        .unwrap();
+        let got = hints(&lua);
+        let names: Vec<_> = got
+            .iter()
+            .map(|h| (h.name.as_str(), h.value.as_str()))
+            .collect();
+        assert_eq!(
+            names,
+            [
+                ("ActivateTab", "Cave"),
+                ("Zoom Overworld", "2.5"),
+                ("Pan Overworld[1]", "100,100"),
+                ("reset", ""),
+                ("Flash", "x"),
+                ("Flash", "y"),
+            ]
+        );
+        assert!(got.windows(2).all(|w| w[0].seq < w[1].seq));
+        let unimplemented = api_usage(&lua).unimplemented;
+        let hint_names: Vec<_> = (unimplemented.iter())
+            .filter(|n| n.starts_with("Tracker:UiHint"))
+            .collect();
+        assert_eq!(hint_names, ["Tracker:UiHint Flash"]);
+
+        lua.load(r#"for i = 1, 100 do Tracker:UiHint("ActivateTab", tostring(i)) end"#)
+            .exec()
+            .unwrap();
+        let got = hints(&lua);
+        assert_eq!(got.len(), MAX_HINTS);
+        assert_eq!(got[0].value, "37");
+        assert_eq!(got[63].value, "100");
     }
 
     #[test]
@@ -1473,6 +1909,98 @@ mod items {
             .unwrap();
         assert_eq!(n, 0);
     }
+
+    // tracker.cpp:948-979 (changeItemState): the item a code finds changes like a Lua
+    // write, so watches fire and logic goes stale; the result is the state to pin.
+    #[test]
+    fn click_item_fires_watches_marks_logic_stale_and_returns_the_pin() {
+        let lua = minipack_state();
+        lua.load(r#"fired = 0; ScriptHost:AddWatchForCode("w", "sword", function() fired = fired + 1 end)"#)
+            .exec()
+            .unwrap();
+        fresh_levels(&lua);
+        let pin = click_item(&lua, "SWORD", Action::Primary);
+        assert_eq!(
+            pin,
+            Some((
+                "sword".to_owned(),
+                ItemPin {
+                    active: true,
+                    stage: 0,
+                    count: 0
+                }
+            )),
+            "keyed by the item's declared code"
+        );
+        assert!(state(&lua).stale);
+        assert_eq!(
+            click_item(&lua, "sword", Action::Primary),
+            None,
+            "no change, no pin"
+        );
+        assert_eq!(click_item(&lua, "nope", Action::Primary), None);
+        let fired: i64 = lua.globals().get("fired").unwrap();
+        assert_eq!(fired, 1);
+        assert_eq!(provider_count(&lua, "sword"), 1);
+    }
+
+    // jsonitem.cpp:348-358 plus tracker.cpp:215-247: a composite click drives its parts.
+    #[test]
+    fn click_composite_drives_its_parts() {
+        let lua = typed_state();
+        let (_, pin) = click_item(&lua, "grab", Action::Primary).unwrap();
+        assert_eq!((pin.active, pin.stage), (true, 3), "right part starts on");
+        assert_eq!(
+            click_item(&lua, "grab", Action::Secondary).unwrap().1.stage,
+            1
+        );
+        let (l, r): (bool, bool) = lua
+            .load(r#"return Tracker:FindObjectForCode("l_grab").Active, Tracker:FindObjectForCode("r_grab").Active"#)
+            .eval()
+            .unwrap();
+        assert_eq!((l, r), (true, false));
+        assert_eq!(click_item(&lua, "marker", Action::Primary), None, "static");
+    }
+
+    // luaitem.cpp:257-298: right/back → OnRightClickFunc, middle → OnMiddleClickFunc,
+    // left/forward → OnLeftClickFunc, each with the item; errors are logged. Not pinned.
+    #[test]
+    fn click_lua_item_calls_its_click_funcs() {
+        let lua = minipack_state();
+        lua.load(
+            r#"
+            log = {}
+            local i = ScriptHost:CreateLuaItem()
+            i.Name = "L"
+            i.PotentialCodes = {"lua"}
+            i.OnLeftClickFunc = function(self) table.insert(log, "left " .. self.Name) end
+            i.OnRightClickFunc = function(self) table.insert(log, "right") end
+            i.OnMiddleClickFunc = function(self) error("boom") end
+            local quiet = ScriptHost:CreateLuaItem()
+            quiet.PotentialCodes = {"quiet"}
+            "#,
+        )
+        .exec()
+        .unwrap();
+        for a in [
+            Action::Primary,
+            Action::Next,
+            Action::Secondary,
+            Action::Prev,
+            Action::Toggle,
+        ] {
+            assert_eq!(click_item(&lua, "lua", a), None);
+        }
+        assert_eq!(click_item(&lua, "quiet", Action::Primary), None);
+        let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
+        assert_eq!(log, "left L,left L,right,right");
+        let errors = crate::lua::script_errors(&lua);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with("Error calling Item:onMiddleClick:"),
+            "{errors:?}"
+        );
+    }
 }
 
 #[cfg(test)]
@@ -1839,5 +2367,283 @@ mod locations {
             .eval()
             .unwrap();
         assert!(!ok);
+    }
+
+    /// The ID of the location `path` finds.
+    fn loc(lua: &Lua, path: &str) -> String {
+        let st = state(lua);
+        st.locations.locations[st.locations.find_location(path).unwrap()]
+            .id
+            .clone()
+    }
+
+    // maptooltip.cpp:246-270 and locationsection.cpp:153-173: a click on a `ref` section
+    // clears or un-clears one chest of the real one; handlers fire and logic goes stale.
+    #[test]
+    fn click_section_clears_one_chest_of_the_real_section() {
+        let lua = minipack_state();
+        lua.load(
+            r#"log = {}
+            ScriptHost:AddOnLocationSectionChangedHandler("h", function(s)
+                table.insert(log, s.FullID .. "=" .. s.AvailableChestCount)
+            end)"#,
+        )
+        .exec()
+        .unwrap();
+        fresh_levels(&lua);
+        let town = loc(&lua, "Overworld/Town");
+        let id = "Overworld/Cave/Chest".to_owned();
+        let c = click_section(&lua, &town, 0, true);
+        assert_eq!(c.section, Some((id.clone(), 1)));
+        assert!(c.items.is_empty());
+        assert!(state(&lua).stale);
+        click_section(&lua, &town, 0, true);
+        click_section(&lua, &town, 0, true);
+        assert_eq!(
+            click_section(&lua, &town, 0, true),
+            SectionClick::default(),
+            "all cleared"
+        );
+        assert_eq!(
+            click_section(&lua, &town, 0, false).section,
+            Some((id.clone(), 2))
+        );
+        assert_eq!(
+            click_section(&lua, &town, 1, true),
+            SectionClick::default(),
+            "unresolved ref"
+        );
+        assert_eq!(click_section(&lua, &town, 9, true), SectionClick::default());
+        let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
+        assert_eq!(log, format!("{id}=2,{id}=1,{id}=0,{id}=1"));
+    }
+
+    // maptooltip.cpp:255-262 with a JSON hosted item: the click pins its final state
+    // alongside the whole group's cleared count.
+    #[test]
+    fn click_clear_as_group_section_pins_hosted_json_items() {
+        let lua = minipack_state();
+        lua.load(r#"assert(Tracker:AddLocations("locations/group.json"))"#)
+            .exec()
+            .unwrap();
+        let altar = loc(&lua, "Altar");
+        let id = "Altar/Offering".to_owned();
+        let on = ItemPin {
+            active: true,
+            stage: 0,
+            count: 0,
+        };
+        let off = ItemPin {
+            active: false,
+            ..on
+        };
+        assert_eq!(
+            click_section(&lua, &altar, 0, true),
+            SectionClick {
+                items: vec![("sword".into(), on)],
+                section: Some((id.clone(), 2)),
+            }
+        );
+        assert_eq!(provider_count(&lua, "sword"), 1);
+        assert_eq!(
+            click_section(&lua, &altar, 0, false),
+            SectionClick {
+                items: vec![("sword".into(), off)],
+                section: Some((id, 0)),
+            }
+        );
+    }
+
+    // maptooltip.cpp:255-262: with clear_as_group the hosted items get Primary (clear) or
+    // Secondary (un-clear) first; locationsection.cpp:156,167 then clear all chests at once.
+    #[test]
+    fn click_clear_as_group_section_clicks_hosted_items() {
+        let lua = minipack_state();
+        lua.load(
+            r#"log = {}
+            local a = ScriptHost:CreateLuaItem()
+            a.PotentialCodes = {"boss_a"}
+            a.OnLeftClickFunc = function() table.insert(log, "a left") end
+            a.OnRightClickFunc = function() table.insert(log, "a right") end"#,
+        )
+        .exec()
+        .unwrap();
+        let cave = loc(&lua, "Overworld/Cave");
+        assert_eq!(
+            click_section(&lua, &cave, 1, true),
+            SectionClick::default(),
+            "no chests"
+        );
+        click_section(&lua, &cave, 1, false);
+        let log: String = lua.load("return table.concat(log, ',')").eval().unwrap();
+        assert_eq!(log, "a left,a right");
+
+        let chest = state(&lua).locations.find_section("Cave/Chest").unwrap();
+        let mut s = state(&lua).locations.sections[chest].clone();
+        s.clear_as_group = true;
+        assert!(s.click(true));
+        assert_eq!(s.cleared(), s.item_count);
+        assert!(s.click(false));
+        assert_eq!(s.cleared(), 0);
+    }
+}
+
+#[cfg(test)]
+mod ui {
+    use super::*;
+    use crate::engine::PackEngine;
+    use crate::pack::locations::Shape;
+    use std::path::PathBuf;
+
+    fn minipack() -> PackEngine {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
+        PackEngine::load(Pack::open(&dir).unwrap()).unwrap()
+    }
+
+    fn eval<T: mlua::FromLuaMulti>(lua: &Lua, code: &str) -> T {
+        lua.load(code).eval().unwrap()
+    }
+
+    #[test]
+    fn init_merges_layouts_and_replaces_maps_by_name() {
+        let e = minipack();
+        let layouts = layouts(e.lua());
+        let keys: Vec<_> = layouts.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["tracker_default", "shared_items", "settings_popup"]);
+        assert_eq!(layouts["tracker_default"]["type"], "container");
+        let maps = maps(e.lua());
+        assert_eq!(maps.keys().collect::<Vec<_>>(), ["inset", "world"]);
+        assert_eq!(
+            maps["world"],
+            MapDef {
+                img: "images/world.png".into(),
+                location_size: 24,
+                location_border_thickness: 2,
+                location_shape: Shape::Diamond,
+            }
+        );
+        assert_eq!(
+            maps["inset"],
+            MapDef {
+                img: "images/inset2.png".into(),
+                location_size: 40,
+                location_border_thickness: 8,
+                location_shape: Shape::Unspecified,
+            }
+        );
+    }
+
+    // locations/map.json: Map/Hut has a pin restricted to sword+bow and a force-hidden one.
+    #[test]
+    fn pins_follow_visibility_rules_chests_and_highlights() {
+        let e = minipack();
+        let hut = state(e.lua()).locations.find_location("Map/Hut").unwrap();
+        assert_eq!(e.pin_state(hut, 0), -1, "restricted: needs sword and bow");
+        let _: () = eval(
+            e.lua(),
+            r#"Tracker:FindObjectForCode("sword").Active = true
+            Tracker:FindObjectForCode("bow").Active = true
+            Tracker:FindObjectForCode("@Map/Hut/Bed").Highlight = Highlight.Priority"#,
+        );
+        assert_eq!(e.pin_state(hut, 0), 1);
+        assert_eq!(e.location_highlight(hut, 0), 3);
+        assert_eq!(e.pin_state(hut, 1), -1, "an empty force rule always hides");
+        assert_eq!(e.location_highlight(hut, 1), 0);
+        let _: () = eval(
+            e.lua(),
+            r#"Tracker:FindObjectForCode("@Map/Hut/Pot").AvailableChestCount = 0
+            Tracker:FindObjectForCode("@Map/Hut/Bed").AvailableChestCount = 0"#,
+        );
+        assert_eq!(e.pin_state(hut, 0), 0);
+        assert_eq!(e.location_highlight(hut, 0), 0);
+    }
+
+    #[test]
+    fn section_visibility_follows_inherited_rules() {
+        let e = minipack();
+        let st = state(e.lua());
+        let chest = st.locations.find_section("Overworld/Cave/Chest").unwrap();
+        let town = st.locations.locations[st.locations.find_location("Overworld/Town").unwrap()]
+            .sections[0];
+        drop(st);
+        assert!(!e.section_visible(chest), "Overworld needs map_on");
+        assert!(
+            !e.section_visible(town),
+            "inherited, and its ref target is hidden too"
+        );
+    }
+
+    #[test]
+    fn watch_swaps_a_layout_and_bumps_ui_rev() {
+        let e = minipack();
+        let rev = ui_rev(e.lua());
+        let _: () = eval(
+            e.lua(),
+            r#"Tracker:FindObjectForCode("sword").Active = true"#,
+        );
+        assert!(ui_rev(e.lua()) > rev);
+        let layouts = layouts(e.lua());
+        assert_eq!(layouts["tracker_default"]["type"], "tabbed");
+        assert_eq!(layouts.len(), 3, "other keys kept");
+    }
+
+    #[test]
+    fn add_maps_layouts_and_locations_bump_ui_rev() {
+        let e = minipack();
+        for call in [
+            r#"Tracker:AddMaps("maps/maps.json")"#,
+            r#"Tracker:AddLayouts("layouts/swap.json")"#,
+            r#"Tracker:AddLocations("locations/commented.jsonc")"#,
+        ] {
+            let rev = ui_rev(e.lua());
+            assert!(eval::<bool>(e.lua(), &format!("return {call}")), "{call}");
+            assert!(ui_rev(e.lua()) > rev, "{call}");
+        }
+    }
+
+    #[test]
+    fn bad_layout_and_map_files_return_false() {
+        let e = minipack();
+        let (rev, errors) = (ui_rev(e.lua()), e.errors());
+        for call in [
+            r#"Tracker:AddLayouts("layouts/broken.json")"#,
+            r#"Tracker:AddLayouts("layouts/nope.json")"#,
+            r#"Tracker:AddLayouts("maps/maps.json")"#,
+            r#"Tracker:AddMaps("layouts/swap.json")"#,
+            r#"Tracker:AddMaps("maps/nope.json")"#,
+        ] {
+            assert!(!eval::<bool>(e.lua(), &format!("return {call}")), "{call}");
+        }
+        assert_eq!(ui_rev(e.lua()), rev);
+        assert_eq!(layouts(e.lua())["tracker_default"]["type"], "container");
+        assert_eq!(e.errors(), errors, "logged, not script errors");
+    }
+
+    #[test]
+    fn legacy_layouts_wrapper_and_broadcast_layout() {
+        let lua = crate::lua::new_state().unwrap();
+        let pack = crate::engine::temp_pack("legacy-layouts", "");
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-legacy-layouts-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("wrapped.json"),
+            r#"{"layouts": {"tracker_default": {"type": "array"}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("broadcast.json"),
+            r#"{"type": "array", "content": []}"#,
+        )
+        .unwrap();
+        install(&lua, pack).unwrap();
+        let _: () = eval(
+            &lua,
+            r#"assert(Tracker:AddLayouts("wrapped.json"))
+            assert(Tracker:AddLayouts("broadcast.json"))"#,
+        );
+        let keys: Vec<_> = layouts(&lua).keys().cloned().collect();
+        assert_eq!(keys, ["tracker_default", "tracker_broadcast"]);
     }
 }

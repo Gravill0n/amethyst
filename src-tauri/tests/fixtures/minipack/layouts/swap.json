@@ -1,0 +1,6 @@
+{
+  "tracker_default": {
+    "type": "tabbed",
+    "tabs": [{ "title": "Items", "content": { "type": "layout", "key": "shared_items" } }]
+  }
+}
