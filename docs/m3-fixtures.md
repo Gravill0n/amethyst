@@ -158,3 +158,24 @@ to the `ui-codes` counts:
 jq '[.ui.sections[], .ui.locations[]] | map(select(. == null)) | length' $F/<point>.ui.expected.json
 jq '.ui.sections | length, (.ui.locations | length)' $F/<point>.ui.expected.json
 ```
+
+## Session log (2026-12-23)
+
+One sitting, the server restarted between packs (Emerald, then Platinum, then
+Celeste), per-point commands exactly as in m0-fixtures.md (Emerald) and
+m2-fixtures.md (Platinum, Celeste), checked against those docs before sending.
+Patched PopTracker v0.35.4 (`pins.patch`), Archipelago 0.6.8 server, Emerald
+2.1.1 / Platinum 2.2.1 / Celeste 2.1.3.
+
+| Pack | Points | Sections | Locations | Pins (= map locations) | nulls |
+|---|---|---|---|---|---|
+| Emerald | start, mid, near_goal | 6950 | 4304 | 2959 | 0 |
+| Platinum | start, mid, near_goal | 5432 | 2996 | 2520 | 0 |
+| Celeste | start, mid, near_goal | 6260 | 3902 | 3899 | 0 |
+
+- Smoke check (Emerald start): one `AMETHYST_PINS` line per idle point, 2959 pins.
+- Every re-recorded `<point>.expected.json` and `datapackage.json` came out
+  byte-identical to the M2 recording. The `.jsonl` transcripts differ only in the
+  `RoomInfo` time and, for Platinum, the order of some single-key `Retrieved`
+  replies; the three M2 parity tests stay at 0 diffs on them.
+- `server.log` was deleted after the sitting.
