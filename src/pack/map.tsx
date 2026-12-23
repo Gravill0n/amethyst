@@ -26,6 +26,17 @@ import {
 import { LocationPopover, type SectionButton } from "./popover.tsx";
 
 export type Pin = PackUi["pins"][string][number];
+
+/** Each pin as `location#n`, n counting that location's earlier pins on the map: unlike an
+ * index, a new UI can't point it at another location. */
+export function pinIds(pins: Pin[]): string[] {
+	const count = new Map<string, number>();
+	return pins.map((p) => {
+		const n = count.get(p.location) ?? 0;
+		count.set(p.location, n + 1);
+		return `${p.location}#${n}`;
+	});
+}
 type Pt = [number, number];
 
 /** `drawRectGlow` & co. reach this many screen px past the pin. */
@@ -222,8 +233,8 @@ export function MapView({
 	sizes.current = { natural, box };
 	// The press being dragged: where it started, and whether it moved past SLOP.
 	const drag = useRef<{ x: number; y: number; z: Zoom; moved: boolean }>(null);
-	// The pin whose popover is open, by index in `ui.pins[name]`.
-	const [opened, setOpened] = useState<number | null>(null);
+	// The pin whose popover is open, by its `pinIds` id.
+	const [opened, setOpened] = useState<string | null>(null);
 	const pinRefs = useRef<(SVGGElement | null)[]>([]);
 
 	useEffect(() => {
@@ -292,20 +303,21 @@ export function MapView({
 		store.set(id, next);
 	}
 	const u = v && box ? v.w / box.w : 1;
+	const ids = pinIds(ui.pins[name] ?? []);
 	// `state.pins` is aligned with the UI of its `ui_rev`: none while the other UI is shown.
 	const pins = (ui.rev === state.ui_rev ? (ui.pins[name] ?? []) : [])
 		.map((pin, i) => {
 			const [st, hl] = state.pins[name]?.[i] ?? [-1, 0];
-			return { pin, i, st, hl };
+			return { pin, i, id: ids[i], st, hl };
 		})
 		.filter(({ st }) => st !== -1);
-	const key = (i: number) => (e: KeyboardEvent) => {
+	const key = (id: string) => (e: KeyboardEvent) => {
 		if (e.key !== "Enter" && e.key !== " ") return;
 		e.preventDefault();
-		setOpened(i);
+		setOpened(id);
 	};
-	const close = (i: number) => {
-		setOpened((o) => (o === i ? null : o));
+	const close = (id: string) => {
+		setOpened((o) => (o === id ? null : o));
 		// Back to the pin, unless the click that closed it focused something else.
 		const a = document.activeElement;
 		if (
@@ -314,9 +326,10 @@ export function MapView({
 			a === ref.current ||
 			a.closest("[popover]")
 		)
-			pinRefs.current[i]?.focus();
+			pinRefs.current[ids.indexOf(id)]?.focus();
 	};
-	const openPin = opened === null ? undefined : ui.pins[name]?.[opened];
+	const openAt = opened === null ? -1 : ids.indexOf(opened);
+	const openPin = ui.pins[name]?.[openAt];
 	return (
 		<>
 			{/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls */}
@@ -379,7 +392,7 @@ export function MapView({
 								/>
 							);
 						})}
-						{pins.map(({ pin, i, st }) => {
+						{pins.map(({ pin, i, id, st }) => {
 							const g = pinGeometry(pin, v.base, u);
 							const colors = pinColors(st);
 							const uniform = colors.every((x) => x === colors[0]);
@@ -398,8 +411,8 @@ export function MapView({
 									ref={(el) => {
 										pinRefs.current[i] = el;
 									}}
-									onClick={() => setOpened(i)}
-									onKeyDown={key(i)}
+									onClick={() => setOpened(id)}
+									onKeyDown={key(id)}
 								>
 									<polygon points={points(g.outer)} fill="#000" />
 									{uniform ? (
@@ -432,7 +445,7 @@ export function MapView({
 					img={img}
 					click={click}
 					section={section}
-					anchor={() => pinRefs.current[opened]?.getBoundingClientRect()}
+					anchor={() => pinRefs.current[openAt]?.getBoundingClientRect()}
 					onClose={() => close(opened)}
 				/>
 			)}
