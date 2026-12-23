@@ -72,8 +72,10 @@ are never committed.
 ## The UI codes chunk
 
 `amethyst-dev ui-codes` loads the pack in our engine and prints a Lua chunk with
-two globals, in our load order, a duplicate ID kept only at its first place (the
-one `Tracker:FindObjectForCode` finds):
+two globals, in our load order. A location whose ID is already taken is renamed
+`ID[n]` at load, as PopTracker does (`src/core/tracker.cpp:426-455`), so IDs are
+unique; an ID that still repeats (a section full ID) is kept only at its first place
+(the one `Tracker:FindObjectForCode` finds):
 
 - `AMETHYST_UI_SECTIONS`: every section full ID (`Location/Child/Section`);
 - `AMETHYST_UI_LOCATIONS`: every location ID.
@@ -179,3 +181,9 @@ Patched PopTracker v0.35.4 (`pins.patch`), Archipelago 0.6.8 server, Emerald
   `RoomInfo` time and, for Platinum, the order of some single-key `Retrieved`
   replies; the three M2 parity tests stay at 0 diffs on them.
 - `server.log` was deleted after the sitting.
+- These dumps were made before duplicate location IDs were renamed (`ID[n]`). Celeste
+  has 8 such locations (4 IDs under both "Everything Summary" and "Room Summary"), so
+  `ui-codes` now prints 6268 sections and 3910 locations for it; the recorded
+  `AMETHYST_UI` lines lack those 8 `[1]` locations and their sections. Their pins and
+  visibility are in the `AMETHYST_PINS` dump, which `ui_parity` checks. Re-record
+  Celeste to cover their section levels too.

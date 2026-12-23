@@ -200,6 +200,8 @@ impl Locations {
         } else {
             format!("{parent_id}/{name}")
         };
+        // A taken ID becomes `ID[n]` (tracker.cpp:426-455); children still use `id`.
+        let own_id = self.free_id(&id);
         let access = combine_rules(&j["access_rules"], parent_access);
         let visibility = combine_rules(&j["visibility_rules"], parent_visibility);
         let imgs = inherit_imgs(j, parent_imgs);
@@ -215,7 +217,7 @@ impl Locations {
             let sec_imgs = inherit_imgs(s, imgs);
             sections.push(self.sections.len());
             self.sections.push(Section {
-                full_id: format!("{id}/{sec_name}"),
+                full_id: format!("{own_id}/{sec_name}"),
                 name: sec_name,
                 item_count: s["item_count"].as_i64().unwrap_or(default_count),
                 hosted_items,
@@ -230,7 +232,7 @@ impl Locations {
             });
         }
         self.locations.push(Location {
-            id: id.clone(),
+            id: own_id,
             name,
             access_rules: parse_rules(&access),
             visibility_rules: parse_rules(&visibility),
@@ -244,6 +246,19 @@ impl Locations {
             sections,
         });
         self.add_node(&j["children"], &id, &access, &visibility, imgs, unsupported);
+    }
+
+    /// `id`, or if a loaded location has it, `id[n]` with the lowest `n` no loaded location has.
+    // ponytail: linear scans, O(n²) over a pack's locations; fine at a few thousand.
+    fn free_id(&self, id: &str) -> String {
+        let taken = |c: &str| self.locations.iter().any(|l| l.id == c);
+        if !taken(id) {
+            return id.to_owned();
+        }
+        (1..)
+            .map(|n| format!("{id}[{n}]"))
+            .find(|c| !taken(c))
+            .unwrap()
     }
 
     /// Location by exact ID, else (PopTracker's partial match) by name when `id` has no
@@ -531,6 +546,29 @@ mod tests {
             sec(&locs, "Overworld/Cave/\u{200b}Inner/\u{200b}Item").full_id,
             "Overworld/Cave/\u{200b}Inner/\u{200b}Item"
         );
+    }
+
+    /// PopTracker 0.35.4 (`Tracker::AddLocations`, tracker.cpp:426-455) renames a location whose
+    /// ID is taken to `ID[n]`, lowest free `n`, and its sections follow. Children are named
+    /// from the original ID, so they may be renamed in turn.
+    #[test]
+    fn duplicate_location_ids_are_renamed_with_a_free_index() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/fixtures/minipack/locations/duplicate.json"
+        );
+        let mut locs = Locations::default();
+        locs.add_json(&serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap())
+            .unwrap();
+        let ids: Vec<_> = locs.locations.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(ids, ["Dup", "Dup/Kid", "Dup[1]", "Dup[2]", "Dup/Kid[1]"]);
+        let secs: Vec<_> = locs.sections.iter().map(|s| s.full_id.as_str()).collect();
+        assert_eq!(
+            secs,
+            ["Dup/S", "Dup/Kid/K", "Dup[1]/S", "Dup[2]/S", "Dup/Kid[1]/K"]
+        );
+        assert_eq!(locs.find_section("Dup[2]/S"), Some(3));
+        assert_eq!(locs.locations[3].name, "Dup");
     }
 
     #[test]

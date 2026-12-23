@@ -1276,9 +1276,9 @@ pub fn item_ui(lua: &Lua, code: &str) -> Option<ItemUi> {
     }
 }
 
-/// The sections pin `ml` of `loc` reads, or `None` when the pin is hidden. Like PopTracker,
-/// the location is looked up by ID, so a duplicate ID shows the first one's sections, and
-/// an unresolved `ref` (a blank section) is left out.
+/// The sections pin `ml` of `loc` reads, or `None` when the pin is hidden. An unresolved
+/// `ref` (a blank section) is left out. (PopTracker looks the location up by ID, which is
+/// `loc` itself: duplicate IDs are renamed at load.)
 fn pin_sections(lua: &Lua, loc: usize, ml: usize) -> Option<Vec<PinSection>> {
     fresh_levels(lua);
     let reals: Vec<usize> = {
@@ -1287,9 +1287,7 @@ fn pin_sections(lua: &Lua, loc: usize, ml: usize) -> Option<Vec<PinSection>> {
             return None;
         }
         let locs = &st.locations;
-        let id = &locs.locations[loc].id;
-        let first = locs.locations.iter().position(|l| &l.id == id)?;
-        locs.locations[first]
+        locs.locations[loc]
             .sections
             .iter()
             .filter_map(|&s| locs.real_section(s))

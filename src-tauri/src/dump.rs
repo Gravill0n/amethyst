@@ -529,15 +529,16 @@ some noise
     fn ui_codes_lists_every_section_and_location_once_in_load_order() {
         let e = engine();
         let (once, counts) = ui_codes(&e);
-        // Loading a file again duplicates every ID; the first copy stays, in place.
+        // Loading a file again renames its locations to `ID[1]` (tracker.cpp:426-455): new IDs,
+        // listed after the first ones.
         e.lua()
             .load(r#"Tracker:AddLocations("locations/map.json")"#)
             .exec()
             .unwrap();
         let (chunk, again) = ui_codes(&e);
-        assert_eq!(chunk, once);
-        assert_eq!(again[..2], counts[..2]);
-        assert!(again[2] > counts[2], "map locations count duplicates");
+        assert!(chunk.starts_with(once.split("}\n").next().unwrap()));
+        assert!(chunk.contains("[1]"), "{chunk}");
+        assert!(again.iter().zip(counts).all(|(a, c)| *a > c));
 
         let locs = crate::lua::tracker::locations(e.lua());
         let first = |ids: Vec<&String>| {
@@ -556,7 +557,7 @@ some noise
         let got: (Vec<String>, Vec<String>) =
             eval(&e, "return AMETHYST_UI_SECTIONS, AMETHYST_UI_LOCATIONS");
         assert_eq!(got, (secs.clone(), ls.clone()));
-        assert_eq!(counts[..2], [secs.len(), ls.len()]);
+        assert_eq!(again[..2], [secs.len(), ls.len()]);
     }
 
     #[test]
