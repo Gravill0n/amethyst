@@ -14,7 +14,11 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Session shape | One big multiworld, many of your slots | One room config → N slot connections |
 | Slots shown | **Everyone** in the room from M1: your slots get full tracking, others are status-only | Room-wide picture from day one |
 | Room setup | Paste host:port (+ password) and one known slot name → app lists all room slots → tick yours | AP only reveals the player list after a successful `Connect` |
-| Manual items | Pack items are clickable; clicks are overrides on top of AP data, saved per slot | Some packs need options AP doesn't send |
+| Manual items | Pack items and location chests are clickable as in PopTracker; a click pins the final state (one pin per item), saved per seed, slot and pack uid; "Reset to AP data" replays the slot's engine, no reconnect | Some packs need options AP doesn't send (decided in M3) |
+| Pack images | A `pack:` URI scheme serves the current pack's images through `Pack::read_bytes` | Same trust boundary as pack loading; no copy on disk (decided in M3) |
+| Pack UI updates | One `PackUi` + `PackState` snapshot per evaluation on the engine thread; the Tracker tab pulls it on overview events, gated by revision | No new event, popover consistent with pins (decided in M3) |
+| Map zoom/pan | PopTracker's `mapwidget.cpp` semantics, kept per map instance; the pack's `ActivateTab`/`Zoom`/`Pan`/`reset` hints applied in order | Packs drive the view (Celeste) (decided in M3) |
+| Pin parity | Lua UI dumps plus a patched PopTracker (`AmethystPins()`) as oracle, diffed by `ui_parity_*` tests | Pin state and visibility aren't exposed to Lua (decided in M3) |
 | Overview | Sortable table, one row per slot, your slots pinned on top; columns Player, Game, Connection, Checks, Status, Last item sent; room chat beside it (read + send) | Scales to 30+ slots |
 | Rooms | Several rooms saved, one active (connected) at a time | Simple switching, bounded connections |
 | Languages | English + French via Paraglide from M1 | Public release, no retrofit later |
@@ -106,7 +110,7 @@ Measured against the three target packs (E = Emerald, P = Platinum, C = Celeste)
 | Enums | — | `AccessibilityLevel.*` (P), `Highlight.*` (P,C), `ImageReference:FromPackRelativePath` (P) | — |
 | Items | `toggle`, `progressive` | `consumable`, `static`, `progressive_toggle` (P), `composite_toggle` (C), `LuaItem` | `toggle_badged` |
 | Rules | AND `,` / OR list, `$func\|args`, `[]`, `{}`, `@loc/section` | `^$func` (P: 246, C: 745) | — |
-| Layouts (M3) | — | `array`, `itemgrid`, `group`, `dock`, `tabbed`, `map`, `layout`, `container`, `item`, `canvas` | — |
+| Layouts (M3) | — | `array`, `itemgrid`, `group`, `dock`, `tabbed`, `map`, `layout`, `container`, `item`, `canvas` — done in M3, with `visibility_rules`, `restrict_visibility_rules`, `force_invisibility_rules` and `UiHint` `ActivateTab`/`Zoom`/`Pan`/`reset` | `tracker_broadcast`, `recentpins`, `text`, layout `class`, other hints |
 | M2 extras | — | JSONC, zip packs (case-insensitive entries), `PopVersion`, `AutoTracker:GetConnectionState`, nested `LOCATION_MAPPING` entries (PMD EoS), nil watch callbacks | `JsonItem` `SetOverlay*`, `IgnoreUserInput` (logged stubs) |
 | Lua stdlib | Lua 5.3 (as PopTracker 0.35.4): `string`, `table` | `math` (incl. `random`), `require` | `io`, `os`, `debug` — none of the targets use them → sandbox can drop them |
 
@@ -144,6 +148,8 @@ Each milestone ends with something runnable.
 - **Done when:** every target game with a pack matches PopTracker results; the others show the "no logic" view.
 
 ### M3 — Pack UI (items + maps)
+**Status:** done (2026-12-23, branch feat/m3-pack-ui) — `ui_parity` 0 diffs for all three packs at 3 points, and the live side-by-side with PopTracker matched for Emerald, Platinum and both Celeste variants, see docs/m3-report.md
+
 - Per-slot tab rendering the pack's `tracker_default` layout: item grids, maps, location pins coloured by accessibility.
 - Location popover: sections, chest counts, rule-derived status.
 - Manual clicks on items (left/right/middle, as in PopTracker) and on location sections; saved per slot, with
