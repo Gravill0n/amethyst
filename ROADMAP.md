@@ -20,6 +20,7 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Map zoom/pan | PopTracker's `mapwidget.cpp` semantics, kept per map instance; the pack's `ActivateTab`/`Zoom`/`Pan`/`reset` hints applied in order | Packs drive the view (Celeste) (decided in M3) |
 | Pin parity | Lua UI dumps plus a patched PopTracker (`AmethystPins()`) as oracle, diffed by `ui_parity_*` tests | Pin state and visibility aren't exposed to Lua (decided in M3) |
 | Overview | Sortable table, one row per slot, your slots pinned on top; columns Player, Game, Connection, Checks, Status, Last item sent; room chat beside it (read + send) | Scales to 30+ slots |
+| Overview filter + stuck | Filter All / With checks in logic / Stuck, kept in localStorage like the sort. A slot is stuck when it is yours, its pack is Ready with 0 in logic, its goal is not done and locations are left (`room::is_stuck`, in Rust) | M5's "Game unstuck" reuses the same rule (decided in M4) |
 | Rooms | Several rooms saved, one active (connected) at a time | Simple switching, bounded connections |
 | Languages | English + French via Paraglide from M1 | Public release, no retrofit later |
 | Platforms | Linux + Windows (macOS later) | No Apple signing cost for v1 |
@@ -27,7 +28,7 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Room passwords | OS keyring (`keyring` crate: Secret Service / Credential Manager); `rooms.json` holds no secrets | Passwords never on disk in plain text (decided in M1) |
 | Transport security | A room with a password and a bare `host:port` connects over `wss` only; plain `ws` needs an explicit `ws://` | The password never falls back to cleartext (decided in the M1 review) |
 | Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
-| Hints | Read **and request** (`!hint <item>` / `!hint_location`) from the app | One place to manage hints |
+| Hints | Read **and request** from the app. Rows come from data storage (`_read_hints_{team}_{slot}`, read by your full connections, both directions); `!hint <item>` / `!hint_location <location>` go out on the requesting slot's own connection, after Rust checks the exact name and points ≥ cost | One place to manage hints; the `NoText` text reply is lost, so the hint row and the points are the success signal (decided in M4) |
 | Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
 | Packs folder | `AMETHYST_PACKS_DIR`, else PopTracker's default folders; folders and zips; auto-matched per slot by game name, overridable per slot (saved per seed + slot) | No settings UI before M6 (decided in M2) |
 | In logic | Missing locations whose best section is `Normal`; overview column + a slot page with items, missing locations and levels, pack and variant chooser | Sequence break / Inspect shown on the slot page only (decided in M2) |
@@ -87,6 +88,8 @@ AP server ◄──┤ ApClient × N slots                                      
   come from the WebHost tracker API (about a minute behind); goal status still comes from data storage.
 - **Chat:** exactly one of your connections per room drops `NoText` and receives PrintJSON; it also sends
   `Say` (chat and `!` commands). "Last item sent" comes from the `ItemSend` lines it sees.
+  Hint requests are the exception: `!hint` / `!hint_location` go out on the requesting slot's own
+  connection, which keeps `NoText` (the server's text reply is not received; the new hint row is).
 - **One Lua state per slot** — packs use globals; two slots of the same game must not collide.
 - **Slot save file** = manual item overrides + pack id/variant, keyed by room seed + slot. Survives restarts.
 - **Pack auto-selection:** slot `game` (from `Connected.slot_info`) ↔ `manifest.json` `game_name`, variant with the `ap` flag.
@@ -157,10 +160,18 @@ Each milestone ends with something runnable.
 - **Done when:** side-by-side with PopTracker, the same pack looks and colours the same for a live slot.
 
 ### M4 — Cross-slot views
+**Status:** built (2026-12-23, branch feat/m4-cross-slot-views) — local server checks passed at the data level (hints equal the server's `!hint` listing for all 8 of your slots; an item and a location hint from a non-chat slot each spent the shown cost, 600 → 479 → 358), see docs/m4-report.md. Pending: a human pass in the real app on the local server, and the live read-only comparison with the WebHost tracker's hints.
 - Overview sort/filter by in-logic checks; **stuck detector** (0 in-logic checks, goal not done).
 - Hint panel across all slots: hints *for* you (where your items sit) and *against* you (what others need from your worlds); found/unfound; filter by slot.
-- **Request hints:** pick a slot + item (autocomplete from the data package) → send `!hint`; show hint points / cost
-  before sending. The room's chat connection (Tracker without `NoText`) already sends `Say` (M1 Phase 7).
+- **Request hints:** pick a slot + item (autocomplete from the data package) → send `!hint`, or a slot + location
+  of its own game → send `!hint_location`; show hint points / cost before sending. Sent on the requesting slot's
+  own connection.
+- **Done when:** on a local copy of the multiworld, the hint panel lists the same hints, for and against each of
+  your slots, with the same found state, as the server's `!hint` output; a `!hint <item>` and a
+  `!hint_location <location>` requested in the app for a slot that is not the chat slot each spend exactly the
+  shown cost and appear in the panel; a slot with 0 checks in logic and its goal not done is flagged as stuck;
+  the in-logic filter and sort work. On the live room, the hint panel matches the WebHost tracker's hints,
+  read-only.
 
 ### M5 — Notifications
 - Desktop notifications (Tauri notification plugin), all on by default:

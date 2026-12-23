@@ -1,9 +1,12 @@
 import { expect, test } from "vitest";
 import type { SlotRow } from "./ipc.ts";
 import {
+	filterRows,
+	loadFilter,
 	loadSort,
 	logicCell,
 	type SortKey,
+	saveFilter,
 	saveSort,
 	sortRows,
 } from "./overview.ts";
@@ -19,6 +22,9 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		goal_status: null,
 		last_sent: null,
 		logic: null,
+		hint_points: null,
+		hint_cost: null,
+		stuck: false,
 		...over,
 	};
 }
@@ -173,6 +179,46 @@ test("sort is saved and restored, defaulting to player ascending", () => {
 	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
 	map.set("overview_sort", "not json");
 	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+});
+
+test("filter keeps all rows, rows with checks in logic, or stuck rows, in order", () => {
+	const ready = (in_logic: number) => ({
+		kind: "Ready" as const,
+		detail: { in_logic, pack: "Emerald AP", errors: 0 },
+	});
+	const all = [
+		row("Ada", { mine: true, logic: ready(3) }),
+		row("Bo", { mine: true, logic: ready(0), stuck: true }),
+		row("Cy", { mine: true, logic: { kind: "NoPack", detail: { errors: 0 } } }),
+		row("Di", { mine: true, logic: ready(1) }),
+		row("Ed"),
+	];
+	expect(names(filterRows(all, "all"))).toEqual([
+		"Ada",
+		"Bo",
+		"Cy",
+		"Di",
+		"Ed",
+	]);
+	expect(names(filterRows(all, "in_logic"))).toEqual(["Ada", "Di"]);
+	expect(names(filterRows(all, "stuck"))).toEqual(["Bo"]);
+});
+
+test("filter is saved and restored, an invalid value falling back to all", () => {
+	const map = new Map<string, string>();
+	const store = {
+		getItem: (k: string) => map.get(k) ?? null,
+		setItem: (k: string, v: string) => void map.set(k, v),
+	};
+	expect(loadFilter(store)).toBe("all");
+	saveFilter("stuck", store);
+	expect(loadFilter(store)).toBe("stuck");
+	saveFilter("in_logic", store);
+	expect(loadFilter(store)).toBe("in_logic");
+	map.set("overview_filter", "bogus");
+	expect(loadFilter(store)).toBe("all");
+	map.set("overview_filter", "toString");
+	expect(loadFilter(store)).toBe("all");
 });
 
 test("each logic kind renders its label", () => {

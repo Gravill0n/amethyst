@@ -11,6 +11,11 @@
 //! every client that `SetNotify`'d that key. Full slots therefore `SetNotify` + `Get` these keys
 //! (see [`Session::watch_client_status`]) and write the answer into the matching roster entry.
 //!
+//! Hints come the same way: `_read_hints_{team}_{slot}` holds a `list[Hint]` of every hint where
+//! the slot finds or receives the item (protocol doc § Get), and `MultiServer.py`
+//! `on_changed_hints` pushes the whole list again as a `SetReply` on every change. Each full slot
+//! watches its own key and keeps the list, named, in [`SlotStatus::hints`].
+//!
 //! The room's one text connection (see [`TextLink`]) also keeps the chat buffer and `last_sent`:
 //! `ItemSend` is broadcast to the whole team (`MultiServer.py` `broadcast_team`), so that one
 //! connection sees every slot's sends.
@@ -28,7 +33,8 @@ use tokio::task::JoinHandle;
 use super::datapackage::GameNames;
 use super::net::{self, NetError};
 use super::print::ChatLine;
-use super::session::{HandlerEvent, Session};
+use super::protocol::Hint;
+use super::session::{HandlerEvent, Session, hints_key};
 use crate::logic::{EngineHandle, LogicReport, Msg, Outgoing};
 use crate::lua::archipelago::SessionInfo;
 
@@ -79,6 +85,37 @@ pub struct SlotStatus {
     /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
     /// packets for it are tagged with.
     pub epoch: u64,
+    /// Every hint where this slot finds or receives the item (full slots), as last read.
+    pub hints: Arc<Vec<HintRow>>,
+    /// The slot's hint points (full slots), as of the last `Connected` or `RoomUpdate`.
+    pub hint_points: i64,
+    /// `RoomInfo.hint_cost` (percent), set at each `Connected` (full slots); see [`hint_cost`].
+    pub hint_cost_pct: i64,
+}
+
+/// A hint's price in points, as MultiServer `get_hint_cost` computes it: `pct` percent of the
+/// slot's `total` locations, truncated, at least 1 (0 when hints are free).
+pub fn hint_cost(pct: i64, total: usize) -> i64 {
+    if pct != 0 {
+        1.max((pct as f64 * 0.01 * total as f64) as i64)
+    } else {
+        0
+    }
+}
+
+/// One hint, named: players from the roster (their number when unknown), the item from the
+/// receiver's game, the location from the finder's game.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HintRow {
+    pub receiving: String,
+    pub finding: String,
+    pub item: String,
+    pub location: String,
+    pub entrance: String,
+    pub found: bool,
+    /// `HintStatus` (see [`Hint`]).
+    pub status: i64,
+    pub item_flags: i64,
 }
 
 /// Every slot's status, keyed by slot name. The caller creates the entries.
@@ -332,11 +369,11 @@ async fn run_slot(
     }
 }
 
-/// Hands `ev` to the pack (chat lines and errors have no pack handler), with the session's
+/// Hands `ev` to the pack (chat lines, errors and hint points have no pack handler), with the session's
 /// info first at `Connected`.
 fn feed(engine: &EngineHandle, epoch: u64, s: &Session, ev: &HandlerEvent) {
     match ev {
-        HandlerEvent::Print(_) | HandlerEvent::Error(_) => return,
+        HandlerEvent::Print(_) | HandlerEvent::Error(_) | HandlerEvent::HintPoints(_) => return,
         HandlerEvent::Clear(_) => {
             if let Some(info) = SessionInfo::of(s) {
                 engine.send(Msg::Session { epoch, info });
@@ -404,8 +441,24 @@ impl Tracker {
                 // `Connected` replays every item from index 0.
                 status.items = Arc::default();
                 status.names = s.names(&slot.game);
+                status.hint_cost_pct = s.hint_cost();
+            }
+            HandlerEvent::HintPoints(n) => {
+                status.hint_points = *n;
+                return;
             }
             HandlerEvent::Item { id, .. } => Arc::make_mut(&mut status.items).push(*id),
+            HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. }
+                if *key == hints_key(slot.team, slot.slot) =>
+            {
+                match serde_json::from_value::<Vec<Hint>>(value.clone()) {
+                    Ok(hints) => {
+                        status.hints = Arc::new(hints.iter().map(|h| name_hint(s, h)).collect())
+                    }
+                    Err(e) => eprintln!("{name}: unreadable {key} ({e}): hints kept"),
+                }
+                return;
+            }
             HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. } => {
                 let prefix = format!("_read_client_status_{}_", slot.team);
                 let target = key
@@ -434,6 +487,24 @@ impl Tracker {
         let checked = slot.checked.len();
         status.checked = checked;
         status.total = checked + slot.missing.len();
+    }
+}
+
+/// Names `h` from `s`'s roster and data packages.
+fn name_hint(s: &Session, h: &Hint) -> HintRow {
+    let roster = s.slot().map(|slot| &slot.slot_info);
+    let player = |n: i64| roster.and_then(|r| r.get(&n));
+    let name = |n: i64| player(n).map_or_else(|| n.to_string(), |p| p.name.clone());
+    let names = |n: i64| s.names(player(n).map_or("", |p| p.game.as_str()));
+    HintRow {
+        receiving: name(h.receiving_player),
+        finding: name(h.finding_player),
+        item: names(h.receiving_player).item_name(h.item),
+        location: names(h.finding_player).location_name(h.location),
+        entrance: h.entrance.clone(),
+        found: h.found,
+        status: h.status,
+        item_flags: h.item_flags,
     }
 }
 
@@ -813,7 +884,11 @@ pub(crate) mod tests {
         let bob = wait_for(&shared, "Bob", |s| s.goal_status == Some(30)).await;
         assert_eq!(bob.state, ConnState::Connecting, "only the goal is written");
         assert_eq!(shared.lock().unwrap()["Alice"].goal_status, Some(20));
-        let keys = json!(["_read_client_status_0_1", "_read_client_status_0_2"]);
+        let keys = json!([
+            "_read_client_status_0_1",
+            "_read_client_status_0_2",
+            "_read_hints_0_1"
+        ]);
         let seen = seen.lock().unwrap().clone();
         let tail: Vec<_> = seen
             .into_iter()
@@ -1141,6 +1216,132 @@ pub(crate) mod tests {
                 .unwrap();
         }
         map
+    }
+
+    /// Alice (1) receives a Potion from Bob's (2) Route 103; Alice's Cave holds Bob's Badge, behind
+    /// an entrance; slot 9 and item/location 99 are unknown.
+    fn hints_reply(key: &str) -> Value {
+        json!({"cmd": "SetReply", "key": key, "value": [
+            {"receiving_player": 1, "finding_player": 2, "location": 3, "item": 13,
+             "found": false, "class": "Hint"},
+            {"receiving_player": 2, "finding_player": 1, "location": 4, "item": 20, "found": true,
+             "entrance": "Cave Door", "item_flags": 1, "status": 40, "class": "Hint"},
+            {"receiving_player": 9, "finding_player": 1, "location": 99, "item": 99,
+             "found": false, "status": 30}
+        ]})
+    }
+
+    fn hint(receiving: &str, finding: &str, item: &str, location: &str) -> HintRow {
+        HintRow {
+            receiving: receiving.into(),
+            finding: finding.into(),
+            item: item.into(),
+            location: location.into(),
+            entrance: String::new(),
+            found: false,
+            status: 0,
+            item_flags: 0,
+        }
+    }
+
+    #[test]
+    fn own_hints_key_fills_named_hint_rows() {
+        let map = track(&[
+            json!([room_info()]),
+            json!([data_package()]),
+            json!([connected(1)]),
+            json!([hints_reply("_read_hints_0_1")]),
+        ]);
+        let want = vec![
+            hint("Alice", "Bob", "Potion", "Route 103"),
+            HintRow {
+                entrance: "Cave Door".into(),
+                found: true,
+                status: 40,
+                item_flags: 1,
+                ..hint("Bob", "Alice", "Badge", "Cave")
+            },
+            HintRow {
+                status: 30,
+                ..hint("9", "Alice", "Unknown", "Unknown")
+            },
+        ];
+        assert_eq!(*map["Alice"].hints, want);
+        assert!(map["Bob"].hints.is_empty());
+    }
+
+    #[test]
+    fn a_new_hints_list_replaces_the_old_one() {
+        // MultiServer re-sends the whole list: here the Potion is now found and the rest are gone.
+        let update = json!({"cmd": "SetReply", "key": "_read_hints_0_1", "value": [
+            {"receiving_player": 1, "finding_player": 2, "location": 3, "item": 13,
+             "found": true, "class": "Hint"}
+        ]});
+        let map = track(&[
+            json!([room_info()]),
+            json!([data_package()]),
+            json!([connected(1)]),
+            json!([hints_reply("_read_hints_0_1")]),
+            json!([update]),
+        ]);
+        let want = vec![HintRow {
+            found: true,
+            ..hint("Alice", "Bob", "Potion", "Route 103")
+        }];
+        assert_eq!(*map["Alice"].hints, want);
+    }
+
+    #[test]
+    fn other_keys_and_malformed_hints_change_nothing() {
+        let rows = |frames: &[Value]| {
+            let mut all = vec![
+                json!([room_info()]),
+                json!([data_package()]),
+                json!([connected(1)]),
+            ];
+            all.extend_from_slice(frames);
+            track(&all)["Alice"].hints.clone()
+        };
+        let good = rows(&[json!([hints_reply("_read_hints_0_1")])]);
+        assert_eq!(good.len(), 3);
+        // Bob's key, or another team's, is not Alice's.
+        assert!(rows(&[json!([hints_reply("_read_hints_0_2")])]).is_empty());
+        assert!(rows(&[json!([hints_reply("_read_hints_1_1")])]).is_empty());
+        // A value that is not a hint list keeps the rows before it.
+        let bad = json!({"cmd": "Retrieved", "keys": {"_read_hints_0_1": {"oops": 1}}});
+        assert_eq!(
+            rows(&[json!([hints_reply("_read_hints_0_1")]), json!([bad])]),
+            good
+        );
+    }
+
+    #[test]
+    fn hint_points_follow_connected_and_every_room_update() {
+        let mut c = connected(1);
+        c["hint_points"] = json!(4);
+        let base = [json!([room_info()]), json!([data_package()]), json!([c])];
+        let alice = |extra: &[Value]| {
+            let mut all = base.to_vec();
+            all.extend_from_slice(extra);
+            track(&all).remove("Alice").unwrap()
+        };
+        let at_connect = alice(&[]);
+        assert_eq!((at_connect.hint_points, at_connect.hint_cost_pct), (4, 10));
+        // A check earns points; a spent hint sends the points alone.
+        let after = alice(&[
+            json!([{"cmd": "RoomUpdate", "checked_locations": [3], "hint_points": 5}]),
+            json!([{"cmd": "RoomUpdate", "hint_points": 1}]),
+        ]);
+        assert_eq!((after.hint_points, after.checked), (1, 3));
+    }
+
+    #[test]
+    fn hint_cost_matches_multiserver() {
+        assert_eq!(hint_cost(0, 500), 0);
+        assert_eq!(hint_cost(10, 230), 23);
+        // int() truncates the float product (0.29 * 100 = 28.999…).
+        assert_eq!(hint_cost(29, 100), 28);
+        assert_eq!(hint_cost(1, 5), 1);
     }
 
     fn items(index: i64, ids: &[(i64, i64)]) -> Value {

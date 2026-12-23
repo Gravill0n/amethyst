@@ -10,11 +10,15 @@ import {
 	deleteRoom,
 	disconnectRoom,
 	getChat,
+	getHintNames,
 	getOverview,
 	getPackState,
 	getPackUi,
 	getRoom,
 	getSlot,
+	HintError,
+	HintNames,
+	HintRow,
 	listPacks,
 	listRooms,
 	Overview,
@@ -32,6 +36,7 @@ import {
 	RoomProbe,
 	RoomSummary,
 	RoomsState,
+	requestHint,
 	resetOverrides,
 	resolveRoomPage,
 	SaveError,
@@ -65,21 +70,54 @@ const row = {
 	goal_status: 30,
 	last_sent: 7,
 	logic: { kind: "Ready", detail: { in_logic: 4, pack: "Mini", errors: 2 } },
+	hint_points: 12,
+	hint_cost: 5,
+	stuck: false,
+};
+const hint = {
+	receiving: "P1",
+	finding: "P2",
+	item: "Hookshot",
+	location: "P2's spot",
+	entrance: "Misery Mire",
+	found: false,
+	status: 30,
+	item_flags: 1,
 };
 
 test("schemas accept the Rust serde shapes", () => {
 	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
+	const o = Overview.parse({
+		room_id: "r",
+		runner: 3,
+		seed_name: "s",
+		banner: "PasswordUnavailable",
+		notice: { kind: "PortChanged", detail: { server: "h:2" } },
+		chat_slot: "P1",
+		slots: [row],
+		hints: [hint],
+	});
+	expect(o.slots[0]).toEqual(row);
+	expect(o.hints).toEqual([hint]);
+	// Others' rows: no points, no cost.
 	expect(
-		Overview.parse({
-			room_id: "r",
-			runner: 3,
-			seed_name: "s",
-			banner: "PasswordUnavailable",
-			notice: { kind: "PortChanged", detail: { server: "h:2" } },
-			chat_slot: "P1",
-			slots: [row],
-		}).slots[0],
-	).toEqual(row);
+		SlotRow.parse({ ...row, hint_points: null, hint_cost: null }).hint_cost,
+	).toBeNull();
+	expect(HintRow.safeParse({ ...hint, found: undefined }).success).toBe(false);
+	// Same JSON as room.rs `hint_requests_go_on_the_requesting_slots_own_connection`.
+	expect(
+		HintNames.parse({
+			items: ["Badge", "Potion"],
+			locations: ["Cave", "Route 103"],
+		}).locations,
+	).toEqual(["Cave", "Route 103"]);
+	for (const e of [
+		"UnknownSlot",
+		"NotConnected",
+		"UnknownName",
+		"NotEnoughPoints",
+	])
+		expect(HintError.parse(e)).toBe(e);
 	expect(
 		SlotRow.shape.state.parse({
 			kind: "Reconnecting",
@@ -388,6 +426,155 @@ test("mock send_chat echoes, answers commands and validates like Rust", async ()
 	expect(await none.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
 		"NotConnected",
 	);
+});
+
+test("mock hints: both directions, found and unfound, points, cost and stuck", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const o = Overview.parse(await mock.handle("get_overview", {}));
+	const mine = (n: string) => ["Gravi_Emerald", "Gravi_Zelda"].includes(n);
+	const forYou = o.hints.filter((h) => mine(h.receiving));
+	const against = o.hints.filter((h) => mine(h.finding));
+	for (const hs of [forYou, against]) {
+		expect(hs.some((h) => h.found)).toBe(true);
+		expect(hs.some((h) => !h.found)).toBe(true);
+	}
+	expect(o.hints.every((h) => mine(h.receiving) || mine(h.finding))).toBe(true);
+	expect(o.hints.some((h) => mine(h.receiving) && mine(h.finding))).toBe(true);
+	expect(o.hints.some((h) => h.entrance)).toBe(true);
+	expect(o.hints.some((h) => ![0, 40].includes(h.status))).toBe(true);
+	// Like Rust: unfound first.
+	const found = o.hints.map((h) => h.found);
+	expect(found).toEqual([...found].sort());
+	const points = Object.fromEntries(
+		o.slots.map((r) => [r.name, [r.hint_points, r.hint_cost]]),
+	);
+	expect(points.Gravi_Emerald).toEqual([12, 5]);
+	expect(points.Gravi_Zelda).toEqual([2, 6]);
+	expect(points.Ash).toEqual([null, null]);
+	expect(o.slots.some((r) => r.stuck)).toBe(false);
+
+	const none = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockHints=0"),
+	);
+	expect(Overview.parse(await none.handle("get_overview", {})).hints).toEqual(
+		[],
+	);
+
+	const stuck = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockLogic=Stuck"),
+	);
+	stuck.tick();
+	const so = Overview.parse(stuck.tick());
+	expect(so.slots[0].logic).toMatchObject({
+		kind: "Ready",
+		detail: { in_logic: 0 },
+	});
+	expect(so.slots.filter((r) => r.stuck).map((r) => r.name)).toEqual([
+		"Gravi_Emerald",
+	]);
+});
+
+test("mock get_hint_names and request_hint check like Rust", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const names = HintNames.parse(
+		await mock.handle("get_hint_names", { name: "Gravi_Emerald" }),
+	);
+	expect(names.items).toContain("Surf");
+	expect(names.locations).toContain("Route 110 - Item 1");
+	expect(names.items).toEqual([...names.items].sort());
+	expect(names.locations).toEqual([...names.locations].sort());
+	const zelda = HintNames.parse(
+		await mock.handle("get_hint_names", { name: "Gravi_Zelda" }),
+	);
+	expect(zelda.items).not.toContain("Surf");
+	expect(await mock.handle("get_hint_names", { name: "Ash" })).toBeNull();
+
+	const ask = (name: string, kind: string, target: string) =>
+		mock.handle("request_hint", { name, kind, target }).catch((e) => e);
+	const view = async () =>
+		Overview.parse(await mock.handle("get_overview", {}));
+	expect(await ask("Gravi_Emerald", "Item", "Surf")).toBeNull();
+	let o = await view();
+	expect(o.slots[0].hint_points).toBe(7);
+	expect(
+		o.hints.filter(
+			(h) => h.receiving === "Gravi_Emerald" && h.item === "Surf" && !h.found,
+		),
+	).toHaveLength(1);
+	expect(
+		await ask("Gravi_Emerald", "Location", "Route 110 - Item 1"),
+	).toBeNull();
+	o = await view();
+	expect(o.slots[0].hint_points).toBe(2);
+	expect(
+		o.hints.filter(
+			(h) =>
+				h.finding === "Gravi_Emerald" &&
+				h.location === "Route 110 - Item 1" &&
+				!h.found,
+		),
+	).toHaveLength(1);
+	expect(await ask("Gravi_Emerald", "Item", "Surf")).toBe("NotEnoughPoints");
+	expect(await ask("Gravi_Zelda", "Item", "Hookshot")).toBe("NotEnoughPoints");
+	expect(await ask("Gravi_Zelda", "Item", "Surf")).toBe("UnknownName");
+	expect(await ask("Gravi_Zelda", "Location", "Hookshot")).toBe("UnknownName");
+	expect(await ask("Gravi_Emerald", "Item", "surf")).toBe("UnknownName");
+	expect(await ask("Ash", "Item", "Surf")).toBe("UnknownSlot");
+	expect(mock.calls.some((c) => c.cmd === "send_chat")).toBe(false);
+
+	const down = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockChatDown=1"),
+	);
+	expect(
+		await down
+			.handle("request_hint", {
+				name: "Gravi_Emerald",
+				kind: "Item",
+				target: "Surf",
+			})
+			.catch((e) => e),
+	).toBe("NotConnected");
+	const noRoom = createMock(new URLSearchParams("mockRooms=1"));
+	expect(
+		await noRoom
+			.handle("request_hint", {
+				name: "Gravi_Emerald",
+				kind: "Item",
+				target: "Surf",
+			})
+			.catch((e) => e),
+	).toBe("NotConnected");
+	expect(
+		await noRoom.handle("get_hint_names", { name: "Gravi_Emerald" }),
+	).toBeNull();
+});
+
+test("hint wrappers call get_hint_names and request_hint", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	expect((await getHintNames("Gravi_Emerald"))?.items).toContain("Surf");
+	expect(await getHintNames("Ash")).toBeNull();
+	expect(await requestHint("Gravi_Emerald", "Item", "Surf")).toEqual({
+		ok: true,
+		value: null,
+	});
+	expect(await requestHint("Gravi_Zelda", "Location", "Nowhere")).toEqual({
+		ok: false,
+		error: "UnknownName",
+	});
+	expect(calls).toEqual([
+		["get_hint_names", { name: "Gravi_Emerald" }],
+		["get_hint_names", { name: "Ash" }],
+		["request_hint", { name: "Gravi_Emerald", kind: "Item", target: "Surf" }],
+		[
+			"request_hint",
+			{ name: "Gravi_Zelda", kind: "Location", target: "Nowhere" },
+		],
+	]);
 });
 
 test("mock web tracker rows, banner and room pages", async () => {

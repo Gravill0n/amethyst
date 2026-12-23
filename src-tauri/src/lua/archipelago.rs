@@ -320,7 +320,8 @@ pub fn take_outgoing(lua: &Lua) -> Vec<ClientMessage> {
 }
 
 /// Runs every handler registered for `event`, in registration order.
-/// `HandlerEvent::Error` and `HandlerEvent::Print` have no Lua handler and are ignored.
+/// `HandlerEvent::Error`, `HandlerEvent::Print` and `HandlerEvent::HintPoints` have no Lua
+/// handler and are ignored.
 pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
     let kind = match event {
         HandlerEvent::Clear(_) => Kind::Clear,
@@ -329,7 +330,7 @@ pub fn dispatch(lua: &Lua, event: &HandlerEvent) {
         HandlerEvent::Retrieved { .. } => Kind::Retrieved,
         HandlerEvent::SetReply { .. } => Kind::SetReply,
         HandlerEvent::Bounced(_) => Kind::Bounced,
-        HandlerEvent::Error(_) | HandlerEvent::Print(_) => return,
+        HandlerEvent::Error(_) | HandlerEvent::Print(_) | HandlerEvent::HintPoints(_) => return,
     };
     // aptracker.h:166-172: the lists change before the handlers run.
     let Ok(mut st) = state(lua) else { return };
@@ -384,7 +385,7 @@ fn args(lua: &Lua, event: &HandlerEvent) -> Result<MultiValue> {
             json_to_lua(lua, value)?,
             json_to_lua(lua, original_value)?,
         ],
-        HandlerEvent::Error(_) | HandlerEvent::Print(_) => Vec::new(),
+        HandlerEvent::Error(_) | HandlerEvent::Print(_) | HandlerEvent::HintPoints(_) => Vec::new(),
     }))
 }
 
@@ -738,6 +739,15 @@ mod tests {
             .eval()
             .unwrap();
         assert!(sword);
+    }
+
+    #[test]
+    fn events_without_a_lua_handler_reach_no_handler() {
+        let e = engine();
+        e.dispatch(&HandlerEvent::HintPoints(3));
+        e.dispatch(&HandlerEvent::Error("refused".into()));
+        assert!(log(&e).is_empty());
+        assert_eq!(handler_errors(&e), Vec::<String>::new());
     }
 
     #[test]

@@ -336,8 +336,9 @@ mod tests {
         assert!(
             matches!(&events[1], HandlerEvent::Location { id: 1, name } if name == "Route 101")
         );
-        assert!(matches!(&events[2], HandlerEvent::Item { name, .. } if name == "Potion"));
-        assert_eq!(events.len(), 3);
+        assert_eq!(events[2], HandlerEvent::HintPoints(0));
+        assert!(matches!(&events[3], HandlerEvent::Item { name, .. } if name == "Potion"));
+        assert_eq!(events.len(), 4);
         assert_eq!(session.slot().unwrap().slot, 4);
         let seen = server.await.unwrap();
         assert_eq!(cmds(&seen), [json!("GetDataPackage"), json!("Connect")]);

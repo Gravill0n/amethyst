@@ -732,6 +732,9 @@ mod tests {
             goal_status: None,
             last_sent: None,
             logic: None,
+            hint_points: None,
+            hint_cost: None,
+            stuck: false,
         }
     }
 
@@ -744,6 +747,7 @@ mod tests {
             notice: None,
             chat_slot: None,
             slots,
+            hints: vec![],
         }
     }
 

@@ -198,7 +198,8 @@ mod tests {
         assert!(
             matches!(&events[1], HandlerEvent::Location { id: 1, name } if name == "Route 101")
         );
-        assert!(matches!(&events[2], HandlerEvent::Item { name, .. } if name == "Potion"));
+        assert_eq!(events[2], HandlerEvent::HintPoints(0));
+        assert!(matches!(&events[3], HandlerEvent::Item { name, .. } if name == "Potion"));
         let cmds: Vec<_> = server
             .join()
             .unwrap()

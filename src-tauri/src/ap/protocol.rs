@@ -141,6 +141,23 @@ pub struct DataPackage {
     pub data: DataPackageObject,
 }
 
+/// One entry of the `_read_hints_{team}_{slot}` list (NetUtils `Hint`, sent with `"class": "Hint"`).
+/// `status` is a `HintStatus`: 0 unspecified, 10 no priority, 20 avoid, 30 priority, 40 found.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Hint {
+    pub receiving_player: i64,
+    pub finding_player: i64,
+    pub location: i64,
+    pub item: i64,
+    pub found: bool,
+    #[serde(default)]
+    pub entrance: String,
+    #[serde(default)]
+    pub item_flags: i64,
+    #[serde(default)]
+    pub status: i64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Retrieved {
     /// Missing keys come back as `null`.
