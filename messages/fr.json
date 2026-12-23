@@ -196,5 +196,22 @@
 	"edit_keyring_warning": "Modifications enregistrées, mais l'ancien mot de passe n'a pas pu être retiré du trousseau système.",
 	"edit_done": "Continuer",
 	"edit_refresh_port": "Mettre à jour le port depuis la page du salon",
-	"edit_refresh_no_port": "La page du salon n'indique pas encore de port : lancez le salon, puis réessayez."
+	"edit_refresh_no_port": "La page du salon n'indique pas encore de port : lancez le salon, puis réessayez.",
+	"hints_link": "Indices ({count})",
+	"hints_heading": "Indices",
+	"hints_col_receiving": "Joueur qui reçoit",
+	"hints_col_item": "Objet",
+	"hints_col_finding": "Joueur qui trouve",
+	"hints_col_location": "Lieu",
+	"hints_col_status": "État",
+	"hints_for_you": "pour vous",
+	"hints_against_you": "contre vous",
+	"hints_entrance": "Entrée : {entrance}",
+	"hints_status_found": "Trouvé",
+	"hints_status_unspecified": "Non précisé",
+	"hints_status_no_priority": "Sans priorité",
+	"hints_status_avoid": "À éviter",
+	"hints_status_priority": "Prioritaire",
+	"hints_not_found": "Non trouvé · {status}",
+	"hints_empty": "Pas encore d'indices"
 }

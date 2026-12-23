@@ -283,6 +283,13 @@ export function RoomOverview() {
 						{m.rooms_back()}
 					</Link>
 					<Link
+						to="/room/$id/hints"
+						params={{ id }}
+						className="text-sm underline"
+					>
+						{m.hints_link({ count: o.hints.filter((h) => !h.found).length })}
+					</Link>
+					<Link
 						to="/room/$id/edit"
 						params={{ id }}
 						search={{ from: "room" }}

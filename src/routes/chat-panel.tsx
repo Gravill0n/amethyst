@@ -101,7 +101,7 @@ export function partClass(p: ChatPart): string {
 	}
 }
 
-function Part({ p }: { p: ChatPart }) {
+export function Part({ p }: { p: ChatPart }) {
 	if (p.kind === "text") return p.text;
 	if (p.kind !== "item") return <span className={partClass(p)}>{p.text}</span>;
 	const label = ITEM_LABEL[itemKind(p.flags)]();
