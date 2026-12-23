@@ -114,19 +114,25 @@ export const MOCK_PACK_UI: PackUi = {
 				content: [
 					{ type: "layout", key: "item_column", dock: "left" },
 					{
-						type: "tabbed",
-						background: "#ff1e293b",
-						tabs: [
-							{
-								title: "Overworld",
-								content: { type: "map", maps: ["overworld"] },
-							},
-							{
-								title: "Cave",
-								icon: "images/items/lamp.png",
-								content: { type: "map", maps: ["cave"] },
-							},
-						],
+						// The maps inside an array, as Explorers of Sky has them: the array grows.
+						type: "array",
+						orientation: "vertical",
+						margin: "0,0",
+						content: {
+							type: "tabbed",
+							background: "#ff1e293b",
+							tabs: [
+								{
+									title: "Overworld",
+									content: { type: "map", maps: ["overworld"] },
+								},
+								{
+									title: "Cave",
+									icon: "images/items/lamp.png",
+									content: { type: "map", maps: ["cave"] },
+								},
+							],
+						},
 					},
 				],
 			},

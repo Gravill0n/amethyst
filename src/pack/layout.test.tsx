@@ -121,3 +121,29 @@ test("a layout chain that doubles at each step stops at the node budget with one
 	);
 	warn.mockRestore();
 });
+
+test("an array or group grows when a child grows, as PopTracker's containers do", () => {
+	const html = render(
+		{
+			maps: { type: "map", maps: [] },
+			root: {
+				type: "array",
+				content: [
+					{ type: "group", content: { type: "layout", key: "maps" } },
+					{ type: "array", content: { type: "item", item: "lamp" } },
+				],
+			},
+		},
+		"root",
+	);
+	const cls = [
+		...html.matchAll(
+			/<(div|section) class="([^"]*)"[^>]*data-node="(array|group)"/g,
+		),
+	].map((m) => [m[3], m[2].split(" ").includes("flex-1")]);
+	expect(cls).toEqual([
+		["array", true],
+		["group", true],
+		["array", false],
+	]);
+});

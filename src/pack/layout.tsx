@@ -112,6 +112,35 @@ export function Layout({ ctx, root }: { ctx: LayoutCtx; root: string }) {
 /** A whole block that grows in its flex parent. */
 const GROW = "flex min-h-0 min-w-0 flex-1 flex-col";
 
+/** `grows` per node object; a new UI brings new objects. */
+const growCache = new WeakMap<Node, boolean>();
+
+/** Whether `node` grows into free space, as PopTracker sizes it: maps, containers, tabs and docks
+ * always (trackerview.cpp:704,773,920; dock.cpp:167), an array or a group when one of its
+ * children does (`Container::addChild`, container.h:22-26), items, grids and canvases never. */
+function grows(
+	node: Node,
+	layouts: Record<string, unknown>,
+	keys: readonly string[] = [],
+): boolean {
+	const hit = growCache.get(node);
+	if (hit !== undefined) return hit;
+	const type = str(node.type);
+	let g = false;
+	if (["map", "container", "tabbed", "dock", "recentpins"].includes(type))
+		g = true;
+	else if (type === "layout") {
+		const key = str(node.key);
+		const target = layouts[key];
+		// A cycle doesn't grow; not cached, as it depends on the path.
+		if (keys.includes(key) || keys.length >= MAX_DEPTH) return false;
+		g = isNode(target) && grows(target, layouts, [...keys, key]);
+	} else if (type === "array" || type === "group")
+		g = children(node).some((n) => grows(n, layouts, keys));
+	growCache.set(node, g);
+	return g;
+}
+
 function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 	const { ui } = useLayout();
 	if (at.depth > MAX_DEPTH) {
@@ -186,7 +215,7 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 		case "array":
 			return (
 				<div
-					className={`flex ${node.orientation === "horizontal" ? "flex-row" : "flex-col"}`}
+					className={`flex ${node.orientation === "horizontal" ? "flex-row" : "flex-col"} ${grows(node, ui.layouts) ? "min-h-0 min-w-0 flex-1" : ""}`}
 					style={style}
 					data-node={type}
 				>
@@ -195,7 +224,12 @@ function LayoutNode({ node, at }: { node: Node; at: At }): ReactNode {
 			);
 		case "group":
 			return (
-				<Group node={node} style={style} shadow={shadow}>
+				<Group
+					node={node}
+					style={style}
+					shadow={shadow}
+					grow={grows(node, ui.layouts)}
+				>
 					{kids.map(sub)}
 				</Group>
 			);
@@ -387,17 +421,19 @@ function Group({
 	node,
 	style,
 	shadow,
+	grow,
 	children,
 }: {
 	node: Node;
 	style: CSSProperties;
 	shadow: boolean;
+	grow: boolean;
 	children: ReactNode;
 }) {
 	const header = str(node.header) || str(node.title);
 	return (
 		<section
-			className="flex flex-col gap-1 p-1"
+			className={`flex flex-col gap-1 p-1 ${grow ? "min-h-0 min-w-0 flex-1" : ""}`}
 			style={{
 				...style,
 				backgroundColor:

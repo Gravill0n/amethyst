@@ -449,6 +449,28 @@ test("maps draw their pins in PopTracker's colours, shapes and places", async ({
 			.toBe(true);
 	}
 
+	// The map sits in an array, which grows like PopTracker's: the map fills the space below the
+	// toolbar and follows the window both ways, instead of keeping its 200 px minimum.
+	const heights: number[] = [];
+	for (const size of [
+		{ width: 1440, height: 900 },
+		{ width: 900, height: 700 },
+		{ width: 1440, height: 900 },
+	]) {
+		await page.setViewportSize(size);
+		await expect
+			.poll(async () => {
+				const box = await page.locator("[data-map=overworld]").boundingBox();
+				return box ? Math.round(box.y + box.height) : 0;
+			})
+			.toBeGreaterThan(size.height - 20);
+		heights.push(
+			(await page.locator("[data-map=overworld]").boundingBox())?.height ?? 0,
+		);
+	}
+	expect(heights[0]).toBeGreaterThan(heights[1]);
+	expect(heights[2]).toBe(heights[0]);
+
 	// A tick makes the ruins' vault reachable: the split pin turns green.
 	await tick(page);
 	await expect(
