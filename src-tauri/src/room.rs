@@ -16,8 +16,8 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, jittered, now_ms,
-    spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, hint_cost,
+    jittered, now_ms, spawn_slot,
 };
 use crate::logic::{self, LogicState, Msg, Outgoing, SlotPack};
 use crate::pack::Pack;
@@ -59,6 +59,33 @@ pub enum SayError {
     NotConnected,
     /// Empty, not printable, or longer than 2000 characters.
     Invalid,
+}
+
+/// What a hint request names: an item (`!hint`) or a location (`!hint_location`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum HintKind {
+    Item,
+    Location,
+}
+
+/// A hint asked by one of your slots, about a name of its own game.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct HintRequest {
+    pub kind: HintKind,
+    pub name: String,
+}
+
+/// Why [`RoomRunner::request_hint`] sent nothing. Serialised as a plain string.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum HintError {
+    /// Not one of your slots.
+    UnknownSlot,
+    /// The slot is not connected. Nothing is queued.
+    NotConnected,
+    /// Not an exact item (or location) name of the slot's game, as the server would read it.
+    UnknownName,
+    /// Fewer hint points than the hint costs.
+    NotEnoughPoints,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -280,6 +307,11 @@ pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe
     })
 }
 
+/// Non-empty, no control character, at most [`SAY_MAX_CHARS`]: what `MultiServer.py` accepts.
+fn say_text_ok(text: &str) -> bool {
+    !text.is_empty() && !text.chars().any(char::is_control) && text.chars().count() <= SAY_MAX_CHARS
+}
+
 /// The last runner id handed out (see [`next_runner_id`]).
 static NEXT_RUNNER: AtomicU64 = AtomicU64::new(0);
 
@@ -309,8 +341,10 @@ pub struct RoomRunner {
     changed: watch::Receiver<()>,
     /// Pings `changed` for runner-level changes ([`Self::set_notice`]).
     ping: watch::Sender<()>,
-    /// Name of the slot with the text connection, and its outbound queue.
-    chat_slot: Option<(String, mpsc::UnboundedSender<Outgoing>)>,
+    /// Name of the slot with the text connection.
+    chat_slot: Option<String>,
+    /// Outbound queue of each of your slots' connections.
+    outbound: BTreeMap<String, mpsc::UnboundedSender<Outgoing>>,
     /// Your slots that run a pack, with the pack.
     packs: BTreeMap<String, PackRef>,
     /// Your slots that run a pack, with their engine's command sender and the pack (its files
@@ -381,7 +415,7 @@ impl RoomRunner {
             .map(|(s, _)| s.slot)
             .collect();
         let (chat_tx, chat) = watch::channel(ChatBuffer::default());
-        let mut chat_slot = None;
+        let mut outbound_txs = BTreeMap::new();
         let mut pack_names = BTreeMap::new();
         let mut engines = BTreeMap::new();
         let mut order: Vec<_> = slots
@@ -400,12 +434,12 @@ impl RoomRunner {
                     engines.insert(s.name.clone(), (h.commands(), pack));
                     h
                 });
-                let text = (chat_name.as_ref() == Some(&s.name)).then(|| {
-                    chat_slot = Some((s.name.clone(), out_tx));
-                    TextLink {
-                        mine: my_numbers.clone(),
-                        chat: chat_tx.clone(),
-                    }
+                if *mine {
+                    outbound_txs.insert(s.name.clone(), out_tx);
+                }
+                let text = (chat_name.as_ref() == Some(&s.name)).then(|| TextLink {
+                    mine: my_numbers.clone(),
+                    chat: chat_tx.clone(),
                 });
                 let cfg = SlotConfig {
                     server: room.server.clone(),
@@ -456,7 +490,8 @@ impl RoomRunner {
             shared,
             changed,
             ping: tx,
-            chat_slot,
+            chat_slot: chat_name,
+            outbound: outbound_txs,
             packs: pack_names,
             engines,
             chat,
@@ -515,14 +550,20 @@ impl RoomRunner {
     /// Sends `text` as `Say` on the chat slot's connection, which must be `Connected`.
     pub fn say(&self, text: &str) -> Result<(), SayError> {
         let text = text.trim();
-        if text.is_empty()
-            || text.chars().any(char::is_control)
-            || text.chars().count() > SAY_MAX_CHARS
-        {
+        if !say_text_ok(text) {
             return Err(SayError::Invalid);
         }
-        let Some((name, tx)) = &self.chat_slot else {
-            return Err(SayError::NotConnected);
+        let chat = self.chat_slot.as_deref().ok_or(SayError::NotConnected)?;
+        self.say_on(chat, text)
+            .then_some(())
+            .ok_or(SayError::NotConnected)
+    }
+
+    /// Queues `Say` on your slot `name`'s connection, tagged with its epoch. False when it is not
+    /// `Connected` (nothing queued).
+    fn say_on(&self, name: &str, text: &str) -> bool {
+        let Some(tx) = self.outbound.get(name) else {
+            return false;
         };
         let epoch = self
             .shared
@@ -531,11 +572,51 @@ impl RoomRunner {
             .get(name)
             .filter(|s| s.state == ConnState::Connected)
             .map(|s| s.epoch);
-        let Some(epoch) = epoch else {
-            return Err(SayError::NotConnected);
+        epoch.is_some_and(|epoch| {
+            tx.send((epoch, ClientMessage::Say { text: text.into() }))
+                .is_ok()
+        })
+    }
+
+    /// Sends `!hint <name>` (or `!hint_location <name>`) on your slot `slot`'s own connection.
+    /// The server answers in text, which a `NoText` connection never sees, so what it would only
+    /// explain is refused here: the name must be exactly one of the slot's game's item (or
+    /// location) names and the slot must afford the hint. Success shows as a new hint in the
+    /// slot's [`SlotStatus::hints`].
+    pub fn request_hint(&self, slot: &str, req: &HintRequest) -> Result<(), HintError> {
+        if !self.outbound.contains_key(slot) {
+            return Err(HintError::UnknownSlot);
+        }
+        let st = self
+            .shared
+            .lock()
+            .unwrap()
+            .get(slot)
+            .cloned()
+            .unwrap_or_default();
+        if st.state != ConnState::Connected {
+            return Err(HintError::NotConnected);
+        }
+        let (command, names) = match req.kind {
+            HintKind::Item => ("!hint", st.names.item_names()),
+            HintKind::Location => ("!hint_location", st.names.location_names()),
         };
-        tx.send((epoch, ClientMessage::Say { text: text.into() }))
-            .map_err(|_| SayError::NotConnected)
+        let name = req.name.as_str();
+        let text = format!("{command} {name}");
+        // MultiServer reads an all-digit argument as an id and drops leading whitespace.
+        if names.binary_search_by(|n| n.as_str().cmp(name)).is_err()
+            || name.trim() != name
+            || name.chars().all(char::is_numeric)
+            || !say_text_ok(&text)
+        {
+            return Err(HintError::UnknownName);
+        }
+        if st.hint_points < hint_cost(st.hint_cost_pct, st.total) {
+            return Err(HintError::NotEnoughPoints);
+        }
+        self.say_on(slot, &text)
+            .then_some(())
+            .ok_or(HintError::NotConnected)
     }
 
     /// The chat buffer, oldest line first.
@@ -589,7 +670,7 @@ impl RoomRunner {
             seed_name: self.seed_name.clone(),
             banner,
             notice: self.notice.lock().unwrap().clone(),
-            chat_slot: self.chat_slot.as_ref().map(|(n, _)| n.clone()),
+            chat_slot: self.chat_slot.clone(),
             slots,
         }
     }
@@ -877,8 +958,8 @@ pub(crate) mod tests {
         pub(crate) connects: Vec<(String, i64)>,
         /// `(name, tags)` of every Connect.
         tags: Vec<(String, Value)>,
-        /// Text of every Say.
-        says: Vec<String>,
+        /// `(name, text)` of every Say.
+        says: Vec<(String, String)>,
     }
 
     /// Team 0: P1..P5 play, slot 6 is a group. Team 1 has the same players.
@@ -927,6 +1008,7 @@ pub(crate) mod tests {
                 let st = st.clone();
                 tokio::spawn(async move {
                     let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                    let mut me = String::new();
                     ws.send(Message::text(json!([room_info()]).to_string()))
                         .await
                         .unwrap();
@@ -938,11 +1020,12 @@ pub(crate) mod tests {
                                 "Get" => json!([{"cmd": "Retrieved", "keys": {}}]),
                                 "Say" => {
                                     let text = p["text"].as_str().unwrap().to_owned();
-                                    st.lock().unwrap().says.push(text);
+                                    st.lock().unwrap().says.push((me.clone(), text));
                                     continue;
                                 }
                                 "Connect" => {
                                     let name = p["name"].as_str().unwrap().to_owned();
+                                    me = name.clone();
                                     let handling = p["items_handling"].as_i64().unwrap();
                                     {
                                         let mut s = st.lock().unwrap();
@@ -1625,7 +1708,7 @@ pub(crate) mod tests {
         runner.say("  hello ").unwrap();
         wait_until("say arrives", || !stats.lock().unwrap().says.is_empty()).await;
         let s = stats.lock().unwrap();
-        assert_eq!(s.says, ["hello"]);
+        assert_eq!(s.says, [("P2".to_owned(), "hello".to_owned())]);
         let mut tags = s.tags.clone();
         tags.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
@@ -1675,7 +1758,7 @@ pub(crate) mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
             stats.lock().unwrap().says,
-            ["é".repeat(2000)],
+            [("P1".to_owned(), "é".repeat(2000))],
             "nothing queued"
         );
 
@@ -1687,6 +1770,141 @@ pub(crate) mod tests {
         );
         assert_eq!(none.snapshot().chat_slot, None);
         assert_eq!(none.say("hello"), Err(SayError::NotConnected));
+    }
+
+    fn hint(kind: HintKind, name: &str) -> HintRequest {
+        HintRequest {
+            kind,
+            name: name.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn hint_requests_go_on_the_requesting_slots_own_connection() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1", "P2"]),
+            "",
+            &cache_dir("hint"),
+            Default::default(),
+        );
+        assert_eq!(runner.snapshot().chat_slot.as_deref(), Some("P1"));
+        wait_until("all connected", || {
+            runner
+                .snapshot()
+                .slots
+                .iter()
+                .all(|r| r.state == ConnState::Connected)
+        })
+        .await;
+        // 10 % of 4 locations: cost 1.
+        runner
+            .shared
+            .lock()
+            .unwrap()
+            .get_mut("P2")
+            .unwrap()
+            .hint_points = 1;
+        runner
+            .request_hint("P2", &hint(HintKind::Item, "Potion"))
+            .unwrap();
+        runner
+            .request_hint("P2", &hint(HintKind::Location, "Route 103"))
+            .unwrap();
+        wait_until("both says arrive", || stats.lock().unwrap().says.len() == 2).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            stats.lock().unwrap().says,
+            [
+                ("P2".to_owned(), "!hint Potion".to_owned()),
+                ("P2".to_owned(), "!hint_location Route 103".to_owned()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn hint_requests_need_your_connected_slot_an_exact_name_and_points() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1", "P2"]),
+            "",
+            &cache_dir("hint-refused"),
+            Default::default(),
+        );
+        wait_until("all connected", || {
+            runner
+                .snapshot()
+                .slots
+                .iter()
+                .all(|r| r.state == ConnState::Connected)
+        })
+        .await;
+        let potion = hint(HintKind::Item, "Potion");
+        for other in ["P3", "P9"] {
+            assert_eq!(
+                runner.request_hint(other, &potion),
+                Err(HintError::UnknownSlot),
+                "{other}"
+            );
+        }
+        assert_eq!(
+            runner.request_hint("P2", &potion),
+            Err(HintError::NotEnoughPoints),
+            "0 points, cost 1"
+        );
+        let mut names = crate::ap::datapackage::DataPackageCache::new(cache_dir("hint-names"));
+        names.insert(
+            "Pokemon Emerald",
+            &crate::ap::protocol::GameData {
+                item_name_to_id: [("Potion", 13), ("13", 14), (" Badge", 20)]
+                    .map(|(n, id)| (n.to_owned(), id))
+                    .into(),
+                location_name_to_id: [("Route 103".to_owned(), 3)].into(),
+                checksum: "e1".into(),
+            },
+        );
+        {
+            let mut map = runner.shared.lock().unwrap();
+            let p2 = map.get_mut("P2").unwrap();
+            p2.hint_points = 1;
+            p2.names = names.names("Pokemon Emerald");
+        }
+        for bad in [
+            hint(HintKind::Item, "Route 103"),
+            hint(HintKind::Location, "Potion"),
+            hint(HintKind::Item, "potion"),
+            hint(HintKind::Item, "Potion "),
+            hint(HintKind::Item, "Nothing"),
+            // The server reads a number as an id, and trims what follows the command.
+            hint(HintKind::Item, "13"),
+            hint(HintKind::Item, " Badge"),
+        ] {
+            assert_eq!(
+                runner.request_hint("P2", &bad),
+                Err(HintError::UnknownName),
+                "{bad:?}"
+            );
+        }
+        runner.shared.lock().unwrap().get_mut("P2").unwrap().state = ConnState::Reconnecting {
+            attempt: 0,
+            retry_at: 0,
+        };
+        assert_eq!(
+            runner.request_hint("P2", &potion),
+            Err(HintError::NotConnected)
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(stats.lock().unwrap().says.is_empty(), "nothing queued");
+
+        // Free hints need no points.
+        {
+            let mut map = runner.shared.lock().unwrap();
+            let p2 = map.get_mut("P2").unwrap();
+            p2.state = ConnState::Connected;
+            (p2.hint_points, p2.hint_cost_pct) = (0, 0);
+        }
+        runner.request_hint("P2", &potion).unwrap();
+        wait_until("say arrives", || !stats.lock().unwrap().says.is_empty()).await;
     }
 
     #[tokio::test]
@@ -2075,23 +2293,42 @@ pub(crate) mod tests {
             serde_json::to_value(SayError::NotConnected).unwrap(),
             json!("NotConnected")
         );
+        assert_eq!(
+            serde_json::to_value(HintError::NotEnoughPoints).unwrap(),
+            json!("NotEnoughPoints")
+        );
+        assert_eq!(
+            serde_json::from_value::<HintRequest>(json!({"kind": "Location", "name": "Cave"}))
+                .unwrap(),
+            hint(HintKind::Location, "Cave")
+        );
     }
 
     /// By hand, against a local AP server only (never a live room): `AMETHYST_LOCAL_SERVER=127.0.0.1:38281
-    /// AMETHYST_LOCAL_SLOT=<one slot> cargo test --lib room::tests::local_say -- --ignored --nocapture`.
-    /// Sends one chat message and `!hint`, and waits for both to come back as chat lines.
+    /// AMETHYST_LOCAL_SLOT=<one slot> AMETHYST_LOCAL_HINT_SLOT=<other slot>
+    /// AMETHYST_LOCAL_HINT_ITEM=<item> AMETHYST_LOCAL_HINT_LOCATION=<location> cargo test --lib
+    /// room::tests::local_say -- --ignored --nocapture`.
+    /// Sends one chat message and `!hint`, and waits for both to come back as chat lines. Then,
+    /// from the hint slot (a `NoText` connection), requests an item hint and a location hint
+    /// (spends points: unfound item, location of the hint slot's own world) and waits for each in
+    /// its hints, with its points lowered by the cost.
     #[tokio::test(flavor = "multi_thread")]
     #[ignore]
     async fn local_say_and_hint_round_trip() {
         let server = std::env::var("AMETHYST_LOCAL_SERVER").expect("set AMETHYST_LOCAL_SERVER");
         assert!(server.starts_with("127.0.0.1:") || server.starts_with("localhost:"));
         let slot = std::env::var("AMETHYST_LOCAL_SLOT").expect("set AMETHYST_LOCAL_SLOT");
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let hint_slot = var("AMETHYST_LOCAL_HINT_SLOT");
+        let hint_item = var("AMETHYST_LOCAL_HINT_ITEM");
+        let hint_location = var("AMETHYST_LOCAL_HINT_LOCATION");
+        assert_ne!(hint_slot, slot, "the hint slot must not be the chat slot");
         let p = probe(&server, "", &slot).await.unwrap();
         let room = Room {
             server: server.clone(),
             known_slot: slot.clone(),
             seed_name: p.seed_name,
-            my_slots: vec![slot.clone()],
+            my_slots: vec![slot.clone(), hint_slot.clone()],
             slots: p.slots,
             team: p.team,
             ..room(&server, &[])
@@ -2128,7 +2365,35 @@ pub(crate) mod tests {
             wait("hint reply", &|| {
                 r.chat().iter().any(|e| e.line.kind == "CommandResult")
             });
+
+            let status = || r.shared.lock().unwrap()[&hint_slot].clone();
+            for (kind, name) in [
+                (HintKind::Item, &hint_item),
+                (HintKind::Location, &hint_location),
+            ] {
+                let before = status();
+                let cost = hint_cost(before.hint_cost_pct, before.total);
+                println!(
+                    "{hint_slot}: {} points, cost {cost}, {kind:?} hint {name:?}",
+                    before.hint_points
+                );
+                r.request_hint(&hint_slot, &hint(kind, name)).unwrap();
+                let hinted = |st: &SlotStatus| {
+                    st.hints.iter().any(|h| match kind {
+                        HintKind::Item => h.receiving == hint_slot && &h.item == name,
+                        HintKind::Location => h.finding == hint_slot && &h.location == name,
+                    })
+                };
+                wait("hint in the slot's hints, points lowered", &|| {
+                    let st = status();
+                    hinted(&st) && st.hint_points == before.hint_points - cost
+                });
+                println!("  -> {} points", status().hint_points);
+            }
         });
+        for h in runner.shared.lock().unwrap()[&hint_slot].hints.iter() {
+            println!("{h:?}");
+        }
         for e in runner.chat() {
             println!("{:>14} | {}", e.line.kind, text(&e));
         }

@@ -34,6 +34,27 @@ impl GameNames {
         self.lookup(|n| n.locations.get(&id))
     }
 
+    /// The game's own item names (no "Archipelago" fallback), sorted and deduped.
+    pub fn item_names(&self) -> Vec<String> {
+        self.own(|n| &n.items)
+    }
+
+    /// The game's own location names (no "Archipelago" fallback), sorted and deduped.
+    pub fn location_names(&self) -> Vec<String> {
+        self.own(|n| &n.locations)
+    }
+
+    fn own(&self, f: impl Fn(&Names) -> &HashMap<i64, String>) -> Vec<String> {
+        let mut v: Vec<String> = self
+            .game
+            .as_deref()
+            .map(|n| f(n).values().cloned().collect())
+            .unwrap_or_default();
+        v.sort();
+        v.dedup();
+        v
+    }
+
     fn lookup<'a>(&'a self, f: impl Fn(&'a Names) -> Option<&'a String>) -> String {
         [&self.game, &self.archipelago]
             .into_iter()
@@ -227,6 +248,27 @@ mod tests {
         assert_eq!(cache.item_name("Pokemon Emerald", -1), "Nothing");
         assert_eq!(cache.location_name("Other", -1), "Cheat Console");
         assert_eq!(cache.item_name("Pokemon Emerald", 99), "Unknown");
+    }
+
+    #[test]
+    fn own_names_are_sorted_without_the_archipelago_fallback() {
+        let mut cache = DataPackageCache::new(temp_dir("own"));
+        cache.insert(
+            "Archipelago",
+            &GameData {
+                item_name_to_id: BTreeMap::from([("Nothing".into(), -1)]),
+                location_name_to_id: BTreeMap::from([("Cheat Console".into(), -1)]),
+                checksum: "aa".into(),
+            },
+        );
+        let mut g = game("ab");
+        g.item_name_to_id.insert("Badge".into(), 20);
+        g.location_name_to_id.insert("Cave".into(), 4);
+        cache.insert("G", &g);
+        let names = cache.names("G");
+        assert_eq!(names.item_names(), ["Badge", "Potion"]);
+        assert_eq!(names.location_names(), ["Cave", "Route 101 - Item"]);
+        assert!(cache.names("Unloaded").item_names().is_empty());
     }
 
     #[test]
