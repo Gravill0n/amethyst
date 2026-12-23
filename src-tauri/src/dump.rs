@@ -98,9 +98,11 @@ pub fn ui_codes(engine: &PackEngine) -> (String, [usize; 3]) {
         .filter(|id| seen.insert(*id))
         .collect();
     let pins = locs.locations.iter().map(|l| l.map_locations.len()).sum();
-    // Rust's `{:?}` of a str is a valid Lua 5.3 literal (`\"`, `\\`, `\n`, `\u{..}`).
     let table = |name: &str, ids: &[&str]| {
-        let body: String = ids.iter().map(|id| format!("{id:?},\n")).collect();
+        let body: String = ids
+            .iter()
+            .map(|id| format!("{},\n", lua_quote(id)))
+            .collect();
         format!("{name} = {{\n{body}}}\n")
     };
     let chunk = format!(
@@ -109,6 +111,24 @@ pub fn ui_codes(engine: &PackEngine) -> (String, [usize; 3]) {
         table("AMETHYST_UI_LOCATIONS", &locations)
     );
     (chunk, [sections.len(), locations.len(), pins])
+}
+
+/// A Lua 5.3 string literal for `s`: control bytes as 3-digit `\ddd`, so a digit after one
+/// still reads right (Rust's `{:?}` writes `\0`, which Lua reads as `\01` before a `1`).
+fn lua_quote(s: &str) -> String {
+    let mut out = String::from('"');
+    for c in s.chars() {
+        match c {
+            '"' | '\\' => {
+                out.push('\\');
+                out.push(c);
+            }
+            c if c.is_ascii_control() => out.push_str(&format!("\\{:03}", c as u8)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -563,10 +583,14 @@ some noise
     #[test]
     fn ui_codes_quotes_ids_as_lua_strings() {
         let (chunk, _) = ui_codes(&engine());
-        let odd = "a\"b\\c\nd\u{1b}é\u{200b}";
         let lua = mlua::Lua::new();
-        let back: String = lua.load(format!("return {odd:?}")).eval().unwrap();
-        assert_eq!(back, odd);
+        for odd in ["a\"b\\c\nd\u{1b}é\u{200b}", "a\u{0}1", "\u{7f}9\t"] {
+            let back: String = lua
+                .load(format!("return {}", lua_quote(odd)))
+                .eval()
+                .unwrap();
+            assert_eq!(back, odd);
+        }
         assert!(chunk.starts_with("\n-- amethyst-dev ui-codes"));
     }
 
