@@ -97,8 +97,9 @@ pub struct PackState {
     pub rev: u64,
     pub ui_rev: u64,
     pub items: BTreeMap<String, ItemUi>,
-    /// Per section index: `[available, level, visible, highlight]`.
-    pub sections: Vec<(i64, i64, bool, i64)>,
+    /// Per section index: `[available, level, visible, highlight, reach]`; `reach` is the
+    /// rule level `Tracker::isReachable` gives, which `level` replaces with `Cleared`.
+    pub sections: Vec<(i64, i64, bool, i64, i64)>,
     /// Per map, `[state, highlight]` aligned with [`PackUi::pins`].
     pub pins: BTreeMap<String, Vec<(i8, i64)>>,
     pub overrides: usize,
@@ -291,8 +292,11 @@ pub fn build_state(engine: &PackEngine, ui: &PackUi, overrides: &Overrides) -> P
             Some((code.clone(), item))
         })
         .collect();
-    let sections = (tracker::section_views(lua).into_iter())
-        .map(|(s, visible, highlight)| (s.available, s.level as i64, visible, highlight))
+    let sections = (tracker::section_views(lua).into_iter().enumerate())
+        .map(|(i, (s, visible, highlight))| {
+            let reach = tracker::section_reach(lua, i) as i64;
+            (s.available, s.level as i64, visible, highlight, reach)
+        })
         .collect();
     let pins = (ui.pins.iter())
         .map(|(map, list)| {
@@ -555,6 +559,36 @@ mod tests {
             assert_eq!(*got, tracker::pin_view(e.lua(), pin.at.0, pin.at.1));
         }
         assert!(state.hints.is_empty());
+    }
+
+    #[test]
+    fn a_cleared_section_keeps_its_rule_level_as_reach() {
+        let e = minipack();
+        let locs = tracker::locations(e.lua());
+        let at = |id: &str| locs.sections.iter().position(|s| s.full_id == id).unwrap();
+        let chest = at("Overworld/Cave/Chest");
+        let town = (locs.locations.iter())
+            .find(|l| l.id == "Overworld/Town")
+            .unwrap()
+            .sections[0];
+        let ui = build_ui(&e, smooth(), "grey");
+        let before = build_state(&e, &ui, &Overrides::default()).sections;
+        assert_eq!(
+            (before[chest].0, before[chest].1),
+            (3, 0),
+            "unreachable, 3 left"
+        );
+        for _ in 0..3 {
+            e.click_section("Overworld/Cave", 0, true);
+        }
+        e.settle();
+        let after = build_state(&e, &ui, &Overrides::default()).sections;
+        assert_eq!(
+            (after[chest].1, after[chest].4),
+            (7, 0),
+            "Cleared, still None"
+        );
+        assert_eq!(after[town].4, 0, "a ref reads its target");
     }
 
     #[test]

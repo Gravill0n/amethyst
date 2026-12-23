@@ -15,6 +15,7 @@ function render(layouts: Record<string, unknown>, root: string) {
 				maps: new MapStore(),
 				img: (p) => p,
 				click: () => {},
+				section: () => {},
 			}}
 			root={root}
 		/>,

@@ -9,7 +9,7 @@ import {
 	useState,
 	useSyncExternalStore,
 } from "react";
-import type { PackState, PackUi } from "../ipc.ts";
+import type { ItemButton, PackState, PackUi } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { HIGHLIGHT_COLORS, pinColors } from "./colors.ts";
 import {
@@ -21,6 +21,7 @@ import {
 	type Zoom,
 	zoomAt,
 } from "./mapview.ts";
+import { LocationPopover, type SectionButton } from "./popover.tsx";
 
 export type Pin = PackUi["pins"][string][number];
 type Pt = [number, number];
@@ -170,8 +171,10 @@ export type MapViewProps = {
 	ui: PackUi;
 	state: PackState;
 	img: (path: string) => string;
-	/** Task 20 hooks the location popover here. */
-	open?: (pin: Pin) => void;
+	/** Item clicks in the location popover. */
+	click: (code: string, button: ItemButton) => void;
+	/** Chest clicks in the location popover. */
+	section: (location: string, index: number, button: SectionButton) => void;
 };
 
 export function MapView({
@@ -181,7 +184,8 @@ export function MapView({
 	ui,
 	state,
 	img,
-	open,
+	click,
+	section,
 }: MapViewProps) {
 	const map = ui.maps[name];
 	const src = map ? img(map.img) : "";
@@ -201,6 +205,9 @@ export function MapView({
 	sizes.current = { natural, box };
 	// The press being dragged: where it started, and whether it moved past SLOP.
 	const drag = useRef<{ x: number; y: number; z: Zoom; moved: boolean }>(null);
+	// The pin whose popover is open, by index in `ui.pins[name]`.
+	const [opened, setOpened] = useState<number | null>(null);
+	const pinRefs = useRef<(SVGGElement | null)[]>([]);
 
 	useEffect(() => {
 		const el = ref.current;
@@ -274,112 +281,143 @@ export function MapView({
 			return { pin, i, st, hl };
 		})
 		.filter(({ st }) => st !== -1);
-	const key = (pin: Pin) => (e: KeyboardEvent) => {
+	const key = (i: number) => (e: KeyboardEvent) => {
 		if (e.key !== "Enter" && e.key !== " ") return;
 		e.preventDefault();
-		open?.(pin);
+		setOpened(i);
 	};
+	const close = (i: number) => {
+		setOpened((o) => (o === i ? null : o));
+		// Back to the pin, unless the click that closed it focused something else.
+		const a = document.activeElement;
+		if (
+			!a ||
+			a === document.body ||
+			a === ref.current ||
+			a.closest("[popover]")
+		)
+			pinRefs.current[i]?.focus();
+	};
+	const openPin = opened === null ? undefined : ui.pins[name]?.[opened];
 	return (
-		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls
-		<div
-			ref={ref}
-			role="group"
-			aria-label={name}
-			aria-describedby={help}
-			data-map={name}
-			data-zoom={z.zoom}
-			// biome-ignore lint/a11y/noNoninteractiveTabindex: the map takes keys to zoom and pan
-			tabIndex={0}
-			className="relative min-h-[200px] min-w-[200px] flex-1 overflow-hidden focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400"
-			onKeyDown={keys}
-			onPointerDown={down}
-			onPointerMove={move}
-			onPointerUp={up}
-			onPointerCancel={up}
-			onClickCapture={(e) => {
-				if (drag.current?.moved) e.stopPropagation();
-			}}
-			// Middle click resets (mapwidget.cpp:205-210); no autoscroll on press.
-			onMouseDown={(e) => e.button === 1 && e.preventDefault()}
-			onAuxClick={(e) => {
-				if (e.button === 1) store.set(id, UNZOOMED);
-			}}
-		>
-			<p id={help} className="sr-only">
-				{m.pack_map_help()}
-			</p>
-			{v && natural && (
-				<svg
-					className="absolute inset-0 size-full"
-					viewBox={`${v.x} ${v.y} ${v.w} ${v.h}`}
-				>
-					<title>{name}</title>
-					<filter id={blur} x="-2" y="-2" width="5" height="5">
-						<feGaussianBlur stdDeviation={(GLOW * u) / 3} />
-					</filter>
-					<image
-						href={src}
-						width={natural.w}
-						height={natural.h}
-						style={{ imageRendering: ui.smooth.maps ? "auto" : "pixelated" }}
-					/>
-					{/* Pass 0: glows under every pin. */}
-					{pins.map(({ pin, i, hl }) => {
-						const c = HIGHLIGHT_COLORS[hl];
-						if (!c) return null;
-						return (
-							<polygon
-								key={i}
-								data-glow={pin.location}
-								points={points(pinGeometry(pin, v.base, u).inner)}
-								fill={c}
-								stroke={c}
-								strokeWidth={2 * GLOW * u}
-								strokeLinejoin="round"
-								filter={`url(#${blur})`}
-							/>
-						);
-					})}
-					{pins.map(({ pin, i, st }) => {
-						const g = pinGeometry(pin, v.base, u);
-						const colors = pinColors(st);
-						const uniform = colors.every((x) => x === colors[0]);
-						return (
-							// biome-ignore lint/a11y/useSemanticElements: an SVG pin can't be a <button>
-							<g
-								key={i}
-								role="button"
-								tabIndex={0}
-								aria-label={m.pack_pin({
-									location: ui.locations[pin.location]?.name ?? pin.location,
-									status: status(st),
-								})}
-								data-pin={pin.location}
-								className="group cursor-pointer outline-none"
-								onClick={() => open?.(pin)}
-								onKeyDown={key(pin)}
-							>
-								<polygon points={points(g.outer)} fill="#000" />
-								{uniform ? (
-									<polygon points={points(g.inner)} fill={colors[0]} />
-								) : (
-									g.parts.map((p, j) => (
-										// biome-ignore lint/suspicious/noArrayIndexKey: fixed order
-										<polygon key={j} points={points(p)} fill={colors[j]} />
-									))
-								)}
+		<>
+			{/* biome-ignore lint/a11y/useSemanticElements: a fieldset is for form controls */}
+			<div
+				ref={ref}
+				role="group"
+				aria-label={name}
+				aria-describedby={help}
+				data-map={name}
+				data-zoom={z.zoom}
+				// biome-ignore lint/a11y/noNoninteractiveTabindex: the map takes keys to zoom and pan
+				tabIndex={0}
+				className="relative min-h-[200px] min-w-[200px] flex-1 overflow-hidden focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-sky-400"
+				onKeyDown={keys}
+				onPointerDown={down}
+				onPointerMove={move}
+				onPointerUp={up}
+				onPointerCancel={up}
+				onClickCapture={(e) => {
+					if (drag.current?.moved) e.stopPropagation();
+				}}
+				// Middle click resets (mapwidget.cpp:205-210); no autoscroll on press.
+				onMouseDown={(e) => e.button === 1 && e.preventDefault()}
+				onAuxClick={(e) => {
+					if (e.button === 1) store.set(id, UNZOOMED);
+				}}
+			>
+				<p id={help} className="sr-only">
+					{m.pack_map_help()}
+				</p>
+				{v && natural && (
+					<svg
+						className="absolute inset-0 size-full"
+						viewBox={`${v.x} ${v.y} ${v.w} ${v.h}`}
+					>
+						<title>{name}</title>
+						<filter id={blur} x="-2" y="-2" width="5" height="5">
+							<feGaussianBlur stdDeviation={(GLOW * u) / 3} />
+						</filter>
+						<image
+							href={src}
+							width={natural.w}
+							height={natural.h}
+							style={{ imageRendering: ui.smooth.maps ? "auto" : "pixelated" }}
+						/>
+						{/* Pass 0: glows under every pin. */}
+						{pins.map(({ pin, i, hl }) => {
+							const c = HIGHLIGHT_COLORS[hl];
+							if (!c) return null;
+							return (
 								<polygon
-									points={points(g.outer)}
-									fill="none"
-									stroke="#fff"
-									strokeWidth={2 * u}
-									className="invisible group-focus-visible:visible"
+									key={i}
+									data-glow={pin.location}
+									points={points(pinGeometry(pin, v.base, u).inner)}
+									fill={c}
+									stroke={c}
+									strokeWidth={2 * GLOW * u}
+									strokeLinejoin="round"
+									filter={`url(#${blur})`}
 								/>
-							</g>
-						);
-					})}
-				</svg>
+							);
+						})}
+						{pins.map(({ pin, i, st }) => {
+							const g = pinGeometry(pin, v.base, u);
+							const colors = pinColors(st);
+							const uniform = colors.every((x) => x === colors[0]);
+							return (
+								// biome-ignore lint/a11y/useSemanticElements: an SVG pin can't be a <button>
+								<g
+									key={i}
+									role="button"
+									tabIndex={0}
+									aria-label={m.pack_pin({
+										location: ui.locations[pin.location]?.name ?? pin.location,
+										status: status(st),
+									})}
+									data-pin={pin.location}
+									className="group cursor-pointer outline-none"
+									ref={(el) => {
+										pinRefs.current[i] = el;
+									}}
+									onClick={() => setOpened(i)}
+									onKeyDown={key(i)}
+								>
+									<polygon points={points(g.outer)} fill="#000" />
+									{uniform ? (
+										<polygon points={points(g.inner)} fill={colors[0]} />
+									) : (
+										g.parts.map((p, j) => (
+											// biome-ignore lint/suspicious/noArrayIndexKey: fixed order
+											<polygon key={j} points={points(p)} fill={colors[j]} />
+										))
+									)}
+									<polygon
+										points={points(g.outer)}
+										fill="none"
+										stroke="#fff"
+										strokeWidth={2 * u}
+										className="invisible group-focus-visible:visible"
+									/>
+								</g>
+							);
+						})}
+					</svg>
+				)}
+			</div>
+			{opened !== null && openPin && (
+				<LocationPopover
+					key={opened}
+					id={openPin.location}
+					ui={ui}
+					state={state}
+					img={img}
+					click={click}
+					section={section}
+					anchor={() => pinRefs.current[opened]?.getBoundingClientRect()}
+					onClose={() => close(opened)}
+				/>
 			)}
-		</div>
+		</>
 	);
 }

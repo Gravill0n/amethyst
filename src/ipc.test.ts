@@ -926,7 +926,7 @@ const packState = {
 			overridden: true,
 		},
 	},
-	sections: [[1, 2, true, 0]],
+	sections: [[1, 2, true, 0, 2]],
 	pins: { world: [[3, 1]] },
 	overrides: 1,
 	hints: [{ seq: 4, name: "ActivateTab", value: "Cave" }],
@@ -950,7 +950,7 @@ test("PackUi and PackState parse Rust's samples and reject malformed ones", () =
 			"Map/Hut": { ...loc, sections: [{ ...loc.sections[0], real: "3" }] },
 		},
 	});
-	bad(PackState, { ...packState, sections: [[1, 2, true]] });
+	bad(PackState, { ...packState, sections: [[1, 2, true, 0]] });
 	bad(PackState, { ...packState, pins: { world: [[3, 1.5]] } });
 	bad(PackState, {
 		...packState,

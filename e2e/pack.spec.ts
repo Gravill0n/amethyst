@@ -511,6 +511,8 @@ test("maps zoom with the wheel, pan by drag, reset, and keep it across tabs", as
 	await page.mouse.move(cursor.x - 100, cursor.y, { steps: 5 });
 	await page.mouse.up();
 	expect((await image()).x).toBeCloseTo(i1.x - 100, 0);
+	// The click after a drag is swallowed: no location popover.
+	await expect(page.getByRole("dialog")).toHaveCount(0);
 	await page.mouse.move(cursor.x, cursor.y);
 
 	// Wheel out past 1×: the view comes back to the centre.
@@ -548,6 +550,152 @@ test("maps zoom with the wheel, pan by drag, reset, and keep it across tabs", as
 	await page.keyboard.press("0");
 	await expect(map).toHaveAttribute("data-zoom", "1");
 	expect(await centred()).toBe(true);
+
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("a pin's popover lists its visible sections, clears chests and follows the pin", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.addInitScript(() => {
+		localStorage.setItem("PARAGLIDE_LOCALE", "en");
+	});
+	await page.setViewportSize({ width: 1440, height: 900 });
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald/);
+	const layout = page.locator("[data-layout]");
+	const dialog = page.getByRole("dialog");
+	const chest = (name: string) => dialog.getByRole("button", { name });
+	const label = (section: string) =>
+		dialog.locator(`[data-section="${section}"] p`);
+
+	// The split pin: the reachable gate white, the locked vault red (getSectionColor).
+	const ruins = layout.getByRole("button", { name: /^Ruins:/ });
+	await ruins.click();
+	await expect(dialog).toHaveAccessibleName("Ruins");
+	await expect(label("Gate")).toHaveCSS("color", "rgb(255, 255, 255)");
+	await expect(label("Vault")).toHaveCSS("color", "rgb(210, 32, 32)");
+	await expect(chest("Gate, chests left: 1 of 1")).toBeFocused();
+	await expect(chest("Gate, chests left: 1 of 1")).toHaveAccessibleDescription(
+		"Click clears a chest; right click or Shift+Enter puts one back.",
+	);
+
+	// Left clears one, right puts it back; the pin follows.
+	await chest("Gate, chests left: 1 of 1").click();
+	await expect(chest("Gate, chests left: 0 of 1")).toBeVisible();
+	await expect(
+		layout.getByRole("button", { name: "Ruins: unreachable" }),
+	).toBeVisible();
+	await chest("Gate, chests left: 0 of 1").click({ button: "right" });
+	await expect(chest("Gate, chests left: 1 of 1")).toBeVisible();
+	await chest("Gate, chests left: 1 of 1").click();
+	await chest("Vault, chests left: 1 of 1").click();
+	await expect(chest("Vault, chests left: 0 of 1")).toBeVisible();
+	// Cleared, its title keeps its rule colour (isReachable, not Cleared).
+	await expect(label("Vault")).toHaveCSS("color", "rgb(210, 32, 32)");
+	await expect(
+		layout.getByRole("button", { name: "Ruins: all checked" }),
+	).toBeVisible();
+	expect((await pinFills(page))["Overworld/Ruins"]).toEqual(["#3f3f3f"]);
+	await page.keyboard.press("Escape");
+	await expect(dialog).toHaveCount(0);
+	await expect(ruins).toBeFocused();
+
+	// The tower shows its `ref` target's chests; its hidden section is not listed.
+	await layout.getByRole("button", { name: /^Tower:/ }).click();
+	await expect(dialog).toHaveAccessibleName("Tower");
+	await expect(chest("Chest, chests left: 2 of 2")).toBeVisible();
+	await expect(label("Chest")).toHaveCSS("color", "rgb(210, 32, 32)");
+	await expect(dialog.locator('[data-section="Secret"]')).toHaveCount(0);
+	// An outside click closes it.
+	await page.mouse.click(5, 5);
+	await expect(dialog).toHaveCount(0);
+
+	// Keyboard only: open the hut, clear its bed, click its hosted key, close.
+	const hut = layout.getByRole("button", { name: /^Hut:/ });
+	await hut.focus();
+	await page.keyboard.press("Enter");
+	await expect(dialog).toHaveAccessibleName("Hut");
+	await expect(chest("Bed, chests left: 1 of 1")).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(chest("Bed, chests left: 0 of 1")).toBeFocused();
+	// Its opened image is missing from the pack: the default chest, like PopTracker.
+	await expect(chest("Bed, chests left: 0 of 1").locator("img")).toHaveCount(0);
+	await expect(chest("Bed, chests left: 0 of 1").locator("svg")).toHaveCount(1);
+	await page.keyboard.press("Shift+Enter");
+	await expect(chest("Bed, chests left: 1 of 1")).toBeFocused();
+	const key = dialog.getByRole("button", { name: /^Old Key/ });
+	await expect(key.locator("img")).toHaveCSS(
+		"filter",
+		"grayscale(1) brightness(0.667)",
+	);
+	await page.keyboard.press("Tab");
+	await expect(key).toBeFocused();
+	await page.keyboard.press("Enter");
+	await expect(key.locator("img")).toHaveCSS("filter", "none");
+	await expect(key).toHaveAccessibleName("Old Key, set manually");
+	// The shelf's pack chest image with its count; the bed's default lucide chest without one.
+	const shelf = chest("Shelf, chests left: 3 of 3");
+	await expect(shelf.locator("img")).toHaveCount(1);
+	await expect(shelf).toHaveText("3");
+	await expect(chest("Bed, chests left: 1 of 1").locator("svg")).toHaveCount(1);
+	await expect(chest("Bed, chests left: 1 of 1")).toHaveText("");
+	await page.keyboard.press("Escape");
+	await expect(dialog).toHaveCount(0);
+	await expect(hut).toBeFocused();
+
+	// Zoomed with the popover open: it stays beside its pin, inside the viewport.
+	for (const size of [
+		{ width: 1440, height: 900 },
+		{ width: 900, height: 700 },
+	]) {
+		await page.setViewportSize(size);
+		await expect(hut).toBeFocused();
+		await page.keyboard.press("Enter");
+		await expect(dialog).toBeVisible();
+		const map = await layout
+			.getByRole("group", { name: "overworld" })
+			.boundingBox();
+		if (!map) throw new Error("not laid out");
+		await page.mouse.move(map.x + 10, map.y + 10);
+		for (let i = 0; i < 3; i++) await page.mouse.wheel(0, -100);
+		await expect(
+			layout.getByRole("group", { name: "overworld" }),
+		).toHaveAttribute("data-zoom", String(1.25 ** 3));
+		await expect
+			.poll(async () => {
+				const [d, p] = [await dialog.boundingBox(), await hut.boundingBox()];
+				if (!d || !p) return false;
+				// Playwright's pin box takes in its stroke; the popover goes by the geometry.
+				const beside =
+					Math.abs(d.x - (p.x + p.width + 8)) <= 5 ||
+					Math.abs(d.x + d.width - (p.x - 8)) <= 5;
+				const level =
+					Math.abs(d.y - p.y) <= 5 || d.y + d.height >= size.height - 8;
+				const inside =
+					d.x >= 0 &&
+					d.y >= 0 &&
+					d.x + d.width <= size.width &&
+					d.y + d.height <= size.height;
+				return beside && level && inside;
+			})
+			.toBe(true);
+		await page.keyboard.press("Escape");
+		await expect(hut).toBeFocused();
+		await page.keyboard.press("0");
+	}
+
+	// The clicks persist.
+	await page.reload();
+	await expect(
+		layout.getByRole("button", { name: "Ruins: all checked" }),
+	).toBeVisible();
+	await layout.getByRole("button", { name: /^Ruins:/ }).click();
+	await expect(chest("Gate, chests left: 0 of 1")).toBeVisible();
+	await expect(chest("Vault, chests left: 0 of 1")).toBeVisible();
 
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);

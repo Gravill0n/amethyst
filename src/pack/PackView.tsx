@@ -2,6 +2,7 @@ import { TriangleAlert, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
 	clickItem,
+	clickSection,
 	getOverview,
 	getPackState,
 	getPackUi,
@@ -110,6 +111,11 @@ export function PackView({ name }: { name: string }) {
 						img: (path) => packImageUrl(runner, name, path),
 						click: (code: string, button: ItemButton) => {
 							clickItem(name, code, button)
+								.then(() => pullRef.current())
+								.catch((e) => setClickError(String(e)));
+						},
+						section: (location, index, button) => {
+							clickSection(name, location, index, button)
 								.then(() => pullRef.current())
 								.catch((e) => setClickError(String(e)));
 						},

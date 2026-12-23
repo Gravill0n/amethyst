@@ -1438,7 +1438,7 @@ pub(crate) mod tests {
                 },
             )]
             .into(),
-            sections: vec![(1, 2, true, 0)],
+            sections: vec![(1, 2, true, 0, 2)],
             pins: [("world".into(), vec![(3, 1)])].into(),
             overrides: 1,
             hints: vec![Hint {
@@ -1453,7 +1453,7 @@ pub(crate) mod tests {
                 "items": {"sword": {"name": "Sword", "icon": "images/s.png:@disabled",
                     "overlay": "2", "overlay_color": "#dcdcdc", "overlay_bg": "",
                     "overlay_align": "right", "overlay_font_size": 0, "overridden": true}},
-                "sections": [[1, 2, true, 0]], "pins": {"world": [[3, 1]]},
+                "sections": [[1, 2, true, 0, 2]], "pins": {"world": [[3, 1]]},
                 "overrides": 1, "hints": [{"seq": 4, "name": "ActivateTab", "value": "Cave"}]})
         );
 

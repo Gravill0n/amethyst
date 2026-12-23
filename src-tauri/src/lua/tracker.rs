@@ -1203,6 +1203,14 @@ pub fn locations(lua: &Lua) -> Locations {
     state(lua).locations.clone()
 }
 
+/// `Tracker::isReachable(loc, sec)` (tracker.cpp:1162-1168): the rule level of the section
+/// `idx` shows (its `ref` target), never `Cleared`. The popover colours section names by it.
+pub fn section_reach(lua: &Lua, idx: usize) -> AccessibilityLevel {
+    fresh_levels(lua);
+    let st = state(lua);
+    (st.locations.real_section(idx)).map_or(AccessibilityLevel::None, |r| st.levels.section(r))
+}
+
 /// Every section, by index: its Lua state, whether it shows, and its `Highlight`.
 pub fn section_views(lua: &Lua) -> Vec<(SectionState, bool, i64)> {
     fresh_levels(lua);

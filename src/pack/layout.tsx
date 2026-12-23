@@ -13,6 +13,7 @@ import type { ItemButton, PackState, PackUi } from "../ipc.ts";
 import { Item, type ItemProps } from "./item.tsx";
 import { MapView } from "./map.tsx";
 import type { MapStore } from "./mapview.ts";
+import type { SectionButton } from "./popover.tsx";
 import {
 	color,
 	hAlign,
@@ -37,6 +38,8 @@ export type LayoutCtx = {
 	/** A pack image path as a URL. */
 	img: (path: string) => string;
 	click: (code: string, button: ItemButton) => void;
+	/** A chest click in a location popover. */
+	section: (location: string, index: number, button: SectionButton) => void;
 };
 const Ctx = createContext<LayoutCtx | null>(null);
 const useLayout = () => useContext(Ctx) as LayoutCtx;
@@ -493,7 +496,7 @@ function MapLeaf({
 	style: CSSProperties;
 	slot: string;
 }) {
-	const { ui, state, img, maps: store } = useLayout();
+	const { ui, state, img, maps: store, click, section } = useLayout();
 	const maps = Array.isArray(node.maps)
 		? node.maps.filter((x): x is string => typeof x === "string")
 		: Object.keys(ui.maps);
@@ -510,6 +513,8 @@ function MapLeaf({
 					ui={ui}
 					state={state}
 					img={img}
+					click={click}
+					section={section}
 				/>
 			))}
 		</div>

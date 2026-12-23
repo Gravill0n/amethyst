@@ -3,6 +3,7 @@ import {
 	HIGHLIGHT_COLORS,
 	pinColors,
 	STATE_COLORS,
+	sectionColor,
 	TRIANGLE_VALUES,
 } from "./colors.ts";
 
@@ -62,4 +63,21 @@ test("pins split per triangle row; out of range is the error colour", () => {
 	expect(pinColors(3)).toEqual(["#cf1010", "#cf1010", "#20ff20", "#20ff20"]);
 	expect(pinColors(1)).toEqual(Array(4).fill("#20ff20"));
 	expect(pinColors(16)).toEqual(Array(4).fill("#000000"));
+});
+
+test("section colours are maptooltip.cpp's StateColors mixed 18/255 towards white", () => {
+	const mix = (rgb: number[]) =>
+		`#${rgb
+			.map((v) =>
+				Math.floor((0xff * 18 + v * 237) / 255)
+					.toString(16)
+					.padStart(2, "0"),
+			)
+			.join("")}`;
+	expect(sectionColor(6)).toBe(mix([0xff, 0xff, 0xff]));
+	expect(sectionColor(1)).toBe(mix([0xff, 0xff, 0xff]));
+	expect(sectionColor(7)).toBe(mix([0xff, 0xff, 0xff]));
+	expect(sectionColor(0)).toBe(mix([0xcf, 0x10, 0x10]));
+	expect(sectionColor(5)).toBe(mix([0xff, 0xff, 0x20]));
+	expect(sectionColor(3)).toBe(mix([0x30, 0x40, 0xff]));
 });

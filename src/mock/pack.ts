@@ -41,7 +41,8 @@ const IMAGES: Record<string, string> = {
 	"images/maps/overworld.png": mapImage(800, 600, "#4d7c0f", "Overworld"),
 	"images/maps/cave.png": mapImage(600, 400, "#44403c", "Cave"),
 };
-const MISSING_IMAGE = svg(32, 32, '<rect width="32" height="32" fill="#f0f"/>');
+/** Undecodable, so it fails to load like the pack scheme's 404. */
+const MISSING_IMAGE = "data:image/png;base64,AAAA";
 
 /** The mocked `convertFileSrc(…, "pack")`: `<runner>/<slot>/<path>` to its data URI. */
 export function mockPackImage(src: string): string {
@@ -198,7 +199,11 @@ export const MOCK_PACK_UI: PackUi = {
 		"Overworld/Hut": {
 			name: "Hut",
 			sections: [
-				section("Bed", 1, 0, { hosted: ["key"] }),
+				// Its opened image is not in the pack: the default chest shows.
+				section("Bed", 1, 0, {
+					hosted: ["key"],
+					opened_img: "images/missing_open.png",
+				}),
 				section("Shelf", 3, 1, {
 					img: "images/chest.png",
 					opened_img: "images/chest_open.png",
@@ -298,6 +303,7 @@ export function mockPackState(st: MockPackState): PackState {
 			available ? sec.level(st) : 7,
 			sec.visible?.(st) ?? true,
 			sec.highlight ?? 0,
+			sec.level(st),
 		];
 	});
 	// Like rules.rs pin_state/pin_highlight over the pin's visible sections.

@@ -339,8 +339,9 @@ export const PackState = z.object({
 	ui_rev: z.int(),
 	/** By item code. */
 	items: z.record(z.string(), ItemUi),
-	/** Per section index: [available, level, visible, highlight]; level as rules.rs numbers it. */
-	sections: z.array(z.tuple([z.int(), z.int(), z.boolean(), z.int()])),
+	/** Per section index: [available, level, visible, highlight, reach]; levels as rules.rs numbers
+	 * them. `reach` is `Tracker::isReachable`'s rule level, which `level` replaces with Cleared. */
+	sections: z.array(z.tuple([z.int(), z.int(), z.boolean(), z.int(), z.int()])),
 	/** Per map, [state, highlight] aligned with `PackUi.pins`; state −1 is hidden. */
 	pins: z.record(z.string(), z.array(z.tuple([z.int(), z.int()]))),
 	overrides: z.int(),

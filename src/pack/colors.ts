@@ -57,3 +57,12 @@ export function pinColors(state: number): string[] {
 		? row.map((v) => STATE_COLORS[v])
 		: Array(4).fill(STATE_COLORS[STATE_COLORS.length - 1]);
 }
+
+/** `MapTooltip::getSectionColor` (maptooltip.cpp:14-42): `StateColors` mixed 18/255 towards white,
+ * by `Tracker::isReachable`'s rule level (`PackState` `reach`), cleared or not (`cleared = false`). */
+export function sectionColor(level: number): string {
+	if (level === 0) return "#d22020"; // NONE: red
+	if (level === 5) return "#ffff2f"; // SEQUENCE_BREAK: yellow
+	if (level === 3) return "#3e4dff"; // INSPECT: blue
+	return "#ffffff";
+}
