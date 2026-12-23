@@ -187,3 +187,7 @@ Patched PopTracker v0.35.4 (`pins.patch`), Archipelago 0.6.8 server, Emerald
   `AMETHYST_UI` lines lack those 8 `[1]` locations and their sections. Their pins and
   visibility are in the `AMETHYST_PINS` dump, which `ui_parity` checks. Re-record
   Celeste to cover their section levels too.
+- `ui_parity` compares pins only on the maps our `PackUi` shows (PopTracker dumps every
+  map), so each parity test pins the compared count (`UI_PINS`), and a map that drops out
+  of `build_ui` fails it: Emerald 2959 pins on 378 maps, Platinum 2520 on 192, Celeste
+  3387 on 39 (of 3899 on 92; the rest are on maps our `map_tracker` UI does not show, e.g. B/C sides).

@@ -32,11 +32,16 @@ fn parity_near_goal() {
     parity("near_goal");
 }
 
+/// Pins compared by [`ui_parity`] (on the maps our UI shows), so a dropped map fails it.
+const UI_PINS: usize = 2959;
+
 fn ui_parity(point: &str) {
-    let report = common::ui_parity_report("emerald", &common::emerald_pack(), "standard", point);
+    let (report, pins) =
+        common::ui_parity_report("emerald", &common::emerald_pack(), "standard", point);
     if let Some(report) = report {
         panic!("{point}: {report}");
     }
+    assert_eq!(pins, UI_PINS, "{point}: pins compared");
 }
 
 #[test]

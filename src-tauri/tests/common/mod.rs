@@ -127,7 +127,12 @@ pub fn replay_fixture(engine: &PackEngine, pack: &str, point: &str) {
 /// Replays `tests/fixtures/<pack>/<point>.jsonl` on the pack at `dir` (`variant`), settles,
 /// builds `PackUi` + `PackState` and diffs them against `<point>.ui.expected.json`
 /// ([`ui_diff_report`]). Panics on pack script errors.
-pub fn ui_parity_report(pack: &str, dir: &Path, variant: &str, point: &str) -> Option<String> {
+pub fn ui_parity_report(
+    pack: &str,
+    dir: &Path,
+    variant: &str,
+    point: &str,
+) -> (Option<String>, usize) {
     let t = Instant::now();
     let p = Pack::open(dir).unwrap().with_variant(variant).unwrap();
     let engine = PackEngine::load(p.clone()).unwrap();
@@ -137,13 +142,21 @@ pub fn ui_parity_report(pack: &str, dir: &Path, variant: &str, point: &str) -> O
     let expected: UiExpected =
         serde_json::from_str(&fixture(pack, &format!("{point}.ui.expected.json"))).unwrap();
     let ours = ui_of(&engine, &p, &expected);
+    let maps: Vec<&String> = (ours.pins.as_ref().unwrap()["pins"].as_object())
+        .map(|m| m.keys().collect())
+        .unwrap_or_default();
+    let theirs = &expected.pins.as_ref().unwrap()["pins"];
+    let pins = (maps.iter())
+        .map(|m| theirs[m.as_str()].as_array().map_or(0, Vec::len))
+        .sum();
     println!(
-        "ui parity {pack} {point}: {} sections, {} locations in {:?}",
+        "ui parity {pack} {point}: {} sections, {} locations, {pins} pins on {} maps {maps:?} in {:?}",
         expected.ui.sections.len(),
         expected.ui.locations.len(),
+        maps.len(),
         t.elapsed()
     );
-    ui_diff_report(&ours, &expected)
+    (ui_diff_report(&ours, &expected), pins)
 }
 
 /// Our side of `expected`, in its shape: its section and location IDs resolved like
