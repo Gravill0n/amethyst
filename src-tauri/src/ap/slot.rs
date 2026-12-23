@@ -105,7 +105,7 @@ pub fn hint_cost(pct: i64, total: usize) -> i64 {
 
 /// One hint, named: players from the roster (their number when unknown), the item from the
 /// receiver's game, the location from the finder's game.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HintRow {
     pub receiving: String,
     pub finding: String,

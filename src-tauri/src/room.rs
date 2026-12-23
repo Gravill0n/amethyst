@@ -16,7 +16,7 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, Shared, SlotConfig, SlotStatus, TextLink, hint_cost,
+    ChatBuffer, ChatEntry, ConnState, HintRow, Shared, SlotConfig, SlotStatus, TextLink, hint_cost,
     jittered, now_ms, spawn_slot,
 };
 use crate::logic::{self, LogicState, Msg, Outgoing, SlotPack};
@@ -88,6 +88,13 @@ pub enum HintError {
     NotEnoughPoints,
 }
 
+/// Your slot's game's own names, for hint autocomplete.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HintNames {
+    pub items: Vec<String>,
+    pub locations: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct RoomProbe {
     pub seed_name: String,
@@ -137,6 +144,10 @@ pub struct Overview {
     /// The slot whose connection carries the room's chat; null with none of yours.
     pub chat_slot: Option<String>,
     pub slots: Vec<SlotRow>,
+    /// Every hint about your slots (as receiver or finder), once each, unfound first, then by
+    /// receiver, then by item.
+    /// ponytail: re-sent on every emit; a revision-gated pull (like `get_pack_state`) if it grows.
+    pub hints: Vec<HintRow>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -153,6 +164,30 @@ pub struct SlotRow {
     pub last_sent: Option<u64>,
     /// Your slots' logic; null for the others'.
     pub logic: Option<SlotLogic>,
+    /// Your slots' hint points and what one hint costs; null for the others'.
+    pub hint_points: Option<i64>,
+    pub hint_cost: Option<i64>,
+    /// See [`is_stuck`].
+    pub stuck: bool,
+}
+
+/// What makes two hint rows the same hint, in display order (receiver, then item).
+fn hint_key(h: &HintRow) -> (&str, &str, &str, &str) {
+    (&h.receiving, &h.item, &h.finding, &h.location)
+}
+
+/// A slot is stuck when its pack is Ready with 0 checks in logic, its goal is not done
+/// (`ClientStatus` 30) and it has locations left. Others' slots (no logic), slots without a pack,
+/// and slots still loading or failed never are.
+pub fn is_stuck(
+    logic: Option<&SlotLogic>,
+    goal_status: Option<i64>,
+    checked: usize,
+    total: usize,
+) -> bool {
+    matches!(logic, Some(SlotLogic::Ready { in_logic: 0, .. }))
+        && goal_status != Some(30)
+        && checked < total
 }
 
 /// Serialised as `{"kind": "Loading"}`, `{"kind": "Ready", "detail": {"in_logic", "pack", "errors"}}`,
@@ -635,13 +670,20 @@ impl RoomRunner {
 
     pub fn snapshot(&self) -> Overview {
         let map = self.shared.lock().unwrap();
+        let mut hints: Vec<HintRow> = Vec::new();
         let slots: Vec<SlotRow> = self
             .slots
             .iter()
             .map(|(s, mine)| {
                 let st = map.get(&s.name).cloned().unwrap_or_default();
                 let logic = mine.then(|| self.logic(&s.name, &st));
+                if *mine {
+                    hints.extend(st.hints.iter().cloned());
+                }
                 SlotRow {
+                    stuck: is_stuck(logic.as_ref(), st.goal_status, st.checked, st.total),
+                    hint_points: mine.then_some(st.hint_points),
+                    hint_cost: mine.then(|| hint_cost(st.hint_cost_pct, st.total)),
                     name: s.name.clone(),
                     game: s.game.clone(),
                     mine: *mine,
@@ -654,6 +696,10 @@ impl RoomRunner {
                 }
             })
             .collect();
+        // A hint between two of your slots is in both lists: keep one, found if either is.
+        hints.sort_by(|a, b| hint_key(a).cmp(&hint_key(b)).then(b.found.cmp(&a.found)));
+        hints.dedup_by(|a, b| hint_key(a) == hint_key(b));
+        hints.sort_by_key(|h| h.found);
         let rejected = slots.iter().any(
             |r| matches!(&r.state, ConnState::Refused(e) if e.iter().any(|e| e == "InvalidPassword")),
         );
@@ -672,7 +718,20 @@ impl RoomRunner {
             notice: self.notice.lock().unwrap().clone(),
             chat_slot: self.chat_slot.clone(),
             slots,
+            hints,
         }
+    }
+
+    /// Your slot `slot`'s game's item and location names; None for others' slots.
+    pub fn hint_names(&self, slot: &str) -> Option<HintNames> {
+        if !self.outbound.contains_key(slot) {
+            return None;
+        }
+        let names = self.shared.lock().unwrap().get(slot)?.names.clone();
+        Some(HintNames {
+            items: names.item_names(),
+            locations: names.location_names(),
+        })
     }
 }
 
@@ -1797,6 +1856,19 @@ pub(crate) mod tests {
                 .all(|r| r.state == ConnState::Connected)
         })
         .await;
+        // Autocomplete: the slot's own game's names; nothing for others' slots.
+        assert_eq!(
+            runner.hint_names("P2"),
+            Some(HintNames {
+                items: vec!["Badge".into(), "Potion".into()],
+                locations: vec!["Cave".into(), "Route 103".into()],
+            })
+        );
+        assert_eq!(runner.hint_names("P3"), None);
+        assert_eq!(
+            serde_json::to_value(runner.hint_names("P2")).unwrap(),
+            json!({"items": ["Badge", "Potion"], "locations": ["Cave", "Route 103"]})
+        );
         // 10 % of 4 locations: cost 1.
         runner
             .shared
@@ -2134,6 +2206,118 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn stuck_is_a_ready_pack_with_nothing_in_logic_and_work_left() {
+        let ready = |in_logic| SlotLogic::Ready {
+            in_logic,
+            pack: "Mini".into(),
+            errors: 0,
+        };
+        let (zero, one) = (ready(0), ready(1));
+        let no_pack = SlotLogic::NoPack { errors: 0 };
+        let failed = SlotLogic::Failed("x".into());
+        for (logic, goal, checked, total, want) in [
+            (Some(&zero), None, 0, 4, true),
+            (Some(&zero), Some(20), 3, 4, true),
+            (Some(&zero), Some(30), 3, 4, false),
+            (Some(&zero), None, 4, 4, false),
+            (Some(&one), None, 0, 4, false),
+            (Some(&no_pack), None, 0, 4, false),
+            (Some(&SlotLogic::Loading), None, 0, 4, false),
+            (Some(&failed), None, 0, 4, false),
+            // Someone else's slot.
+            (None, None, 0, 4, false),
+        ] {
+            assert_eq!(
+                is_stuck(logic, goal, checked, total),
+                want,
+                "{logic:?} {goal:?} {checked}/{total}"
+            );
+        }
+    }
+
+    fn hint_row(receiving: &str, finding: &str, item: &str, found: bool) -> HintRow {
+        HintRow {
+            receiving: receiving.into(),
+            finding: finding.into(),
+            item: item.into(),
+            location: format!("{finding}'s spot"),
+            entrance: String::new(),
+            found,
+            status: if found { 40 } else { 0 },
+            item_flags: 1,
+        }
+    }
+
+    #[tokio::test]
+    async fn snapshot_carries_your_hints_once_points_cost_and_stuck() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let runner = RoomRunner::start(
+            &room(&addr, &["P1", "P2"]),
+            "",
+            &cache_dir("snapshot-hints"),
+            Default::default(),
+        );
+        wait_until("P1 connected", || {
+            runner.snapshot().slots[0].state == ConnState::Connected
+        })
+        .await;
+        runner.stop();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        // P1 → P2 sits in both your slots' lists; P3 is not yours, so its list is ignored.
+        let between = hint_row("P2", "P1", "Potion", false);
+        {
+            let mut map = runner.shared.lock().unwrap();
+            let p1 = map.get_mut("P1").unwrap();
+            (p1.hint_points, p1.hint_cost_pct, p1.total) = (12, 10, 50);
+            p1.hints = Arc::new(vec![
+                hint_row("P1", "P4", "Badge", true),
+                between.clone(),
+                hint_row("P1", "P5", "Acro Bike", false),
+            ]);
+            let p2 = map.get_mut("P2").unwrap();
+            p2.hints = Arc::new(vec![
+                // The same hint, already found here: kept once, found.
+                HintRow {
+                    found: true,
+                    status: 40,
+                    ..between.clone()
+                },
+                hint_row("P4", "P2", "Bow", false),
+            ]);
+            map.get_mut("P3").unwrap().hints = Arc::new(vec![hint_row("P3", "P4", "X", false)]);
+        }
+        let o = runner.snapshot();
+        let rows: Vec<_> = o
+            .hints
+            .iter()
+            .map(|h| (h.receiving.as_str(), h.item.as_str(), h.found))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("P1", "Acro Bike", false),
+                ("P4", "Bow", false),
+                ("P1", "Badge", true),
+                ("P2", "Potion", true),
+            ],
+            "unfound first, then by receiver, then by item"
+        );
+        let p1 = &o.slots[0];
+        assert_eq!((p1.hint_points, p1.hint_cost), (Some(12), Some(5)));
+        assert_eq!(
+            (o.slots[1].hint_points, o.slots[1].hint_cost),
+            (Some(0), Some(1))
+        );
+        let p3 = &o.slots[2];
+        assert_eq!(
+            (p3.hint_points, p3.hint_cost, p3.stuck),
+            (None, None, false)
+        );
+        // No pack: never stuck.
+        assert!(o.slots.iter().all(|r| !r.stuck));
+    }
+
+    #[test]
     fn ipc_shapes_are_snake_case_with_tagged_enums() {
         let row = SlotRow {
             name: "P1".into(),
@@ -2149,6 +2333,9 @@ pub(crate) mod tests {
                 pack: "Mini".into(),
                 errors: 2,
             }),
+            hint_points: Some(12),
+            hint_cost: Some(5),
+            stuck: false,
         };
         let o = Overview {
             room_id: "r".into(),
@@ -2160,6 +2347,11 @@ pub(crate) mod tests {
             }),
             chat_slot: Some("P1".into()),
             slots: vec![row],
+            hints: vec![HintRow {
+                entrance: "Misery Mire".into(),
+                status: 30,
+                ..hint_row("P1", "P2", "Hookshot", false)
+            }],
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
@@ -2169,7 +2361,11 @@ pub(crate) mod tests {
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
-                "logic": {"kind": "Ready", "detail": {"in_logic": 4, "pack": "Mini", "errors": 2}}}]})
+                "logic": {"kind": "Ready", "detail": {"in_logic": 4, "pack": "Mini", "errors": 2}},
+                "hint_points": 12, "hint_cost": 5, "stuck": false}],
+                "hints": [{"receiving": "P1", "finding": "P2", "item": "Hookshot",
+                "location": "P2's spot", "entrance": "Misery Mire", "found": false, "status": 30,
+                "item_flags": 1}]})
         );
         for (logic, want) in [
             (SlotLogic::Loading, json!({"kind": "Loading"})),
@@ -2230,9 +2426,14 @@ pub(crate) mod tests {
         // Null, not omitted: a row of someone else's slot and a slot without a pack.
         let other = SlotRow {
             logic: None,
+            hint_points: None,
+            hint_cost: None,
             ..o.slots[0].clone()
         };
-        assert_eq!(serde_json::to_value(&other).unwrap()["logic"], Value::Null);
+        let v = serde_json::to_value(&other).unwrap();
+        for key in ["logic", "hint_points", "hint_cost"] {
+            assert_eq!(v[key], Value::Null, "{key}");
+        }
         let packless = SlotDetail {
             pack: None,
             ..detail.clone()

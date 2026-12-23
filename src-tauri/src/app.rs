@@ -17,8 +17,8 @@ use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
 use crate::packui::{PackState, PackUi};
 use crate::room::{
-    self, ItemButton, Overview, ProbeError, RoomBanner, RoomNotice, RoomProbe, RoomRunner,
-    SayError, SectionButton, SlotChoice, SlotDetail,
+    self, HintError, HintKind, HintNames, HintRequest, ItemButton, Overview, ProbeError,
+    RoomBanner, RoomNotice, RoomProbe, RoomRunner, SayError, SectionButton, SlotChoice, SlotDetail,
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
@@ -421,6 +421,7 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
         notice: None,
         chat_slot: None,
         slots: vec![],
+        hints: vec![],
     })
 }
 
@@ -554,6 +555,11 @@ pub async fn watch_port<F: Future<Output = Option<String>>>(
 /// Sends `text` on the active room's chat slot. No active room (or no runner): `NotConnected`.
 pub fn say(runner: Option<&RoomRunner>, text: &str) -> Result<(), SayError> {
     runner.map_or(Err(SayError::NotConnected), |r| r.say(text))
+}
+
+/// Requests a hint for your slot `slot` in the active room. No active room: `NotConnected`.
+pub fn hint(runner: Option<&RoomRunner>, slot: &str, req: &HintRequest) -> Result<(), HintError> {
+    runner.map_or(Err(HintError::NotConnected), |r| r.request_hint(slot, req))
 }
 
 /// Runs `f` on tokio's blocking pool and awaits it. Every command touching `rooms`, `runner` or
@@ -1018,6 +1024,36 @@ async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
     .await
 }
 
+/// Your slot's game's item and location names; null with no active room or for others' slots.
+#[tauri::command]
+async fn get_hint_names(app: AppHandle, name: String) -> Option<HintNames> {
+    blocking(app, move |_, state| {
+        state
+            .runner
+            .lock()
+            .unwrap()
+            .as_ref()
+            .and_then(|r| r.hint_names(&name))
+    })
+    .await
+}
+
+/// Sends `!hint <target>` (Item) or `!hint_location <target>` (Location) on your slot `name`'s
+/// own connection.
+#[tauri::command]
+async fn request_hint(
+    app: AppHandle,
+    name: String,
+    kind: HintKind,
+    target: String,
+) -> Result<(), HintError> {
+    blocking(app, move |_, state| {
+        let req = HintRequest { kind, name: target };
+        hint(state.runner.lock().unwrap().as_ref(), &name, &req)
+    })
+    .await
+}
+
 /// `f` on the active room's runner; `Err` with no active room.
 async fn on_runner<T: Send + 'static>(
     app: AppHandle,
@@ -1216,6 +1252,8 @@ pub fn run() {
             set_slot_pack,
             get_chat,
             send_chat,
+            get_hint_names,
+            request_hint,
             get_pack_ui,
             get_pack_state,
             click_item,
@@ -1414,6 +1452,17 @@ mod tests {
     #[test]
     fn send_chat_without_an_active_room_is_not_connected() {
         assert_eq!(say(None, "hello"), Err(SayError::NotConnected));
+    }
+
+    #[test]
+    fn request_hint_without_an_active_room_is_not_connected() {
+        let req: HintRequest =
+            serde_json::from_value(serde_json::json!({"kind": "Location", "name": "Cave"}))
+                .unwrap();
+        assert_eq!(req.kind, HintKind::Location);
+        let err = hint(None, "P1", &req).unwrap_err();
+        assert_eq!(err, HintError::NotConnected);
+        assert_eq!(serde_json::to_value(err).unwrap(), "NotConnected");
     }
 
     #[test]

@@ -99,8 +99,28 @@ export const SlotRow = z.object({
 	last_sent: z.int().nullable(),
 	/** Your slots' logic; null for the others'. */
 	logic: SlotLogic.nullable(),
+	/** Your slots' hint points and what one hint costs; null for the others'. */
+	hint_points: z.int().nullable(),
+	hint_cost: z.int().nullable(),
+	/** Ready pack with 0 checks in logic, goal not done, locations left (room.rs `is_stuck`). */
+	stuck: z.boolean(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
+
+/** A hint about one of your slots (ap/slot.rs `HintRow`): the item is named from the receiver's
+ * game, the location from the finder's. `status` is a HintStatus: 0 unspecified, 10 no priority,
+ * 20 avoid, 30 priority, 40 found. An empty `entrance` is none. */
+export const HintRow = z.object({
+	receiving: z.string(),
+	finding: z.string(),
+	item: z.string(),
+	location: z.string(),
+	entrance: z.string(),
+	found: z.boolean(),
+	status: z.int(),
+	item_flags: z.int(),
+});
+export type HintRow = z.infer<typeof HintRow>;
 
 export const Overview = z.object({
 	room_id: z.string(),
@@ -120,6 +140,8 @@ export const Overview = z.object({
 	/** The slot whose connection carries the room's chat; null with none of yours. */
 	chat_slot: z.string().nullable(),
 	slots: z.array(SlotRow),
+	/** Every hint about your slots, once each: unfound first, then by receiver, then by item. */
+	hints: z.array(HintRow),
 });
 export type Overview = z.infer<typeof Overview>;
 
@@ -231,6 +253,25 @@ export type ChatEvent = z.infer<typeof ChatEvent>;
 
 export const SayError = z.enum(["NotConnected", "Invalid"]);
 export type SayError = z.infer<typeof SayError>;
+
+/** `Item` sends `!hint <target>`, `Location` sends `!hint_location <target>`. */
+export type HintKind = "Item" | "Location";
+
+/** Why request_hint sent nothing (room.rs `HintError`). */
+export const HintError = z.enum([
+	"UnknownSlot",
+	"NotConnected",
+	"UnknownName",
+	"NotEnoughPoints",
+]);
+export type HintError = z.infer<typeof HintError>;
+
+/** Your slot's game's own names, sorted (room.rs `HintNames`). */
+export const HintNames = z.object({
+	items: z.array(z.string()),
+	locations: z.array(z.string()),
+});
+export type HintNames = z.infer<typeof HintNames>;
 
 export const WebTracker = z.object({
 	base: z.string(),
@@ -495,6 +536,21 @@ export async function getChat(): Promise<ChatEntry[]> {
 
 export function sendChat(text: string): Promise<Result<null, SayError>> {
 	return call("send_chat", { text }, z.null(), SayError);
+}
+
+/** Hint autocomplete for your slot; null for others' slots or with no active room. */
+export async function getHintNames(name: string): Promise<HintNames | null> {
+	return HintNames.nullable().parse(await invoke("get_hint_names", { name }));
+}
+
+/** Sends the hint on your slot `name`'s own connection (not the chat slot's). It shows up in
+ * `Overview.hints` when the server answers; no active room is `NotConnected`. */
+export function requestHint(
+	name: string,
+	kind: HintKind,
+	target: string,
+): Promise<Result<null, HintError>> {
+	return call("request_hint", { name, kind, target }, z.null(), HintError);
 }
 
 export function resolveRoomPage(

@@ -7,6 +7,8 @@ import type {
 	ChatEntry,
 	ChatLine,
 	ChatPart,
+	HintNames,
+	HintRow,
 	ItemButton,
 	Overview,
 	PackChoice,
@@ -83,13 +85,17 @@ export type MockState = {
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
 	/** `mockLogic`: the first of your slots' logic. */
-	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | null;
+	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | "Stuck" | null;
 	/** `mockSetPackError`: set_slot_pack fails. */
 	setPackError?: boolean;
 	/** Saved pack choices by slot name; absent means Auto. */
 	choices: Record<string, PackChoice>;
 	/** The invented pack's state (src/mock/pack.ts); absent in state saved before it existed. */
 	pack?: MockPackState;
+	/** Hints about your slots, unsorted; absent in state saved before they existed. */
+	hints?: HintRow[];
+	/** Your slots' hint points by name. */
+	hintPoints?: Record<string, number>;
 };
 
 const BANNERS: Overview["banner"][] = [
@@ -169,6 +175,106 @@ const ITEMS: Record<string, SlotDetail["items"]> = {
 		{ name: "Rupees (20)", count: 3 },
 	],
 };
+/** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
+const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
+const HINT_POINTS: Record<string, number> = {
+	Gravi_Emerald: 12,
+	Gravi_Zelda: 2,
+};
+/** Hint autocomplete per game, sorted like Rust; your Emerald slot's locations are its MISSING. */
+const HINT_NAMES: Record<string, HintNames> = {
+	"Pokemon Emerald": {
+		items: [
+			"Acro Bike",
+			"Dynamo Badge",
+			"Mach Bike",
+			"Potion",
+			"Stone Badge",
+			"Super Potion",
+			"Surf",
+		],
+		locations: MISSING.map((x) => x.name),
+	},
+	"A Link to the Past": {
+		items: [
+			"Bow",
+			"Hookshot",
+			"Ice Trap",
+			"Progressive Glove",
+			"Progressive Sword",
+			"Rupees (20)",
+		],
+		locations: [
+			"Eastern Palace - Big Key Chest",
+			"Eastern Palace - Compass Chest",
+			"Kakariko Well - Top",
+			"Link's House",
+			"Sanctuary",
+		],
+	},
+};
+const hintRow = (
+	receiving: string,
+	finding: string,
+	item: string,
+	location: string,
+	more: Partial<HintRow> = {},
+): HintRow => ({
+	receiving,
+	finding,
+	item,
+	location,
+	entrance: "",
+	found: false,
+	status: 0,
+	item_flags: 1,
+	...more,
+});
+/** For you and against you, found and unfound, every non-default status, an entrance, and one
+ * between your own two slots. Items are named from the receiver's game, locations from the finder's. */
+const SEED_HINTS: HintRow[] = [
+	hintRow("Gravi_Emerald", "Link", "Mach Bike", "Route 119 - Hidden Item", {
+		status: 30,
+	}),
+	hintRow("Gravi_Zelda", "Zelda", "Hookshot", "Swamp Palace - Big Chest", {
+		entrance: "Misery Mire",
+	}),
+	hintRow("Gravi_Zelda", "Gary", "Ice Trap", "Norfair - Ice Beam", {
+		status: 20,
+		item_flags: 4,
+	}),
+	hintRow("Ash", "Gravi_Emerald", "Morph Ball", "Route 104 - Item 2", {
+		status: 10,
+	}),
+	hintRow(
+		"Gravi_Zelda",
+		"Gravi_Emerald",
+		"Progressive Glove",
+		"Rusturf Tunnel - Item 1",
+	),
+	hintRow("Gravi_Emerald", "Ash", "Acro Bike", "Brinstar - Charge Beam", {
+		found: true,
+		status: 40,
+	}),
+	hintRow("Samus", "Gravi_Zelda", "Missile", "Eastern Palace - Big Key Chest", {
+		found: true,
+		status: 40,
+		item_flags: 0,
+	}),
+];
+
+/** Like room.rs `is_stuck`. */
+const isStuck = (
+	logic: SlotLogic | null,
+	goal: number | null,
+	checked: number,
+	total: number,
+) =>
+	logic?.kind === "Ready" &&
+	logic.detail.in_logic === 0 &&
+	goal !== 30 &&
+	checked < total;
+
 // Like pack/mod.rs normalize_game_name: "Pokémon Emerald" matches "Pokemon Emerald".
 const norm = (g: string) =>
 	g.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
@@ -266,7 +372,11 @@ const SEED_CHAT: ChatLine[] = [
  * Logic: your Pokemon Emerald slot auto-matches a pack and is Ready (in_logic grows with ticks),
  * your other games have none (NoPack); others' rows have no logic. `mockLogic=Loading|Failed`
  * sets your first slot's logic; `ManyErrors` makes it Ready with 143 errors (20 listed), and
- * `NoPackLoaded` makes its pack load but map nothing (NoPack with a pack).
+ * `NoPackLoaded` makes its pack load but map nothing (NoPack with a pack), and `Stuck` makes it Ready
+ * with 0 in logic for good (a stuck slot).
+ * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
+ * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
+ * received by the slot; Location: found by the slot there) and takes the cost.
  * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -313,14 +423,21 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		logic: ["Loading", "Failed", "ManyErrors", "NoPackLoaded"].includes(
-			params.get("mockLogic") ?? "",
-		)
+		logic: [
+			"Loading",
+			"Failed",
+			"ManyErrors",
+			"NoPackLoaded",
+			"Stuck",
+		].includes(params.get("mockLogic") ?? "")
 			? (params.get("mockLogic") as MockState["logic"])
 			: null,
 		setPackError: params.get("mockSetPackError") === "1",
 		choices: {},
 		pack: seedPack(),
+		hints:
+			params.get("mockHints") === "0" ? [] : SEED_HINTS.map((h) => ({ ...h })),
+		hintPoints: { ...HINT_POINTS },
 	};
 }
 
@@ -378,7 +495,10 @@ export function createMock(
 		const { game } = room.slots[i];
 		const { choice, pack } = packOf(name, game);
 		const first = name === room.my_slots[0];
-		const inLogic = Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
+		const inLogic =
+			first && s.logic === "Stuck"
+				? 0
+				: Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
 		const failed = pack && first && s.logic === "Failed";
 		const many = pack && first && s.logic === "ManyErrors";
 		// Like Rust: the first 20 distinct messages, the total in the logic. One repeat anyway,
@@ -451,6 +571,9 @@ export function createMock(
 		if (!room) return null;
 		const now = Date.now();
 		const chat = chatSlot(room);
+		const unreadable = s.banner === "PasswordUnavailable";
+		const about = (h: HintRow) =>
+			room.my_slots.includes(h.receiving) || room.my_slots.includes(h.finding);
 		return {
 			room_id: room.id,
 			runner: s.runner,
@@ -459,40 +582,88 @@ export function createMock(
 			notice: s.notice,
 			chat_slot: chat,
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
-			slots: (s.banner === "PasswordUnavailable" ? [] : room.slots).map(
-				(slot, i): SlotRow => {
-					const mine = room.my_slots.includes(slot.name);
-					const total = 100 + i * 10;
-					const checked = Math.min(total, i * 7 + s.ticks * (i % 3));
-					return {
-						name: slot.name,
-						game: slot.game,
-						mine,
-						state:
-							s.chatDown && slot.name === chat
-								? {
-										kind: "Reconnecting",
-										detail: { attempt: 1, retry_at: now + 3000 },
-									}
-								: room.web_tracker && !mine
-									? { kind: "WebTracker", detail: { updated_at: now - 10_000 } }
-									: i === 3
-										? {
-												kind: "Reconnecting",
-												detail: { attempt: 2, retry_at: now + 5000 },
-											}
-										: i === 7
-											? { kind: "Refused", detail: ["InvalidSlot"] }
-											: { kind: "Connected" },
-						checked,
-						total,
-						goal_status: i === 7 ? null : i === 5 ? 30 : 20,
-						last_sent: s.lastSent[slot.name] ?? null,
-						logic: mine ? (slotDetail(room, slot.name)?.logic ?? null) : null,
-					};
-				},
+			slots: (unreadable ? [] : room.slots).map((slot, i): SlotRow => {
+				const mine = room.my_slots.includes(slot.name);
+				const total = 100 + i * 10;
+				const checked = Math.min(total, i * 7 + s.ticks * (i % 3));
+				const goal_status = i === 7 ? null : i === 5 ? 30 : 20;
+				const logic = mine
+					? (slotDetail(room, slot.name)?.logic ?? null)
+					: null;
+				return {
+					name: slot.name,
+					game: slot.game,
+					mine,
+					state:
+						s.chatDown && slot.name === chat
+							? {
+									kind: "Reconnecting",
+									detail: { attempt: 1, retry_at: now + 3000 },
+								}
+							: room.web_tracker && !mine
+								? { kind: "WebTracker", detail: { updated_at: now - 10_000 } }
+								: i === 3
+									? {
+											kind: "Reconnecting",
+											detail: { attempt: 2, retry_at: now + 5000 },
+										}
+									: i === 7
+										? { kind: "Refused", detail: ["InvalidSlot"] }
+										: { kind: "Connected" },
+					checked,
+					total,
+					goal_status,
+					last_sent: s.lastSent[slot.name] ?? null,
+					logic,
+					hint_points: mine ? (s.hintPoints?.[slot.name] ?? 0) : null,
+					hint_cost: mine ? (HINT_COST[slot.name] ?? 1) : null,
+					stuck: isStuck(logic, goal_status, checked, total),
+				};
+			}),
+			// Like Rust: unfound first, then by receiver, then by item.
+			hints: (unreadable ? [] : (s.hints ?? []).filter(about)).sort(
+				(a, b) =>
+					Number(a.found) - Number(b.found) ||
+					a.receiving.localeCompare(b.receiving) ||
+					a.item.localeCompare(b.item),
 			),
 		};
+	}
+
+	/** Like Rust's request_hint: the same checks in the same order, errors as plain strings. */
+	function requestHint(name: string, kind: unknown, target: string) {
+		const room = activeRoom();
+		if (!room) throw "NotConnected";
+		if (!room.my_slots.includes(name)) throw "UnknownSlot";
+		const row = overview()?.slots.find((r) => r.name === name);
+		if (row?.state.kind !== "Connected") throw "NotConnected";
+		const names = HINT_NAMES[row.game];
+		const list = kind === "Location" ? names?.locations : names?.items;
+		if (!list?.includes(target)) throw "UnknownName";
+		const cost = row.hint_cost ?? 0;
+		if ((row.hint_points ?? 0) < cost) throw "NotEnoughPoints";
+		// Someone else's slot holds your item, or receives what sits at your location.
+		const other =
+			room.slots.find((x) => !room.my_slots.includes(x.name))?.name ?? name;
+		const hint =
+			kind === "Location"
+				? hintRow(other, name, "Energy Tank", target)
+				: hintRow(name, other, target, `Mock Check (${target})`);
+		s.hints ??= [];
+		// Like the server, an existing hint is free.
+		if (
+			s.hints.some(
+				(h) =>
+					h.receiving === hint.receiving &&
+					h.finding === hint.finding &&
+					h.item === hint.item &&
+					h.location === hint.location,
+			)
+		)
+			return null;
+		s.hints.push(hint);
+		s.hintPoints = { ...s.hintPoints, [name]: (row.hint_points ?? 0) - cost };
+		return null;
 	}
 
 	async function handle(cmd: string, args: unknown): Promise<unknown> {
@@ -663,6 +834,14 @@ export function createMock(
 					addChat(plain("CommandResult", `Mock reply to ${t}`));
 				return null;
 			}
+			case "get_hint_names": {
+				const room = activeRoom();
+				const slot = room?.slots.find((x) => x.name === a.name);
+				if (!room || !slot || !room.my_slots.includes(slot.name)) return null;
+				return HINT_NAMES[slot.game] ?? { items: [], locations: [] };
+			}
+			case "request_hint":
+				return requestHint(String(a.name), a.kind, String(a.target));
 			case "resolve_room_page": {
 				const url = String(a.url ?? "");
 				if (!url.startsWith("https://")) throw "InvalidUrl";
