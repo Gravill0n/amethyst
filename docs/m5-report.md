@@ -21,6 +21,7 @@ Gravi_FireRed. Server events came from the server console, and goals from a smal
 | First run of a room | 0 | 0 |
 | 5 items at once for one slot | 1, items and new checks counted | 1 |
 | 1 item that opens checks | 1, with the item's name | 1 |
+| Items 4 s apart, on the final build | 2 toasts at least 10 s apart | 2 |
 | 1 item that opens nothing (2 tries) | 0 | 0 |
 | New hint | 1 | 1 |
 | Hint for an item already found | 0 | 0 |
