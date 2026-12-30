@@ -4,6 +4,7 @@ pub mod dump;
 pub mod engine;
 pub mod logic;
 pub mod lua;
+pub mod notify;
 pub mod pack;
 pub mod packui;
 pub mod room;

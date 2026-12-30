@@ -237,5 +237,6 @@
 	"hints_request_not_enough_points": "Pas assez de points d'indice : {slot} ne peut pas encore payer un indice.",
 	"hints_request_kind": "Indice sur",
 	"hints_request_location": "Lieu",
-	"hints_request_unknown_location": "Choisissez un lieu dans la liste : ce nom n'existe pas dans le jeu de l'emplacement."
+	"hints_request_unknown_location": "Choisissez un lieu dans la liste : ce nom n'existe pas dans le jeu de l'emplacement.",
+	"notify_goal_reached": "Objectif atteint"
 }
