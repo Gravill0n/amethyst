@@ -11,7 +11,7 @@ names, passwords and spoiler content are left out on purpose.
 | In-logic counts at the 9 recorded points | Equal to the spec: Emerald 79 / 423 / 568, Platinum 33 / 34 / 34, Celeste 29 / 29 / 51 |
 | All 8 slots show logic | Yes, about 18 s after the start for all of them together |
 | An item that opens checks updates the count and gives one notification | 6 items sent one by one: the 3 that opened checks gave one each, the other 3 none |
-| Each missing piece has its reason, the others keep their logic | Yes for Archipelago, the tracker, an apworld and a YAML. An exception for one game: see below |
+| Each missing piece has its reason, the others keep their logic | Yes for Archipelago, the tracker, an apworld and a YAML. One game says it differently: see below |
 | A killed helper comes back | Within 4 s, without an extra notification |
 | None is left after closing the app | Gone within 2 s after closing the window, SIGTERM and SIGKILL, also while it was loading |
 | Nothing written before "Set up" | The 239 entries of the Archipelago folder are the same after a run |
@@ -38,9 +38,15 @@ Platinum and Celeste.
   each start. The slots say that Archipelago couldn't start, and why.
 - **The pages stay in place on an update.** They used to go back to the top at each event of the room.
 
+## After the review
+Three reviews (code, tests, security) found nothing critical. Fixed since the checks above: slots that crash or hang the
+helper no longer stop the others; a replaced apworld without a version gives no false notification; one server frame
+can't fill the memory (5.7 GB before, 75 MB now); a hostile YAML in `Players` is refused; Amethyst kills the helper when
+it exits; a slot page can't stay on "Loading the logic…" in a quiet room.
+
 ## Known limits
-- **An apworld that Archipelago also bundles:** without your newer copy, the older bundled one is used, and the
-  tracker refuses it because it doesn't match the room.
+- **An apworld that Archipelago also bundles:** without your newer copy, the older bundled one is used. The slot then
+  says that its world couldn't be rebuilt and that the apworld's version can be the cause, not that it is missing.
 - **A YAML with the right name and game whose world can't be built** still replaces the copy Amethyst had.
 - **Deleting a room** leaves its YAML copies in the config folder, like the mute files.
 - Archipelago leaves a small `tmp*cacert.pem` in the temp folder at each start.

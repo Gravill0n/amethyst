@@ -1,7 +1,7 @@
 # v2 design: apworld logic, new screens, notifications in the app
 
 Decided 2026-12-30, after the proof of concept (M0–M5). This is the spec for M6, M7 and M8 of the
-[roadmap](../ROADMAP.md). Not built yet: until M6 lands, the app still runs PopTracker packs.
+[roadmap](../ROADMAP.md). M6 is built; M7 and M8 are not yet.
 
 ## Why
 - PopTracker packs caused large bugs and slowness, and many games have no pack.
@@ -183,7 +183,7 @@ Mockups were drawn for 12 screens and are kept outside this public repo, in `tas
 | Risk | Impact | Mitigation |
 |---|---|---|
 | The AppImage doesn't start from Amethyst (no FUSE, inherited environment) | No logic | First task of M6; clean environment, and the cause is shown |
-| Universal Tracker changes its internals | Logic breaks after an update | One file to fix; versions shown in Settings |
+| Universal Tracker changes its internals | Logic breaks after an update | One file to fix; each slot's logic records the tracker's version |
 | A YAML with random options gives other options than the seed's | Wrong checks for that game | Compare with the local server; warn when a world doesn't restore its options from slot data |
 | Hundreds of regions | Slow page | Render rows only for open regions |
 | Helper on Windows | No logic there | Console launcher; verified with M9's installer |
