@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::watch;
@@ -1365,8 +1365,14 @@ pub fn run() {
             retry_logic,
             choose_slot_yaml
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running the Tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building the Tauri application")
+        .run(|_, event| {
+            // The process ends right after this, without a word to the tasks.
+            if let RunEvent::Exit = event {
+                crate::helper::kill_all();
+            }
+        });
 }
 
 #[cfg(test)]

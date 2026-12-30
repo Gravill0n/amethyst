@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,8 @@ use crate::ap::protocol::NetworkItem;
 const MAX_LINE: usize = 4 << 20;
 /// The longest [`Report::Failed`] detail, in characters: the helper's own limit.
 const MAX_DETAIL: usize = 1000;
-/// How many times in [`Limits::window`] a process is replaced before the logic stops.
+/// How many times in [`Limits::window`] a process is replaced before the logic stops, not counting the
+/// slots that were left out for it.
 const MAX_RESTARTS: usize = 3;
 
 /// How long the process may take, shorter in tests.
@@ -120,7 +121,8 @@ pub struct World {
     pub archipelago: String,
     /// Universal Tracker's version. None when it is missing: then no slot loads.
     pub tracker: Option<String>,
-    /// The apworld's version.
+    /// The apworld's version and its file's digest, as in `1.2.0+0123456789ab`. Without the digest for a
+    /// world that isn't one file.
     pub version: String,
     /// Of the YAML the world was built from, if it needs one.
     pub yaml_digest: Option<String>,
@@ -145,7 +147,8 @@ pub enum Why {
     Generator,
     /// The helper failed on this slot, with a detail, or died twice while it worked on it.
     Crash,
-    /// No answer in time. Like the next two, only [`Helper::retry`] ends it, and the helper can't say it.
+    /// No answer in time. [`Helper::retry`] or another YAML ends it; only the former ends the next two.
+    /// The helper can't say any of the three.
     #[serde(skip_deserializing)]
     Timeout,
     /// The helper had to be restarted too often.
@@ -191,12 +194,18 @@ pub struct Helper {
 pub struct SlotHandle {
     name: String,
     tx: UnboundedSender<Msg>,
+    newest: Newest,
     reports: watch::Receiver<Report>,
 }
 
+/// A slot's newest state, until the actor takes it. Not in the queue: states can come faster than they
+/// are read, and each may hold a long list of its own.
+type Newest = Arc<Mutex<Option<State>>>;
+
 enum Msg {
-    Slot(String, watch::Sender<Report>),
-    State(String, State),
+    Slot(String, watch::Sender<Report>, Newest),
+    /// The slot's [`Newest`] was empty and no longer is.
+    State(String),
     Yaml(String, Pick),
     Retry,
 }
@@ -254,10 +263,12 @@ impl Helper {
     /// Adds the slot `name`. Once per slot.
     pub fn slot(&self, name: &str) -> SlotHandle {
         let (reports_tx, reports) = watch::channel(self.first.clone());
-        let _ = self.tx.send(Msg::Slot(name.into(), reports_tx));
+        let newest = Newest::default();
+        let _ = (self.tx).send(Msg::Slot(name.into(), reports_tx, newest.clone()));
         SlotHandle {
             name: name.into(),
             tx: self.tx.clone(),
+            newest,
             reports,
         }
     }
@@ -266,10 +277,13 @@ impl Helper {
 impl SlotHandle {
     /// Asks for the logic of `state`, instead of any earlier one still waiting.
     pub fn send(&self, state: State) {
-        let _ = self.tx.send(Msg::State(self.name.clone(), state));
+        if self.newest.lock().unwrap().replace(state).is_none() {
+            let _ = self.tx.send(Msg::State(self.name.clone()));
+        }
     }
 
-    /// The latest report; `Loading` until the first answer, and while the slot is loaded again.
+    /// The latest report. The first one is `Loading`, or `Failed` if the helper is known not to run.
+    /// It is `Loading` again while the slot gets another world.
     pub fn reports(&self) -> watch::Receiver<Report> {
         self.reports.clone()
     }
@@ -334,7 +348,8 @@ struct Versions {
 
 struct Slot {
     reports: watch::Sender<Report>,
-    /// The newest one.
+    newest: Newest,
+    /// The last one taken from `newest`.
     state: Option<State>,
     /// What it was last loaded with, whether that worked or not.
     info: Option<Arc<SlotInfo>>,
@@ -369,12 +384,13 @@ struct Slots {
 impl Slots {
     fn take(&mut self, msg: Msg) {
         match msg {
-            Msg::Slot(name, reports) => {
+            Msg::Slot(name, reports, newest) => {
                 if let Some(stopped) = &self.stopped {
                     reports.send_replace(stopped.clone());
                 }
                 let slot = Slot {
                     reports,
+                    newest,
                     state: None,
                     info: None,
                     world: None,
@@ -385,9 +401,10 @@ impl Slots {
                 };
                 self.slots.insert(name, slot);
             }
-            Msg::State(name, state) => {
+            Msg::State(name) => {
                 if let Some(slot) = self.slots.get_mut(&name) {
-                    slot.state = Some(state);
+                    // Always there: only this takes it.
+                    slot.state = slot.newest.lock().unwrap().take();
                     self.wait(name);
                 }
             }
@@ -431,12 +448,14 @@ impl Slots {
         self.waiting = waiting.collect();
     }
 
-    /// The process is gone, `stuck` or dead, and with it all that was loaded.
-    fn lost(&mut self, stuck: bool) {
+    /// The process is gone, `stuck` or dead, and with it all that was loaded. Gives the slot it was
+    /// working on, and whether that one is left out from now on.
+    fn lost(&mut self, stuck: bool) -> Option<(String, bool)> {
         self.versions = None;
         for slot in self.slots.values_mut() {
             slot.again |= slot.world.is_some();
         }
+        let mut lost = None;
         if let Some((name, _)) = self.asked.take()
             && let Some(slot) = self.slots.get_mut(&name)
         {
@@ -450,8 +469,10 @@ impl Slots {
                 });
             }
             slot.killed = true;
+            lost = Some((name, slot.blocked));
         }
         self.wait_all();
+        lost
     }
 
     /// No logic for any slot until [`Helper::retry`].
@@ -526,6 +547,7 @@ impl Slots {
                 }
                 // Only a `yaml_dir` that isn't UTF-8.
                 Err(e) => {
+                    slot.pick = None;
                     slot.reports.send_replace(Report::Failed {
                         why: Why::Crash,
                         detail: Some(e.to_string()),
@@ -632,7 +654,8 @@ async fn run(
     limits: Limits,
     mut slots: Slots,
 ) {
-    let mut restarts: Vec<Instant> = Vec::new();
+    // With the slot each one was for, if any.
+    let mut restarts: Vec<(Instant, Option<String>)> = Vec::new();
     loop {
         while slots.waiting.is_empty() && !slots.retry {
             let Some(msg) = msgs.recv().await else { return };
@@ -677,16 +700,51 @@ async fn run(
             }
             End::Stuck | End::Died => {
                 drop(process);
-                slots.lost(end == End::Stuck);
+                let lost = slots.lost(end == End::Stuck);
                 let now = Instant::now();
-                restarts.retain(|restart| now - *restart < limits.window);
-                if restarts.len() == MAX_RESTARTS {
-                    slots.stop(Why::Stopped, None);
-                } else {
-                    restarts.push(now);
+                restarts.retain(|(at, _)| now - *at < limits.window);
+                match lost {
+                    // The cause is gone, so none of its restarts counts. That happens once per slot,
+                    // until the user acts.
+                    Some((name, true)) => restarts.retain(|(_, slot)| slot.as_ref() != Some(&name)),
+                    _ if restarts.len() == MAX_RESTARTS => slots.stop(Why::Stopped, None),
+                    lost => restarts.push((now, lost.map(|(name, _)| name))),
                 }
             }
         }
+    }
+}
+
+/// The ID of each living helper: of its process group, or on Windows of its process. None once
+/// Amethyst exits: no helper starts any more.
+static LIVING: Mutex<Option<BTreeSet<u32>>> = Mutex::new(Some(BTreeSet::new()));
+
+/// Kills every helper of this program, before it returns, and lets no other start. For Amethyst's exit,
+/// which doesn't wait for the tasks that own them: a helper ends with its stdin, but not while a
+/// world's native code keeps Python busy, nor before our own file runs in it.
+pub fn kill_all() {
+    for id in LIVING.lock().unwrap().take().into_iter().flatten() {
+        kill(id);
+    }
+}
+
+/// `id` as in [`LIVING`].
+fn kill(id: u32) {
+    #[cfg(unix)]
+    if let Some(group) = rustix::process::Pid::from_raw(id.cast_signed()) {
+        let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = Command::new("taskkill")
+            .args(["/F", "/T", "/PID", &id.to_string()])
+            .creation_flags(CREATE_NO_WINDOW)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
     }
 }
 
@@ -701,14 +759,13 @@ enum End {
     Died,
 }
 
-/// One start of the helper. Killed when dropped, also with the runtime. When Amethyst itself ends
-/// without that, the system closes the helper's stdin, which ends it too.
+/// One start of the helper. Killed when dropped, also with the runtime, and by [`kill_all`]. When
+/// Amethyst itself is killed, the system closes the helper's stdin, which most often ends it too.
 struct Process {
     child: Child,
-    /// The ID of its process group: the launcher may be a child of `child`, which a kill of `child`
-    /// alone would leave running.
-    #[cfg(unix)]
-    group: Option<rustix::process::Pid>,
+    /// See [`LIVING`]: the launcher may be a child of `child`, which a kill of `child` alone would leave
+    /// running. None once killed.
+    id: Option<u32>,
     /// None once closed.
     stdin: Option<ChildStdin>,
     lines: Lines<ChildStdout>,
@@ -723,10 +780,16 @@ impl Process {
         command.stderr(Stdio::piped());
         #[cfg(unix)]
         command.process_group(0);
+        // Held until it is in, so that `kill_all` can't miss it.
+        let mut living = LIVING.lock().unwrap();
+        let Some(living) = living.as_mut() else {
+            return Err(io::Error::other("Amethyst is closing"));
+        };
         let mut child = command.spawn()?;
+        let id = child.id();
+        living.extend(id);
         Ok(Process {
-            #[cfg(unix)]
-            group: (child.id()).and_then(|id| rustix::process::Pid::from_raw(id.cast_signed())),
+            id,
             stdin: child.stdin.take(),
             lines: Lines::new(child.stdout.take().expect("the command pipes stdout")),
             stderr: child.stderr.take().expect("piped above"),
@@ -830,14 +893,16 @@ impl Process {
     }
 
     fn kill(&mut self) {
+        let Some(id) = self.id.take() else { return };
         // The ID can't be another group's: the system doesn't reuse it while the group has a process,
         // and one without any was ours a moment ago.
         #[cfg(unix)]
-        if let Some(group) = self.group.take() {
-            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
-        }
+        kill(id);
         #[cfg(not(unix))]
         let _ = self.child.start_kill();
+        if let Some(living) = LIVING.lock().unwrap().as_mut() {
+            living.remove(&id);
+        }
     }
 }
 
@@ -932,6 +997,49 @@ pub(crate) mod tests {
         close: Duration::from_secs(10),
         window: Duration::from_secs(300),
     };
+
+    /// What a helper that never reads was sent.
+    pub(crate) struct Unread(UnboundedReceiver<Msg>, BTreeMap<String, Newest>);
+
+    impl Unread {
+        pub(crate) fn new() -> (Helper, Unread) {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let first = Report::Loading;
+            (Helper { tx, first }, Unread(rx, BTreeMap::new()))
+        }
+
+        /// The states that wait to be read, which this does.
+        pub(crate) fn states(&mut self) -> Vec<State> {
+            let mut states = Vec::new();
+            while let Ok(msg) = self.0.try_recv() {
+                match msg {
+                    Msg::Slot(name, _, newest) => {
+                        self.1.insert(name, newest);
+                    }
+                    Msg::State(name) => states.extend(self.1[&name].lock().unwrap().take()),
+                    _ => {}
+                }
+            }
+            states
+        }
+    }
+
+    #[test]
+    fn a_state_replaces_the_one_not_read_yet() {
+        let (helper, mut unread) = Unread::new();
+        let [alice, bob] = ["Alice", "Bob"].map(|name| helper.slot(name));
+        let info = info("Plain", json!({}));
+        for items in 1..=500 {
+            alice.send(state(&info, 1, items));
+        }
+        bob.send(state(&info, 1, 7));
+        let waiting = |unread: &mut Unread| -> Vec<usize> {
+            unread.states().iter().map(|s| s.items.len()).collect()
+        };
+        assert_eq!(waiting(&mut unread), [500, 7]);
+        alice.send(state(&info, 1, 501));
+        assert_eq!(waiting(&mut unread), [501]);
+    }
 
     fn fake(test: &str) -> Fake {
         fake_with(test, "", LONG)
@@ -1219,6 +1327,25 @@ pub(crate) mod tests {
         );
     }
 
+    /// JSON can't hold such a folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_yaml_for_a_slot_that_cant_be_asked_about_is_answered() {
+        use std::os::unix::ffi::OsStrExt;
+        let fake = fake("no-json");
+        let slot = fake.helper.slot("Alice");
+        let odd = SlotInfo {
+            yaml_dir: std::ffi::OsStr::from_bytes(b"/yamls/\xff").into(),
+            ..Arc::into_inner(info("Plain", json!({}))).unwrap()
+        };
+        slot.send(state(&Arc::new(odd), 1, 1));
+        assert_eq!(failed(&slot).await.0, Why::Crash);
+        for _ in 0..2 {
+            let answer = fake.helper.choose_yaml("Alice", "/any.yaml".into());
+            assert_eq!(answered(answer).await, Err(YamlError::NotRunning));
+        }
+    }
+
     /// The report on `epoch` with `items`: its locations in logic and its goal.
     async fn logic(slot: &SlotHandle, epoch: u64, items: usize) -> (Vec<i64>, bool) {
         let rev = |r: &Report| matches!(r, Report::Ready { epoch: e, items: i, .. } if (*e, *i) == (epoch, items));
@@ -1446,10 +1573,17 @@ pub(crate) mod tests {
         let fake = fake("stops");
         let names = ["Alice", "Bob", "Carol"];
         let [alice, bob, carol] = names.map(|name| fake.helper.slot(name));
-        let (dies, plain) = (info("Dies 1 2", json!({})), info("Plain", json!({})));
-        alice.send(state(&dies, 1, 1));
-        bob.send(state(&dies, 1, 1));
+        // Answers after each restart, so nothing sets it aside.
+        let dies = info("Dies 1 4 7 10", json!({}));
+        let plain = info("Plain", json!({}));
+        bob.send(state(&plain, 1, 1));
         carol.send(state(&plain, 1, 1));
+        for items in 1..=3 {
+            alice.send(state(&dies, 1, items));
+            logic(&alice, 1, items as usize).await;
+        }
+        assert_eq!(fake.starts(), 4);
+        alice.send(state(&dies, 1, 4));
         let stopped = Report::Failed {
             why: Why::Stopped,
             detail: None,
@@ -1462,12 +1596,12 @@ pub(crate) mod tests {
         // Neither a new state nor a new slot starts it again.
         let later = fake.helper.slot("Eve");
         later.send(state(&plain, 1, 1));
-        alice.send(state(&dies, 1, 2));
+        alice.send(state(&dies, 1, 5));
         wait_for(&later, |r| *r == stopped).await;
         assert_eq!(fake.starts(), 4);
 
         fake.helper.retry();
-        logic(&alice, 1, 2).await;
+        logic(&alice, 1, 5).await;
         for slot in [&bob, &carol, &later] {
             logic(slot, 1, 1).await;
         }
@@ -1480,14 +1614,9 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_slot_that_kills_the_helper_twice_is_left_out() {
-        let limits = Limits {
-            window: Duration::ZERO,
-            ..LONG
-        };
-        let fake = fake_with("dies", "", limits);
+        let fake = fake("dies");
         let names = ["Alice", "Bob", "Carol", "Dave"];
         let [alice, bob, carol, dave] = names.map(|name| fake.helper.slot(name));
-        // The window is over at once, so they never stop the others.
         for (slot, game) in [(&alice, "Dies 1 2"), (&bob, "Dies 1"), (&carol, "Dies 1 2")] {
             slot.send(state(&info(game, json!({})), 1, 1));
         }
@@ -1498,6 +1627,29 @@ pub(crate) mod tests {
         logic(&dave, 1, 1).await;
         assert_eq!(fake.log.ops("Alice"), ["load", "load"]);
         assert_eq!(fake.starts(), 6);
+    }
+
+    #[tokio::test]
+    async fn slots_left_out_never_stop_the_others() {
+        let limits = Limits {
+            answer: Duration::from_secs(1),
+            ..LONG
+        };
+        let fake = fake_with("left-out", "", limits);
+        let bad = [("Dies 1 2", Why::Crash), ("Hangs", Why::Timeout)];
+        let bad: Vec<_> = (bad.iter().cycle().take(2 * (MAX_RESTARTS + 1)).enumerate())
+            .map(|(i, (game, why))| (fake.helper.slot(&format!("Bad {i}")), game, *why))
+            .collect();
+        for (slot, game, _) in &bad {
+            slot.send(state(&info(game, json!({})), 1, 1));
+        }
+        let good = fake.helper.slot("Good");
+        good.send(state(&info("Plain", json!({})), 1, 1));
+        logic(&good, 1, 1).await;
+        for (slot, _, why) in &bad {
+            assert_eq!(failed(slot).await, (*why, None));
+        }
+        assert_eq!(fake.starts(), 1 + 3 * (MAX_RESTARTS + 1));
     }
 
     #[tokio::test]

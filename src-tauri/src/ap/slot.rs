@@ -307,20 +307,26 @@ async fn run_slot(
             &cfg.server,
             &mut session,
             outbound.as_mut().map(|rx| (rx, epoch)),
-            |s, ev| {
-                if matches!(ev, HandlerEvent::Clear) {
+            |s, events| {
+                let connected = events.contains(&HandlerEvent::Clear);
+                if connected {
                     permit = None;
                 }
                 let now = now_ms();
-                if let (HandlerEvent::Print(line), Some(chat)) = (ev, &chat) {
-                    chat.send_modify(|c| c.push(line.clone(), now));
+                for ev in events {
+                    if let (HandlerEvent::Print(line), Some(chat)) = (ev, &chat) {
+                        chat.send_modify(|c| c.push(line.clone(), now));
+                    }
                 }
                 if let Some(l) = &mut logic {
-                    l.feed(epoch, s, ev);
+                    l.feed(epoch, s, connected);
                 }
+                // Locked once, so that a reader can't make each event copy the lists it holds.
                 let mut map = shared.lock().unwrap();
-                tracker.apply(&mut map, &cfg.name, s, ev, now);
-                if let (HandlerEvent::Clear, Some(st)) = (ev, map.get_mut(&cfg.name)) {
+                for ev in events {
+                    tracker.apply(&mut map, &cfg.name, s, ev, now);
+                }
+                if let (true, Some(st)) = (connected, map.get_mut(&cfg.name)) {
                     st.epoch = epoch;
                 }
                 drop(map);
@@ -469,7 +475,8 @@ impl Tracker {
             }
             _ => {}
         }
-        if matches!(ev, HandlerEvent::Clear | HandlerEvent::Location(_)) {
+        // `s` may be ahead of `ev`. On one connection the set only shrinks.
+        if *ev == HandlerEvent::Clear || status.missing.len() != slot.missing.len() {
             status.missing = Arc::new(slot.missing.clone());
         }
         let checked = slot.checked.len();
@@ -499,8 +506,8 @@ fn name_hint(s: &Session, h: &Hint) -> HintRow {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::helper::tests::{Log, command};
-    use crate::helper::{Helper, Why};
+    use crate::helper::tests::{Log, Unread, command};
+    use crate::helper::{Helper, State, Why};
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
@@ -1009,6 +1016,78 @@ pub(crate) mod tests {
         .map(|(c, w)| (*c, w.to_string()))
         .collect();
         assert_eq!(log, want);
+    }
+
+    /// Runs Alice's slot on `server` with a helper that never reads, and gives the status once it has
+    /// `items` on connection `epoch`, then all the states the helper was sent.
+    async fn sent_states(server: &str, epoch: u64, items: usize) -> (SlotStatus, Vec<State>) {
+        let (helper, mut unread) = Unread::new();
+        let mut cfg = cfg(server, "Alice", true);
+        cfg.logic = Some(LogicHandle::new(&helper, "Alice", PathBuf::new()));
+        let shared = shared(&["Alice"]);
+        let (changed, mut changes) = watch::channel(());
+        let task = tokio::spawn(run_slot(
+            cfg,
+            shared.clone(),
+            changed,
+            Arc::new(Semaphore::new(4)),
+            std::future::pending(),
+            |_| Duration::from_millis(1),
+        ));
+        let mut states = Vec::new();
+        let status = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                changes.changed().await.unwrap();
+                states.append(&mut unread.states());
+                let status = shared.lock().unwrap()["Alice"].clone();
+                if (status.epoch, status.items.len()) == (epoch, items) {
+                    return status;
+                }
+            }
+        });
+        let status = status.await.expect("timed out");
+        task.abort();
+        (status, states)
+    }
+
+    #[tokio::test]
+    async fn a_frame_of_many_packets_gives_the_helper_one_state() {
+        // Then a frame with nothing new, and one with an item.
+        let (addr, _) = mock(|_, p| match p["cmd"].as_str().unwrap() {
+            "GetDataPackage" => Some(vec![data_package()]),
+            "Connect" => {
+                let mut packets = vec![connected(1), items(0, &[(13, 2); 1000])];
+                packets.extend((1000..1500).map(|n| items(n, &[(20, 2)])));
+                Some(packets)
+            }
+            "SetNotify" => Some(vec![items(0, &[(13, 2)]), items(1500, &[])]),
+            "Get" => Some(vec![items(1500, &[(20, 1)])]),
+            _ => Some(vec![]),
+        })
+        .await;
+        let (status, states) = sent_states(&addr, 1, 1501).await;
+        assert_eq!(status.items[999..1001], [13, 20]);
+        let sent: Vec<_> = states.iter().map(|s| (s.epoch, s.items.len())).collect();
+        assert_eq!(sent, [(1, 1500), (1, 1501)]);
+        assert_eq!(*states[1].locations, [1, 2, 3, 4].into());
+    }
+
+    #[tokio::test]
+    async fn each_connection_gives_the_helper_its_state_once() {
+        // Without items on the second one, and closed after each `Connected` but the last.
+        let (addr, _) = mock(|conn, p| match p["cmd"].as_str().unwrap() {
+            "GetDataPackage" => Some(vec![data_package()]),
+            "Connect" => Some(match conn {
+                1 => vec![connected(1), Value::Null],
+                0 => vec![connected(1), items(0, &[(13, 2)]), Value::Null],
+                _ => vec![connected(1), items(0, &[(13, 2), (20, 2)])],
+            }),
+            _ => Some(vec![]),
+        })
+        .await;
+        let (_, states) = sent_states(&addr, 3, 2).await;
+        let sent: Vec<_> = states.iter().map(|s| (s.epoch, s.items.len())).collect();
+        assert_eq!(sent, [(1, 1), (2, 0), (3, 2)]);
     }
 
     #[tokio::test]

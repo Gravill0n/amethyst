@@ -43,8 +43,9 @@ AP server ──► slot connection (Rust, as today)
   user data folder (`$XDG_DATA_HOME/Archipelago`, the AppImage case).
 - **Universal Tracker** (`tracker.apworld`) must be installed by the user. We found no licence file in it, so it is
   never shipped. Settings says when it is missing.
-- **It cannot outlive Amethyst:** a thread in the helper reads stdin and ends the process at end of file, even when
-  a game's code is looping.
+- **It cannot outlive Amethyst:** when Amethyst exits, it kills the helper's processes at once. If Amethyst itself is
+  killed, only the end of stdin is left: a thread in the helper reads it and ends the process, even when a game's
+  Python code is looping, but not during one long native call, nor before the launcher has started the helper.
 - **All calls to Universal Tracker are in the helper file.** Its internals can change; a failure gives "no logic"
   with a reason, never a crash.
 
@@ -64,15 +65,22 @@ One JSON object per line. Lines that aren't JSON are ignored: Archipelago logs o
   Amethyst adds its own: `no_archipelago`, `not_set_up`, `no_tracker`, `no_start`, `timeout`, `stopped`.
 - `rev` maps an answer to the connection and item count it saw. It replaces `Seen` in the "caught up" rule of the
   notifications.
-- Only the latest state is sent: while an update runs, newer states of the same slot replace each other.
+- `world_version` is the apworld's version, then `+` and a short digest of its file if it has one: many apworlds say no
+  version.
+- Only the latest state is sent: while an update runs, newer states of the same slot replace each other. A slot gives
+  one state per server frame, however many packets are in it.
 - No answer within 30 s restarts the helper and marks the slot being computed as failed, so it can't stop the others
-  again. After three restarts in 5 minutes every slot shows that logic has stopped, with a Retry button.
+  again. So does a second crash on the same slot. When the helper has to be restarted a fourth time in 5 minutes, every
+  slot shows that logic has stopped, with a Retry button. The restarts for a slot marked as failed don't count: there
+  is a limited number of them, since that slot isn't tried again until the user acts.
 
 ### YAML files
 - Some worlds can't be rebuilt from slot data alone (no `ut_can_gen_without_yaml`): Emerald and Mystery Dungeon
   Explorers of Sky among the tested ones.
 - Amethyst looks in the Archipelago `Players` folder for a document whose `name` and `game` match the slot, else
   asks for the file. A wrong name or game is refused with the reason.
+- A YAML may be someone else's, so one that is nested over 100 levels deep, or whose aliases stand for too much data, is
+  `unreadable`. A name with a format (`{number:>9}`) or over 100 characters matches no slot.
 - The file is copied alone into Amethyst's own folder and passed as `player_folder_override`, because the tracker
   generates every YAML it finds. (`run_generator(None, path)` does not work for this.)
 - The copy is made at the first find and kept for that slot and room: editing the original later changes nothing.
@@ -82,7 +90,8 @@ One JSON object per line. Lines that aren't JSON are ignored: Archipelago logs o
 ### In the code
 - `helper.rs` owns the process and gives each slot's report: loading, ready (in-logic ids, goal, regions) or failed
   with a reason. `logic.rs` is the only seam between a slot's connection and it. `notify.rs` and `last_seen.rs` keep
-  their structure; a pack's identity becomes `LogicId`: the Archipelago, tracker and world versions and the YAML's digest.
+  their structure; a pack's identity becomes `LogicId`: the Archipelago and tracker versions, the
+  `world_version` above and the YAML's digest.
 - A changed version adopts the new logic silently, like a changed pack today. So does the first launch after the
   update.
 - The recorded sessions (`*.jsonl`, `datapackage.json`) stay as helper fixtures. PopTracker's expected files, dumps

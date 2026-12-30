@@ -300,8 +300,8 @@ pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe
         server,
         &mut session,
         None,
-        |_, ev| {
-            if matches!(ev, HandlerEvent::Clear) {
+        |_, events| {
+            if events.contains(&HandlerEvent::Clear) {
                 connected.notify_one();
             }
         },

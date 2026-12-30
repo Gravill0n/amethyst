@@ -6,7 +6,13 @@ All use of Universal Tracker is here, written for its version 0.3.9.
 from worlds.LauncherComponents import Component, Type, components
 
 YAML_LIMIT = 1 << 20
+YAML_DEPTH = 100
+# A slot's name has at most 16 characters, but the generator cuts a longer one.
+NAME_LIMIT = 100
 DETAIL_LIMIT = 1000
+
+# The digest of each .apworld file already asked for.
+digests = {}
 
 
 class Failed(Exception):
@@ -125,11 +131,29 @@ def load(cores, message):
             regions.setdefault(location.parent_region.name, []).append(location.address)
     return {
         "op": "loaded",
-        "world_version": world.world_version.as_simple_string(),
+        "world_version": version_of(world),
         "regions": regions,
         "yaml_digest": digest,
         "restores_options": from_slot_data or callable(getattr(world, "interpret_slot_data", None)),
     }
+
+
+def version_of(world):
+    """The world's version, then its file's digest if it has one: many worlds say no version, or forget to
+    change it."""
+    import hashlib
+
+    version = world.world_version.as_simple_string()
+    path = world.zip_path
+    # For a world in a subfolder of its file, Archipelago gives a path inside the file.
+    file = path and next((file for file in (path, *path.parents) if file.is_file()), None)
+    if not file:
+        return version
+    if file not in digests:
+        # ponytail: a file replaced after this process started gives the new digest for the old code,
+        # until the next start.
+        digests[file] = hashlib.sha256(file.read_bytes()).hexdigest()[:12]
+    return f"{version}+{digests[file]}"
 
 
 def update(cores, message):
@@ -138,7 +162,14 @@ def update(cores, message):
     core = cores[message["slot"]]
     core.set_missing_locations(set(message["locations"]))
     core.set_items_received([NetworkItem(*item) for item in message["items"]])
-    state = core.updateTracker().state
+    try:
+        state = core.updateTracker().state
+    except Exception as error:
+        # The tracker's own check of the items' IDs, a plain Exception: the room has another version of
+        # the apworld.
+        if type(error) is Exception and str(error).startswith("Your datapackage is incorrect"):
+            raise Failed("generator", str(error)) from None
+        raise
     return {
         "op": "logic",
         "rev": message["rev"],
@@ -217,30 +248,66 @@ def matching(path, message):
     if len(text) > YAML_LIMIT:
         raise Failed("bad_yaml", "too_large")
     try:
-        documents = list(parse_yamls(text.decode("utf-8-sig")))
+        text = text.decode("utf-8-sig")
+        check_shape(text)
+        documents = list(parse_yamls(text))
     except Exception:
         raise Failed("bad_yaml", "unreadable") from None
 
     # The generator formats the name again.
     name = message["name"].replace("%", "%%").replace("{", "{{").replace("}", "}}")
-    detail = "wrong_name"
     found = set()
+    others = []
     for document in documents:
         if not isinstance(document, dict):
             continue
         # As the generator does for a document without a name.
         names = choices(document.get("name") or os.path.splitext(os.path.basename(path))[0])
-        if not any(names_slot(pattern, message) for pattern in names):
-            continue
         if message["game"] not in choices(document.get("game")):
-            detail = "wrong_game"
+            others += names
+            continue
+        if not any(names_slot(pattern, message) for pattern in names):
             continue
         document.pop("quantity", None)
         document |= {"name": name, "game": message["game"]}
         found.add(yaml.safe_dump(document, allow_unicode=True, sort_keys=False).encode())
     if not found:
-        raise Failed("bad_yaml", detail)
+        wrong_game = any(names_slot(pattern, message) for pattern in others)
+        raise Failed("bad_yaml", "wrong_game" if wrong_game else "wrong_name")
     return found
+
+
+def check_shape(text):
+    """Refuses a YAML text that is small but would kill or fill what reads it. The C loader recurses, and
+    aliases of aliases can stand for any amount of data. Its events do neither."""
+    import yaml
+
+    sizes = {}
+    # The anchor and the size so far of each collection around the event.
+    around = []
+    # The same parser as Archipelago's.
+    for event in yaml.parse(text, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)):
+        if isinstance(event, yaml.CollectionStartEvent):
+            if len(around) == YAML_DEPTH:
+                raise ValueError("too deep")
+            around.append([event.anchor, 1])
+            continue
+        if isinstance(event, yaml.CollectionEndEvent):
+            anchor, size = around.pop()
+        elif isinstance(event, yaml.ScalarEvent):
+            anchor, size = event.anchor, 1 + len(event.value)
+        elif isinstance(event, yaml.AliasEvent):
+            # None yet: it is inside what it stands for, or stands for nothing.
+            anchor, size = None, sizes[event.anchor]
+        else:
+            continue
+        # More than any file within YAML_LIMIT has without aliases.
+        if size > 2 * YAML_LIMIT:
+            raise ValueError("too large")
+        if anchor:
+            sizes[anchor] = size
+        if around:
+            around[-1][1] += size
 
 
 def choices(value):
@@ -253,14 +320,18 @@ def choices(value):
 def names_slot(pattern, message):
     """Whether the generator can name this slot from `pattern`, which may hold `{number}` or `{player}`."""
     from collections import Counter
+    from string import Formatter
 
     from Generate import handle_name
 
-    if not isinstance(pattern, str):
+    if not isinstance(pattern, str) or len(pattern) > NAME_LIMIT:
         return False
     # `{number}` counts the players with the same pattern so far. More than 1000 is not a real room.
     player = message["number"]
     try:
+        # `{number:>1000000000}` would take as many bytes.
+        if any(spec or conversion for _, _, spec, conversion in Formatter().parse(pattern)):
+            return False
         return any(
             handle_name(pattern, player, Counter({pattern.lower(): before})) == message["name"]
             for before in range(min(player, 1000))

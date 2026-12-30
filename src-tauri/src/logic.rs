@@ -8,7 +8,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use crate::ap::session::{HandlerEvent, Session};
+use crate::ap::session::Session;
 use crate::helper::{Helper, Report, SlotHandle, SlotInfo, State, Why, World};
 
 /// What a room needs for logic. The default has no Archipelago.
@@ -32,7 +32,8 @@ impl Default for Source {
 /// `notify::RoomBaseline`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct LogicId {
-    /// The versions of Archipelago, of Universal Tracker and of the slot's apworld.
+    /// The versions of Archipelago, of Universal Tracker and of the slot's apworld (see
+    /// [`World::version`]).
     pub archipelago: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tracker: Option<String>,
@@ -74,12 +75,12 @@ impl LogicHandle {
         self.slot.reports()
     }
 
-    /// Asks for new logic if `ev`, on connection `epoch`, changes it. `s` is the session after the
-    /// packet that gave `ev`, so a packet's first item sends them all. A checked location changes
-    /// nothing: the helper gets all of the slot's.
-    pub fn feed(&mut self, epoch: u64, s: &Session, ev: &HandlerEvent) {
-        let state = match (ev, s.slot(), &self.state) {
-            (HandlerEvent::Clear, Some(slot), _) => State {
+    /// Asks for new logic if a server frame, on connection `epoch`, changed it. `s` is the session after
+    /// that frame, and `connected` whether the frame had the slot's `Connected`. A checked location
+    /// changes nothing: the helper gets all of the slot's.
+    pub fn feed(&mut self, epoch: u64, s: &Session, connected: bool) {
+        let state = match (s.slot(), &self.state) {
+            (Some(slot), _) if connected => State {
                 info: Arc::new(SlotInfo {
                     game: slot.game.clone(),
                     number: slot.slot,
@@ -91,13 +92,11 @@ impl LogicHandle {
                 items: s.items().clone(),
                 locations: Arc::new(slot.checked.union(&slot.missing).copied().collect()),
             },
-            // The session can't change the list we hold, only replace it.
-            (HandlerEvent::Item(_), _, Some(sent)) if !Arc::ptr_eq(&sent.items, s.items()) => {
-                State {
-                    items: s.items().clone(),
-                    ..sent.clone()
-                }
-            }
+            // On one connection the list only grows.
+            (_, Some(sent)) if sent.items.len() != s.items().len() => State {
+                items: s.items().clone(),
+                ..sent.clone()
+            },
             _ => return,
         };
         self.slot.send(state.clone());

@@ -78,13 +78,20 @@ impl Scratch {
             fs::copy(installed().join("worlds").join(file), worlds.join(file)).unwrap();
         }
         archipelago::install(&worlds).unwrap();
+        dir.write_games("");
+        dir
+    }
+
+    /// The invented games, their file ending with `more`.
+    fn write_games(&self, more: &str) {
         let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
         zip.start_file("amethyst_games/__init__.py", SimpleFileOptions::default())
             .unwrap();
         zip.write_all(include_bytes!("helper_world.py")).unwrap();
+        zip.write_all(more.as_bytes()).unwrap();
         let games = zip.finish().unwrap().into_inner();
+        let worlds = self.join("data/Archipelago/worlds");
         fs::write(worlds.join("amethyst_games.apworld"), games).unwrap();
-        dir
     }
 
     fn players(&self) -> PathBuf {
@@ -361,11 +368,13 @@ fn a_failure_stays_with_its_slot() {
     let dir = Scratch::new("real-helper-failures", &[]);
     let mut helper = Helper::start(&dir);
     let tiny = |slot, slot_data| load(&dir, slot, "Amethyst Tiny", "Tester", slot_data);
-    let loaded = json!({
-        "op": "loaded", "slot": "good", "world_version": "0.0.0", "regions": {"Menu": [1, 2]},
-        "yaml_digest": null, "restores_options": true,
+    let mut loaded = helper.ask(&tiny("good", json!({})));
+    loaded.as_object_mut().unwrap().remove("world_version");
+    let expected = json!({
+        "op": "loaded", "slot": "good", "regions": {"Menu": [1, 2]}, "yaml_digest": null,
+        "restores_options": true,
     });
-    assert_eq!(helper.ask(&tiny("good", json!({}))), loaded);
+    assert_eq!(loaded, expected);
     let mut check = |message: Value, why: &str, detail: Option<&str>| {
         let failed = helper.ask(&message);
         assert_eq!(failed["op"], "failed", "{failed}");
@@ -396,6 +405,13 @@ fn a_failure_stays_with_its_slot() {
         Some("game"),
     );
     check(update("good", &[2]), "crash", Some("the rule is broken"));
+    // An item that only another version of the apworld has.
+    check(
+        update("good", &[99]),
+        "generator",
+        Some("Your datapackage is incorrect, please correct the apworld for Amethyst Tiny"),
+    );
+    assert!(!format!("{}", helper.ask(&update("good", &[99]))).contains("Traceback"));
 
     for line in ["nonsense", "[]", "{}", r#"{"op": "sing", "slot": "good"}"#] {
         helper.send(line);
@@ -534,6 +550,107 @@ fn a_slot_uses_its_own_yaml() {
     }
     let unread = helper.ask(&restored("8", json!({"unread": true})));
     assert_eq!(unread["why"], "generator", "{unread}");
+    helper.end(&dir);
+}
+
+/// The app compares two logics only if they come from the same world, and most games here have no
+/// version of their own.
+#[test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO"]
+fn a_replaced_apworld_has_another_version() {
+    let dir = Scratch::new("real-helper-replaced", &[]);
+    let version = || {
+        let mut helper = Helper::start(&dir);
+        let mut versions = ["first", "second"].map(|slot| {
+            let loaded = helper.ask(&load(&dir, slot, "Amethyst Tiny", "Tester", json!({})));
+            loaded["world_version"].as_str().unwrap().to_owned()
+        });
+        assert_eq!(versions[0], versions[1]);
+        helper.end(&dir);
+        std::mem::take(&mut versions[0])
+    };
+    let first = version();
+    let digest = first.strip_prefix("0.0.0+").expect(&first);
+    assert_eq!(digest.len(), 12);
+    assert_eq!(version(), first);
+    dir.write_games("# newer");
+    let newer = version();
+    assert!(newer.starts_with("0.0.0+") && newer != first, "{newer}");
+
+    // Archipelago has some worlds as folders, without a file to look at.
+    let yaml = "name: Tester\ngame: Meritous\nMeritous: {}\n";
+    fs::write(dir.players().join("folder.yaml"), yaml).unwrap();
+    let mut helper = Helper::start(&dir);
+    let loaded = helper.ask(&load(&dir, "folder", "Meritous", "Tester", json!({})));
+    assert_eq!(loaded["world_version"], "1.0.0");
+    helper.end(&dir);
+}
+
+/// `Players` may hold the files of other people.
+#[test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO"]
+fn a_hostile_yaml_is_refused_and_harms_nothing() {
+    let dir = Scratch::new("real-helper-hostile", &[]);
+    let yaml = |name: &str, more: &str| {
+        format!("name: {name}\ngame: Amethyst Yaml\nAmethyst Yaml: {{chests: 3}}\n{more}")
+    };
+    let nested = |depth: usize| format!("x: {}{}\n", "[".repeat(depth), "]".repeat(depth));
+    // Each level holds the one before it ten times.
+    let mut bomb = "a0: &a0 [x]\n".to_owned();
+    for i in 1..=9 {
+        let ten = vec![format!("*a{}", i - 1); 10].join(", ");
+        bomb += &format!("a{i}: &a{i} [{ten}]\n");
+    }
+    let long = format!(
+        "a: &a {}\nb: [{}]\n",
+        "x".repeat(500_000),
+        vec!["*a"; 1000].join(", ")
+    );
+    fs::write(
+        dir.players().join("deep.yaml"),
+        yaml("Tester", &nested(200_000)),
+    )
+    .unwrap();
+    fs::write(dir.players().join("bomb.yaml"), yaml("Tester", &bomb)).unwrap();
+    fs::write(dir.players().join("good.yaml"), yaml("Tester", "")).unwrap();
+
+    let mut helper = Helper::start(&dir);
+    let found = helper.ask(&load(&dir, "found", "Amethyst Yaml", "Tester", json!({})));
+    assert_eq!(found["op"], "loaded", "{found}");
+    let file = dir.join("picked.yaml");
+    let mut pick = |name: &str, text: String| {
+        fs::write(&file, text).unwrap();
+        let mut message = load(&dir, "picked", "Amethyst Yaml", name, json!({}));
+        message["yaml"] = json!(file);
+        let answer = helper.ask(&message);
+        let detail = answer["detail"].as_str();
+        detail.or(answer["op"].as_str()).unwrap().to_owned()
+    };
+    // The document is a level itself.
+    assert_eq!(pick("Tester", yaml("Tester", &nested(99))), "loaded");
+    let recursive = "x: &x [*x]\n".to_owned();
+    for more in [nested(100), nested(200_000), bomb, long, recursive] {
+        let start = more[..more.len().min(40)].to_owned();
+        assert_eq!(
+            pick("Tester", yaml("Tester", &more)),
+            "unreadable",
+            "{start}"
+        );
+    }
+    let shared = "a: &a {k: x}\nb: [*a, *a]\n";
+    assert_eq!(pick("Tester", yaml("Tester", shared)), "loaded");
+
+    // Slot 2 would be the player "2" of all these.
+    assert_eq!(pick("2", yaml("'{number}'", "")), "loaded");
+    for name in ["'{number:>1000000000}'", "'{number!s}'", "'%number%{x:>9}'"] {
+        assert_eq!(pick("2", yaml(name, "")), "wrong_name", "{name}");
+    }
+    let long = "x".repeat(1000);
+    assert_eq!(pick(&long[..16], yaml(&long, "")), "wrong_name");
+    assert_eq!(pick(&long[..16], yaml(&long[..100], "")), "loaded");
+    let mut others = yaml("Other", "") + "---\n" + &yaml("Tester", "");
+    others = others.replace("Tester\ngame: Amethyst Yaml", "Tester\ngame: Amethyst Tiny");
+    assert_eq!(pick("Tester", others), "wrong_game");
     helper.end(&dir);
 }
 
