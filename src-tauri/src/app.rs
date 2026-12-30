@@ -512,7 +512,7 @@ fn saved_setup(config_dir: &Path, places: &Places) -> Option<Setup> {
 
 /// The command that starts the helper, or what the user must do first. Only an Archipelago they
 /// chose is started, and only with our own helper file in it: else it might open its window.
-fn helper_command(config_dir: &Path, places: &Places) -> Result<Command, Why> {
+pub(crate) fn helper_command(config_dir: &Path, places: &Places) -> Result<Command, Why> {
     let setup = saved_setup(config_dir, places).ok_or(Why::NoArchipelago)?;
     if !setup.chosen || setup.helper != HelperState::Ready {
         return Err(Why::NotSetUp);

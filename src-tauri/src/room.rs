@@ -2944,4 +2944,96 @@ pub(crate) mod tests {
             assert_eq!(ours, listed, "{}", r.name);
         }
     }
+
+    /// By hand, against a local AP server only: `AMETHYST_LOCAL_SERVER=127.0.0.1:38281
+    /// AMETHYST_LOCAL_SLOTS=<your slots, comma-separated> AMETHYST_ARCHIPELAGO=<AppImage or launcher>
+    /// AMETHYST_LOCAL_HOME=<scratch folder> cargo test --lib room::tests::local_slots_show_logic
+    /// -- --ignored --nocapture`.
+    /// The scratch folder stands for the home: `data/Archipelago` in it holds copies of your `worlds`
+    /// and `Players`. Prints each slot's logic by number, without names, then all must be ready.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn local_slots_show_logic() {
+        let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("set {k}"));
+        let server = var("AMETHYST_LOCAL_SERVER");
+        assert!(server.starts_with("127.0.0.1:") || server.starts_with("localhost:"));
+        let mine: Vec<String> = (var("AMETHYST_LOCAL_SLOTS").split(','))
+            .map(str::to_owned)
+            .collect();
+        let home = PathBuf::from(var("AMETHYST_LOCAL_HOME"));
+        let config = home.join("test-config");
+        let _ = std::fs::remove_dir_all(&config);
+        for folder in ["tmp", "run"] {
+            std::fs::create_dir_all(home.join(folder)).unwrap();
+        }
+        let worlds = home.join("data/Archipelago/worlds");
+        crate::archipelago::install(&worlds).unwrap();
+        let archipelago = PathBuf::from(var("AMETHYST_ARCHIPELAGO"));
+        crate::settings::save_archipelago(&config, &archipelago).unwrap();
+
+        let p = probe(&server, "", &mine[0]).await.unwrap();
+        let room = Room {
+            server: server.clone(),
+            known_slot: mine[0].clone(),
+            seed_name: p.seed_name,
+            my_slots: mine.clone(),
+            slots: p.slots,
+            team: p.team,
+            ..room(&server, &[])
+        };
+        let places = crate::archipelago::Places::new(home.join("home"), home.join("data"), None);
+        let logic = Source {
+            config_dir: config.clone(),
+            command: Box::new(move || {
+                let mut command = crate::app::helper_command(&config, &places)?;
+                for (name, folder) in [
+                    ("HOME", "home"),
+                    ("TMPDIR", "tmp"),
+                    ("XDG_CACHE_HOME", "cache"),
+                    ("XDG_CONFIG_HOME", "config"),
+                    ("XDG_DATA_HOME", "data"),
+                    ("XDG_STATE_HOME", "state"),
+                    ("XDG_RUNTIME_DIR", "run"),
+                ] {
+                    command.env(name, home.join(folder));
+                }
+                Ok(command)
+            }),
+        };
+        let config = logic.config_dir.clone();
+        let start = Instant::now();
+        let runner = RoomRunner::start(&room, "", &cache_dir("local-logic"), logic);
+        let mut ready = 0;
+        tokio::task::block_in_place(|| {
+            let mut waiting: Vec<_> = mine.iter().enumerate().collect();
+            while !waiting.is_empty() && start.elapsed() < Duration::from_secs(240) {
+                std::thread::sleep(Duration::from_millis(100));
+                waiting.retain(|(i, name)| {
+                    let slot = runner.slot_detail(name).unwrap();
+                    let logic = match &slot.logic {
+                        SlotLogic::Loading => return true,
+                        SlotLogic::Unavailable { why, .. } => format!("{why:?}"),
+                        logic => {
+                            ready += 1;
+                            format!("{logic:?}")
+                        }
+                    };
+                    println!(
+                        "slot {}: {:.1} s, {logic}, {} missing, uses a yaml: {}, for its options: {}",
+                        i + 1,
+                        start.elapsed().as_secs_f32(),
+                        slot.missing.len(),
+                        slot.uses_yaml,
+                        slot.options_from_yaml,
+                    );
+                    false
+                });
+            }
+        });
+        runner.stop();
+        // It holds copies of your YAMLs.
+        std::fs::remove_dir_all(&config).unwrap();
+        assert_eq!(ready, mine.len(), "slots with logic");
+    }
 }
