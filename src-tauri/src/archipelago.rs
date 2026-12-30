@@ -428,7 +428,7 @@ pub(crate) mod tests {
         pc.executable("home/Archipelago_0.7.0.AppImage", b"<html>not found</html>");
         let unusable = pc.appimage("home/Archipelago_0.7.1.AppImage");
         mode(&unusable, 0o644);
-        pc.appimage("home/Applications/PopTracker-0.35.4-x86_64.AppImage");
+        pc.appimage("home/Applications/Tracker-0.35.4-x86_64.AppImage");
         fs::create_dir(pc.0.join("home/Archipelago_0.7.2.AppImage")).unwrap();
         let before = pc.snapshot();
 
@@ -528,7 +528,7 @@ pub(crate) mod tests {
             pc.0.join("Archipelago_gone.AppImage"),
             pc.0.join("opt/../nowhere/ArchipelagoLauncher"),
             "ArchipelagoLauncher".into(),
-            pc.appimage("PopTracker.AppImage"),
+            pc.appimage("Tracker.AppImage"),
             pc.executable("Archipelago_short.AppImage", b"\x7fELF"),
             pc.executable("opt/Launcher.py", b""),
             pc.0.join(

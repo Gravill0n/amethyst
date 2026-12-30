@@ -1,20 +1,18 @@
 //! One slot's AP session as a pure state machine: feed it server packets, get back the packets to
-//! send and the handler events to run, in PopTracker order. No sockets.
+//! send and the events they give, in order. No sockets.
 //!
-//! Behaviour reference (read for behaviour only): PopTracker 0.35.4 `src/ap/aptracker.h` and
-//! apclientpp `apclient.hpp`.
+//! Behaviour reference (read for behaviour only): apclientpp `apclient.hpp`.
 //! - RoomInfo: every game in `games` plus "Archipelago" whose package is not cached under the
 //!   advertised checksum is requested; Connect goes out once the DataPackage answer arrived.
-//! - Connected: item index restarts at 0; Clear(slot_data, null when absent), then Location for
-//!   each `checked_locations` entry in packet order.
+//! - Connected: item index restarts at 0; Clear, then Location for each `checked_locations` entry in
+//!   packet order.
 //! - ReceivedItems: only the item whose index equals the expected one is emitted; anything else is
-//!   skipped (PopTracker leaves a Sync on a gap as a TODO; so do we, but we log it).
+//!   skipped, and a gap is logged (no Sync is sent).
 //! - RoomUpdate: Location only for ids not yet checked.
-//! - HintPoints (no PopTracker handler; the pack never sees it): after the Locations of
-//!   `Connected`, and after those of any `RoomUpdate` carrying `hint_points`.
-//! - Retrieved: one event per key, ordered by key (apclientpp hands over a `std::map`).
-//! - SetReply: original_value is null when absent. Bounced: the whole packet.
-//! - Names come from the own slot's game, then "Archipelago", else "Unknown".
+//! - HintPoints: after the Locations of `Connected`, and after those of any `RoomUpdate` carrying
+//!   `hint_points`.
+//! - Retrieved: one event per key, ordered by key.
+//! - SetReply: original_value is null when absent.
 //!
 //! A status-only session (overview-only slots) answers RoomInfo with [`Connect::status`] at once,
 //! never asks for or caches a data package, and sends nothing after that.
@@ -41,17 +39,12 @@ use super::protocol::{
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum HandlerEvent {
-    Clear(Value),
-    Item {
-        index: i64,
-        id: i64,
-        name: String,
-        player: i64,
-    },
-    Location {
-        id: i64,
-        name: String,
-    },
+    /// The slot is connected: what earlier connections gave no longer counts.
+    Clear,
+    /// A received item's id.
+    Item(i64),
+    /// A checked location's id.
+    Location(i64),
     Retrieved {
         key: String,
         value: Value,
@@ -61,7 +54,6 @@ pub enum HandlerEvent {
         value: Value,
         original_value: Value,
     },
-    Bounced(Value),
     /// The slot's hint points, from `Connected` or a `RoomUpdate`.
     HintPoints(i64),
     Print(ChatLine),
@@ -285,22 +277,18 @@ impl Session {
                     .get(&c.slot)
                     .map(|s| s.game.clone())
                     .unwrap_or_default();
-                let slot_data = c.slot_data.clone().unwrap_or(Value::Null);
-                ev.push(HandlerEvent::Clear(slot_data.clone()));
+                ev.push(HandlerEvent::Clear);
                 ev.extend(
                     c.checked_locations
                         .iter()
-                        .map(|&id| HandlerEvent::Location {
-                            id,
-                            name: self.names.location_name(&game, id),
-                        }),
+                        .map(|&id| HandlerEvent::Location(id)),
                 );
                 ev.push(HandlerEvent::HintPoints(c.hint_points));
                 self.slot = Some(SlotState {
                     team: c.team,
                     slot: c.slot,
                     game,
-                    slot_data,
+                    slot_data: c.slot_data.clone().unwrap_or(Value::Null),
                     checked: c.checked_locations.iter().copied().collect(),
                     missing: c.missing_locations.iter().copied().collect(),
                     slot_info: c.slot_info.clone(),
@@ -319,7 +307,6 @@ impl Session {
                 }
             }
             ServerMessage::ReceivedItems(r) => {
-                let game = self.game();
                 // Copied once per packet at most, if someone still holds it.
                 let items = Arc::make_mut(&mut self.items);
                 if r.index > items.len() as i64 {
@@ -333,12 +320,7 @@ impl Session {
                     if index != items.len() as i64 {
                         continue;
                     }
-                    ev.push(HandlerEvent::Item {
-                        index,
-                        id: it.item,
-                        name: self.names.item_name(&game, it.item),
-                        player: it.player,
-                    });
+                    ev.push(HandlerEvent::Item(it.item));
                     items.push(it.clone());
                 }
             }
@@ -349,10 +331,7 @@ impl Session {
                 for &id in u.checked_locations.iter().flatten() {
                     if slot.checked.insert(id) {
                         slot.missing.remove(&id);
-                        ev.push(HandlerEvent::Location {
-                            id,
-                            name: self.names.location_name(&slot.game, id),
-                        });
+                        ev.push(HandlerEvent::Location(id));
                     }
                 }
                 ev.extend(u.hint_points.map(HandlerEvent::HintPoints));
@@ -370,9 +349,6 @@ impl Session {
                 value: r.value.clone(),
                 original_value: r.original_value.clone().unwrap_or(Value::Null),
             }),
-            ServerMessage::Bounced(_) => ev.push(HandlerEvent::Bounced(
-                serde_json::to_value(msg).expect("server packets always serialise"),
-            )),
             ServerMessage::PrintJson(p) => {
                 if let (Some(mine), Some(slot)) = (&self.text, &self.slot) {
                     ev.push(HandlerEvent::Print(print::render(
@@ -383,7 +359,7 @@ impl Session {
                     )));
                 }
             }
-            ServerMessage::Other(_) => {}
+            ServerMessage::Bounced(_) | ServerMessage::Other(_) => {}
         }
         (out, ev)
     }
@@ -399,13 +375,6 @@ impl Session {
             c.tags = vec!["Tracker".into()];
         }
         ClientMessage::Connect(c)
-    }
-
-    fn game(&self) -> String {
-        self.slot
-            .as_ref()
-            .map(|s| s.game.clone())
-            .unwrap_or_default()
     }
 }
 
@@ -492,22 +461,6 @@ mod tests {
         ClientMessage::Connect(Connect::tracker("G", "pw", "u1"))
     }
 
-    fn loc(id: i64, name: &str) -> HandlerEvent {
-        HandlerEvent::Location {
-            id,
-            name: name.into(),
-        }
-    }
-
-    fn item(index: i64, id: i64, name: &str, player: i64) -> HandlerEvent {
-        HandlerEvent::Item {
-            index,
-            id,
-            name: name.into(),
-            player,
-        }
-    }
-
     #[test]
     fn cold_cache_fetches_all_games_then_connects() {
         let mut s = Session::new("G", "pw", "u1", temp_dir("cold"));
@@ -574,7 +527,7 @@ mod tests {
     }
 
     #[test]
-    fn scripted_session_yields_poptracker_order() {
+    fn scripted_session_yields_events_in_order() {
         let mut s = Session::new("G", "pw", "u1", temp_dir("script"));
         let frames = [
             room_info(),
@@ -609,16 +562,15 @@ mod tests {
         assert_eq!(
             events,
             vec![
-                HandlerEvent::Clear(json!({"goal": 1})),
-                loc(103, "Route 103"),
-                loc(102, "Route 102"),
+                HandlerEvent::Clear,
+                HandlerEvent::Location(103),
+                HandlerEvent::Location(102),
                 HandlerEvent::HintPoints(0),
-                // Names from the own game (Emerald), even for an item another game sent.
-                item(0, 13, "Potion", 1),
-                item(1, 20, "Badge", 4),
-                item(2, -1, "Nothing", 0),
-                loc(101, "Route 101"),
-                loc(999, "Unknown"),
+                HandlerEvent::Item(13),
+                HandlerEvent::Item(20),
+                HandlerEvent::Item(-1),
+                HandlerEvent::Location(101),
+                HandlerEvent::Location(999),
                 HandlerEvent::HintPoints(7),
                 HandlerEvent::HintPoints(2),
                 HandlerEvent::Retrieved {
@@ -639,9 +591,6 @@ mod tests {
                     value: json!(3),
                     original_value: json!(2)
                 },
-                HandlerEvent::Bounced(
-                    json!({"cmd": "Bounced", "tags": ["DeathLink"], "data": {"x": 1}})
-                ),
             ]
         );
         // The items as sent: none twice, and none after the gap.
@@ -660,13 +609,14 @@ mod tests {
         let slot = s.slot().unwrap();
         assert_eq!((slot.team, slot.slot), (0, 4));
         assert_eq!(slot.game, "Pokemon Emerald");
+        assert_eq!(slot.slot_data, json!({"goal": 1}));
         assert_eq!(slot.checked, BTreeSet::from([101, 102, 103, 999]));
         assert!(slot.missing.is_empty());
         assert_eq!(s.hint_cost(), 10);
     }
 
     #[test]
-    fn preloaded_package_names_events_and_skips_its_download() {
+    fn preloaded_package_gives_names_and_skips_its_download() {
         let mut s = Session::new("G", "pw", "u1", temp_dir("preload"));
         let ServerMessage::DataPackage(d) = data_package() else {
             unreachable!()
@@ -679,7 +629,7 @@ mod tests {
                 games: vec!["Archipelago".into(), "Clique".into()]
             })]
         );
-        assert_eq!(s.handle(&connected()).1[1], loc(103, "Route 103"));
+        assert_eq!(s.names("Pokemon Emerald").location_name(103), "Route 103");
         assert_eq!(s.datapackage("Pokemon Emerald"), Some(emerald));
         assert_eq!(s.datapackage("Clique"), None);
     }
@@ -699,7 +649,7 @@ mod tests {
         assert!(out.is_empty());
         assert_eq!(seen.len(), 5, "{seen:?}");
         assert!(seen.iter().all(|(connected, _)| *connected));
-        assert_eq!(seen[4].1, item(0, 13, "Unknown", 1));
+        assert_eq!(seen[4].1, HandlerEvent::Item(13));
 
         assert_eq!(
             s.handle_frame(
@@ -732,12 +682,12 @@ mod tests {
     }
 
     #[test]
-    fn missing_slot_data_clears_with_null() {
+    fn missing_slot_data_is_null() {
         let mut s = Session::new("G", "pw", "u1", temp_dir("noslotdata"));
         let mut c = serde_json::to_value(connected()).unwrap();
         c.as_object_mut().unwrap().remove("slot_data");
-        let ev = s.handle(&packet(c)).1;
-        assert_eq!(ev[0], HandlerEvent::Clear(Value::Null));
+        s.handle(&packet(c));
+        assert_eq!(s.slot().unwrap().slot_data, Value::Null);
     }
 
     #[test]

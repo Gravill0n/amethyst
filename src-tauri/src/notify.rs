@@ -1325,7 +1325,7 @@ mod tests {
     fn changes_made_during_a_reconnect_give_one_note() {
         let mut run = run_from(&logic([], &[POTION]));
         assert_eq!(run.after(0, &behind()), []);
-        // The hints are read again before the pack catches up.
+        // The hints are read again before the logic catches up.
         let cave = [hint("Cave")];
         assert_eq!(run.after(60_000, &alice(LogicView::Behind, &cave)), []);
         assert_eq!(run.after(4000, &alice(LogicView::Behind, &cave)), []);
@@ -1862,7 +1862,7 @@ mod tests {
             run.locale = locale;
             assert_eq!(run.after(0, &offline()), []);
             assert_eq!(run.after(300_000, &offline()), [], "a server that is down");
-            // The pack loads slowly.
+            // The logic loads slowly.
             for ms in [1000, 10_000, 30_000] {
                 assert_eq!(run.after(ms, &alice(LogicView::Behind, &cave)), []);
             }
@@ -2166,7 +2166,7 @@ mod tests {
         assert_eq!(run.after(0, &offline()), []);
         assert_eq!(run.settle(&after), [], "unmuted");
 
-        // Unmuted while the pack loads: what comes next is about this run.
+        // Unmuted while the logic loads: what comes next is about this run.
         let mut run = run_from(&before).restart();
         let read = |hints: &[HintRow]| alice(LogicView::Behind, hints);
         assert_eq!(run.after(0, &mute("Alice", read(&[]))), []);
@@ -2257,9 +2257,9 @@ mod tests {
         );
     }
 
-    /// Without its pack, a slot sums up its hints, and keeps the logic for a run that has it.
+    /// Without logic, a slot sums up its hints, and keeps the saved one for a run that has it.
     #[test]
-    fn a_pack_that_fails_in_a_new_run_leaves_the_logic_to_a_later_one() {
+    fn logic_that_fails_in_a_new_run_is_left_to_a_later_one() {
         let (before, after) = every_line(1);
         let failed = alice(LogicView::Unavailable, &[hint("Cave")]);
         let mut run = run_from(&before).restart();

@@ -1,4 +1,4 @@
-//! Sync websocket transport (ws:// only, no TLS in M0) that pumps server frames through a
+//! Sync websocket transport (ws:// only, no TLS) that pumps server frames through a
 //! [`Session`].
 //!
 //! tungstenite 0.30 (<https://docs.rs/tungstenite/0.30.0>): `client(request, stream)` does the
@@ -194,12 +194,10 @@ mod tests {
             (slot.team, slot.slot, slot.game.as_str()),
             (0, 4, "Pokemon Emerald")
         );
-        assert!(matches!(&events[0], HandlerEvent::Clear(v) if v["goal"] == 0));
-        assert!(
-            matches!(&events[1], HandlerEvent::Location { id: 1, name } if name == "Route 101")
-        );
+        assert_eq!(events[0], HandlerEvent::Clear);
+        assert_eq!(events[1], HandlerEvent::Location(1));
         assert_eq!(events[2], HandlerEvent::HintPoints(0));
-        assert!(matches!(&events[3], HandlerEvent::Item { name, .. } if name == "Potion"));
+        assert_eq!(events[3], HandlerEvent::Item(13));
         let cmds: Vec<_> = server
             .join()
             .unwrap()

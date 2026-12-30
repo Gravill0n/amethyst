@@ -324,7 +324,7 @@ mod tests {
             None,
             (Duration::from_millis(300), CONNECT_TIMEOUT),
             |s, e| {
-                assert!(s.slot().is_some() || matches!(e, HandlerEvent::Clear(_)));
+                assert!(s.slot().is_some() || matches!(e, HandlerEvent::Clear));
                 events.push(e.clone());
             },
             std::future::pending(),
@@ -332,12 +332,10 @@ mod tests {
         .await;
 
         assert_eq!(res, Err(NetError::Idle));
-        assert!(matches!(&events[0], HandlerEvent::Clear(v) if v["goal"] == 0));
-        assert!(
-            matches!(&events[1], HandlerEvent::Location { id: 1, name } if name == "Route 101")
-        );
+        assert_eq!(events[0], HandlerEvent::Clear);
+        assert_eq!(events[1], HandlerEvent::Location(1));
         assert_eq!(events[2], HandlerEvent::HintPoints(0));
-        assert!(matches!(&events[3], HandlerEvent::Item { name, .. } if name == "Potion"));
+        assert_eq!(events[3], HandlerEvent::Item(13));
         assert_eq!(events.len(), 4);
         assert_eq!(session.slot().unwrap().slot, 4);
         let seen = server.await.unwrap();
@@ -362,7 +360,7 @@ mod tests {
             &mut session,
             Some((&mut rx, 7)),
             |_, e| {
-                if matches!(e, HandlerEvent::Clear(_)) {
+                if matches!(e, HandlerEvent::Clear) {
                     // Only this connection's epoch goes out.
                     tx.send((6, say("stale"))).unwrap();
                     tx.send((7, say("hi"))).unwrap();

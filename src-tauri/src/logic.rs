@@ -79,7 +79,7 @@ impl LogicHandle {
     /// nothing: the helper gets all of the slot's.
     pub fn feed(&mut self, epoch: u64, s: &Session, ev: &HandlerEvent) {
         let state = match (ev, s.slot(), &self.state) {
-            (HandlerEvent::Clear(_), Some(slot), _) => State {
+            (HandlerEvent::Clear, Some(slot), _) => State {
                 info: Arc::new(SlotInfo {
                     game: slot.game.clone(),
                     number: slot.slot,
@@ -92,7 +92,7 @@ impl LogicHandle {
                 locations: Arc::new(slot.checked.union(&slot.missing).copied().collect()),
             },
             // The session can't change the list we hold, only replace it.
-            (HandlerEvent::Item { .. }, _, Some(sent)) if !Arc::ptr_eq(&sent.items, s.items()) => {
+            (HandlerEvent::Item(_), _, Some(sent)) if !Arc::ptr_eq(&sent.items, s.items()) => {
                 State {
                     items: s.items().clone(),
                     ..sent.clone()

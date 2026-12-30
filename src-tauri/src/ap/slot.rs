@@ -308,7 +308,7 @@ async fn run_slot(
             &mut session,
             outbound.as_mut().map(|rx| (rx, epoch)),
             |s, ev| {
-                if matches!(ev, HandlerEvent::Clear(_)) {
+                if matches!(ev, HandlerEvent::Clear) {
                     permit = None;
                 }
                 let now = now_ms();
@@ -320,7 +320,7 @@ async fn run_slot(
                 }
                 let mut map = shared.lock().unwrap();
                 tracker.apply(&mut map, &cfg.name, s, ev, now);
-                if let (HandlerEvent::Clear(_), Some(st)) = (ev, map.get_mut(&cfg.name)) {
+                if let (HandlerEvent::Clear, Some(st)) = (ev, map.get_mut(&cfg.name)) {
                     st.epoch = epoch;
                 }
                 drop(map);
@@ -421,7 +421,7 @@ impl Tracker {
         let Some(slot) = s.slot() else { return };
         let status = map.entry(name.to_owned()).or_default();
         match ev {
-            HandlerEvent::Clear(_) => {
+            HandlerEvent::Clear => {
                 self.connected_at = Some(Instant::now());
                 status.state = ConnState::Connected;
                 status.failures = 0;
@@ -434,7 +434,7 @@ impl Tracker {
                 status.hint_points = *n;
                 return;
             }
-            HandlerEvent::Item { id, .. } => Arc::make_mut(&mut status.items).push(*id),
+            HandlerEvent::Item(id) => Arc::make_mut(&mut status.items).push(*id),
             HandlerEvent::Retrieved { key, value } | HandlerEvent::SetReply { key, value, .. }
                 if *key == hints_key(slot.team, slot.slot) =>
             {
@@ -469,7 +469,7 @@ impl Tracker {
             }
             _ => {}
         }
-        if matches!(ev, HandlerEvent::Clear(_) | HandlerEvent::Location { .. }) {
+        if matches!(ev, HandlerEvent::Clear | HandlerEvent::Location(_)) {
             status.missing = Arc::new(slot.missing.clone());
         }
         let checked = slot.checked.len();

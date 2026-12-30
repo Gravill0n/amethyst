@@ -144,7 +144,7 @@ pub struct Overview {
     pub slots: Vec<SlotRow>,
     /// Every hint about your slots (as receiver or finder), once each, unfound first, then by
     /// receiver, then by item.
-    /// ponytail: re-sent on every emit; a revision-gated pull (like `get_pack_state`) if it grows.
+    /// ponytail: re-sent on every emit; a revision-gated pull if it grows.
     pub hints: Vec<HintRow>,
 }
 
@@ -294,7 +294,7 @@ pub async fn probe(server: &str, password: &str, slot: &str) -> Result<RoomProbe
         &mut session,
         None,
         |_, ev| {
-            if matches!(ev, HandlerEvent::Clear(_)) {
+            if matches!(ev, HandlerEvent::Clear) {
                 connected.notify_one();
             }
         },
