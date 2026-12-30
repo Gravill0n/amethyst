@@ -5,6 +5,9 @@
 //! helper answers in order anyway, and newer states of a slot replace each other while they wait. A
 //! slot is loaded once, then only updated until its [`SlotInfo`] changes.
 //!
+//! A process that dies or doesn't answer is replaced, and what its slots had loaded is loaded again. The
+//! slot it was working on is left out if that was its fault, so that it can't stop the others.
+//!
 //! What the helper says is not trusted: lines have a limit, and one that isn't an answer to the
 //! current question is ignored.
 
@@ -13,12 +16,15 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 use tokio::sync::watch;
+use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::ap::protocol::NetworkItem;
 
@@ -27,6 +33,28 @@ use crate::ap::protocol::NetworkItem;
 const MAX_LINE: usize = 4 << 20;
 /// The longest [`Report::Failed`] detail, in characters: the helper's own limit.
 const MAX_DETAIL: usize = 1000;
+/// How many times in [`Limits::window`] a process is replaced before the logic stops.
+const MAX_RESTARTS: usize = 3;
+
+/// How long the process may take, shorter in tests.
+#[derive(Clone, Copy)]
+struct Limits {
+    /// To say hello. Reading the AppImage from a cold disk is slow.
+    start: Duration,
+    /// To read a question and answer it.
+    answer: Duration,
+    /// To end after its stdin is closed. The helper itself gives up after 2 s.
+    close: Duration,
+    /// How long a restart counts.
+    window: Duration,
+}
+
+const LIMITS: Limits = Limits {
+    start: Duration::from_secs(90),
+    answer: Duration::from_secs(30),
+    close: Duration::from_secs(4),
+    window: Duration::from_secs(5 * 60),
+};
 
 /// What a slot's world is built from. When it changes, the slot is loaded again.
 #[derive(Debug, PartialEq, Eq)]
@@ -102,7 +130,18 @@ pub enum Why {
     /// The world's author opted out.
     Disabled,
     Generator,
+    /// The helper failed on this slot, with a detail, or died twice while it worked on it.
     Crash,
+    /// No answer in time. Like the next two, only [`Helper::retry`] ends it, and the helper can't say it.
+    #[serde(skip_deserializing)]
+    Timeout,
+    /// The helper had to be restarted too often.
+    #[serde(skip_deserializing)]
+    Stopped,
+    /// The launcher doesn't run, or ended or did nothing before our helper started. The detail is the
+    /// system's error, or the end of the launcher's stderr.
+    #[serde(skip_deserializing)]
+    NoStart,
 }
 
 /// A room's helper. It ends once this and every [`SlotHandle`] are dropped.
@@ -120,15 +159,27 @@ pub struct SlotHandle {
 enum Msg {
     Slot(String, watch::Sender<Report>),
     State(String, State),
+    Retry,
 }
 
 impl Helper {
     /// `command` starts the process, with pipes on stdin and stdout (see
-    /// [`crate::archipelago::command`]). It is first called when a slot has a state.
+    /// [`crate::archipelago::command`]). It is first called when a slot has a state, then at each
+    /// restart.
     pub fn new(command: impl Fn() -> Command + Send + 'static) -> Helper {
+        Helper::with_limits(command, LIMITS)
+    }
+
+    fn with_limits(command: impl Fn() -> Command + Send + 'static, limits: Limits) -> Helper {
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(command, rx));
+        tokio::spawn(run(command, rx, limits));
         Helper { tx }
+    }
+
+    /// Starts a new process, in place of any running one, and loads every slot again, whatever stopped
+    /// it before. Slots with logic keep their report meanwhile.
+    pub fn retry(&self) {
+        let _ = self.tx.send(Msg::Retry);
     }
 
     /// Adds the slot `name`. Once per slot.
@@ -218,6 +269,12 @@ struct Slot {
     info: Option<Arc<SlotInfo>>,
     /// None unless it is loaded.
     world: Option<Arc<World>>,
+    /// Whether to load it again though its [`SlotInfo`] is the same.
+    again: bool,
+    /// Whether the process died on it, and it has had no answer since.
+    killed: bool,
+    /// Never asked about until [`Helper::retry`].
+    blocked: bool,
 }
 
 /// What to ask next, and what the answers mean.
@@ -230,17 +287,27 @@ struct Slots {
     waiting: VecDeque<String>,
     /// The slot whose answer is awaited, and the rev of its update (None for a load).
     asked: Option<(String, Option<Rev>)>,
+    /// Every slot's report since the logic stopped.
+    stopped: Option<Report>,
+    /// Whether a new process was asked for.
+    retry: bool,
 }
 
 impl Slots {
     fn take(&mut self, msg: Msg) {
         match msg {
             Msg::Slot(name, reports) => {
+                if let Some(stopped) = &self.stopped {
+                    reports.send_replace(stopped.clone());
+                }
                 let slot = Slot {
                     reports,
                     state: None,
                     info: None,
                     world: None,
+                    again: false,
+                    killed: false,
+                    blocked: self.stopped.is_some(),
                 };
                 self.slots.insert(name, slot);
             }
@@ -250,13 +317,70 @@ impl Slots {
                     self.wait(name);
                 }
             }
+            Msg::Retry => {
+                self.retry = true;
+                self.stopped = None;
+                for slot in self.slots.values_mut() {
+                    slot.again = true;
+                    slot.killed = false;
+                    slot.blocked = false;
+                    slot.reports.send_if_modified(|report| {
+                        let failed = matches!(report, Report::Failed { .. });
+                        if failed {
+                            *report = Report::Loading;
+                        }
+                        failed
+                    });
+                }
+                self.wait_all();
+            }
         }
     }
 
     fn wait(&mut self, name: String) {
-        if !self.waiting.contains(&name) {
+        if !self.slots[&name].blocked && !self.waiting.contains(&name) {
             self.waiting.push_back(name);
         }
+    }
+
+    fn wait_all(&mut self) {
+        let waiting = (self.slots.iter())
+            .filter(|(_, slot)| slot.state.is_some() && !slot.blocked)
+            .map(|(name, _)| name.clone());
+        self.waiting = waiting.collect();
+    }
+
+    /// The process is gone, `stuck` or dead, and with it all that was loaded.
+    fn lost(&mut self, stuck: bool) {
+        self.versions = None;
+        for slot in self.slots.values_mut() {
+            slot.again |= slot.world.is_some();
+        }
+        if let Some((name, _)) = self.asked.take()
+            && let Some(slot) = self.slots.get_mut(&name)
+        {
+            slot.again = true;
+            if stuck || slot.killed {
+                slot.blocked = true;
+                slot.reports.send_replace(Report::Failed {
+                    why: if stuck { Why::Timeout } else { Why::Crash },
+                    detail: None,
+                });
+            }
+            slot.killed = true;
+        }
+        self.wait_all();
+    }
+
+    /// No logic for any slot until [`Helper::retry`].
+    fn stop(&mut self, why: Why, detail: Option<String>) {
+        let stopped = Report::Failed { why, detail };
+        for slot in self.slots.values_mut() {
+            slot.blocked = true;
+            slot.reports.send_replace(stopped.clone());
+        }
+        self.stopped = Some(stopped);
+        self.waiting.clear();
     }
 
     /// The next line to send. None while an answer is awaited.
@@ -269,11 +393,13 @@ impl Slots {
                 continue;
             };
             let Some(state) = &slot.state else { continue };
-            let load = slot.info.as_ref() != Some(&state.info);
+            let changed = slot.info.as_ref() != Some(&state.info);
             slot.info = Some(state.info.clone());
-            let (rev, request) = if load {
-                slot.world = None;
+            if changed {
                 slot.reports.send_replace(Report::Loading);
+            }
+            let (rev, request) = if std::mem::take(&mut slot.again) || changed {
+                slot.world = None;
                 let info = &state.info;
                 let load = Request::Load {
                     slot: &name,
@@ -355,9 +481,10 @@ impl Slots {
                 in_logic,
                 goal,
             } if asked == Some((&name, Some(rev))) => {
-                if let Some(slot) = self.slots.get(&name)
+                if let Some(slot) = self.slots.get_mut(&name)
                     && let Some(world) = &slot.world
                 {
+                    slot.killed = false;
                     slot.reports.send_replace(Report::Ready {
                         epoch: rev.0,
                         items: rev.1,
@@ -372,7 +499,8 @@ impl Slots {
                 why,
                 detail,
             } if asked.is_some_and(|(slot, _)| slot == name) => {
-                if let Some(slot) = self.slots.get(&name) {
+                if let Some(slot) = self.slots.get_mut(&name) {
+                    slot.killed = false;
                     let detail = detail.map(|d| d.chars().take(MAX_DETAIL).collect());
                     slot.reports.send_replace(Report::Failed { why, detail });
                 }
@@ -383,55 +511,216 @@ impl Slots {
     }
 }
 
-/// Ends when every handle is dropped, which closes the helper's stdin, or with the process.
-async fn run(command: impl Fn() -> Command, mut msgs: UnboundedReceiver<Msg>) {
+/// Ends when every handle is dropped, and the process with it.
+async fn run(command: impl Fn() -> Command, mut msgs: UnboundedReceiver<Msg>, limits: Limits) {
     let mut slots = Slots::default();
-    // No process before a slot has connected.
-    while slots.waiting.is_empty() {
-        let Some(msg) = msgs.recv().await else { return };
-        slots.take(msg);
-    }
-    let mut command = tokio::process::Command::from(command());
-    // It may quote the user's YAMLs.
-    command.stderr(Stdio::null());
-    let Ok(mut process) = command.spawn() else {
-        return;
-    };
-    let mut stdin = process.stdin.take().expect("the command pipes stdin");
-    let mut lines = Lines::new(process.stdout.take().expect("the command pipes stdout"));
-    let mut out = VecDeque::new();
+    let mut restarts: Vec<Instant> = Vec::new();
     loop {
-        // Only the newest state of a slot is worth asking about.
-        while let Ok(msg) = msgs.try_recv() {
+        // No process before a slot has something to ask.
+        while slots.waiting.is_empty() {
+            let Some(msg) = msgs.recv().await else { return };
             slots.take(msg);
         }
-        if out.is_empty()
-            && let Some(line) = slots.next()
-        {
-            out = line.into();
+        if std::mem::take(&mut slots.retry) {
+            restarts.clear();
         }
-        // Reads while it writes, so that neither side can block the other.
-        tokio::select! {
-            msg = msgs.recv() => match msg {
-                Some(msg) => slots.take(msg),
-                None => return,
-            },
-            line = lines.next() => match line {
-                Ok(Some(line)) => {
-                    // Archipelago logs on stdout too.
-                    if let Ok(answer) = serde_json::from_slice(&line) {
-                        slots.answer(answer);
-                    }
-                }
-                Ok(None) | Err(_) => return,
-            },
-            sent = stdin.write_buf(&mut out), if !out.is_empty() => {
-                if sent.is_err() {
-                    return;
+        let mut process = match Process::start(command()) {
+            Ok(process) => process,
+            Err(e) => {
+                slots.stop(Why::NoStart, Some(e.to_string()));
+                continue;
+            }
+        };
+        let end = process.serve(&mut slots, &mut msgs, limits).await;
+        match end {
+            End::Dropped => return process.close(limits.close).await,
+            End::Retry => {
+                process.close(limits.close).await;
+                slots.versions = None;
+                slots.asked = None;
+            }
+            // It would most likely end like this each time, so only the user starts it again.
+            End::Stuck | End::Died if slots.versions.is_none() => {
+                slots.stop(Why::NoStart, process.last_words(limits.close).await);
+            }
+            End::Stuck | End::Died => {
+                drop(process);
+                slots.lost(end == End::Stuck);
+                let now = Instant::now();
+                restarts.retain(|restart| now - *restart < limits.window);
+                if restarts.len() == MAX_RESTARTS {
+                    slots.stop(Why::Stopped, None);
+                } else {
+                    restarts.push(now);
                 }
             }
         }
     }
+}
+
+/// Why a process is no longer served.
+#[derive(PartialEq, Eq)]
+enum End {
+    /// Every handle is.
+    Dropped,
+    Retry,
+    /// It didn't say hello, or answer, in time.
+    Stuck,
+    Died,
+}
+
+/// One start of the helper. Killed when dropped, also with the runtime. When Amethyst itself ends
+/// without that, the system closes the helper's stdin, which ends it too.
+struct Process {
+    child: Child,
+    /// The ID of its process group: the launcher may be a child of `child`, which a kill of `child`
+    /// alone would leave running.
+    #[cfg(unix)]
+    group: Option<rustix::process::Pid>,
+    /// None once closed.
+    stdin: Option<ChildStdin>,
+    lines: Lines<ChildStdout>,
+    stderr: ChildStderr,
+    /// The end of its stderr before hello. Later it may quote the user's YAMLs, so it is not kept.
+    words: Vec<u8>,
+}
+
+impl Process {
+    fn start(command: Command) -> io::Result<Process> {
+        let mut command = tokio::process::Command::from(command);
+        command.stderr(Stdio::piped());
+        #[cfg(unix)]
+        command.process_group(0);
+        let mut child = command.spawn()?;
+        Ok(Process {
+            #[cfg(unix)]
+            group: (child.id()).and_then(|id| rustix::process::Pid::from_raw(id.cast_signed())),
+            stdin: child.stdin.take(),
+            lines: Lines::new(child.stdout.take().expect("the command pipes stdout")),
+            stderr: child.stderr.take().expect("piped above"),
+            words: Vec::new(),
+            child,
+        })
+    }
+
+    /// Asks what `slots` wants to know, until the process ends or has to.
+    async fn serve(
+        &mut self,
+        slots: &mut Slots,
+        msgs: &mut UnboundedReceiver<Msg>,
+        limits: Limits,
+    ) -> End {
+        let stdin = self.stdin.as_mut().expect("the command pipes stdin");
+        let mut out = VecDeque::new();
+        // For hello, then for each answer.
+        let mut deadline = Instant::now() + limits.start;
+        let mut words = [0; 4096];
+        let mut quiet = false;
+        loop {
+            // Only the newest state of a slot is worth asking about.
+            while let Ok(msg) = msgs.try_recv() {
+                slots.take(msg);
+            }
+            if slots.retry {
+                return End::Retry;
+            }
+            if out.is_empty()
+                && let Some(line) = slots.next()
+            {
+                out = line.into();
+                deadline = Instant::now() + limits.answer;
+            }
+            // Reads while it writes, so that neither side can block the other.
+            tokio::select! {
+                msg = msgs.recv() => match msg {
+                    Some(msg) => slots.take(msg),
+                    None => return End::Dropped,
+                },
+                line = self.lines.next() => match line {
+                    Ok(Some(line)) => {
+                        // Archipelago logs on stdout too.
+                        if let Ok(answer) = serde_json::from_slice(&line) {
+                            slots.answer(answer);
+                        }
+                    }
+                    Ok(None) | Err(_) => return End::Died,
+                },
+                sent = stdin.write_buf(&mut out), if !out.is_empty() => {
+                    if sent.is_err() {
+                        return End::Died;
+                    }
+                }
+                read = self.stderr.read(&mut words), if !quiet => match read {
+                    Ok(0) | Err(_) => quiet = true,
+                    Ok(n) if slots.versions.is_none() => keep_end(&mut self.words, &words[..n]),
+                    Ok(_) => self.words = Vec::new(),
+                },
+                // Its children may keep its stdout open.
+                _ = self.child.wait() => return End::Died,
+                () = sleep_until(deadline), if slots.versions.is_none() || slots.asked.is_some() => {
+                    return End::Stuck;
+                }
+            }
+        }
+    }
+
+    /// Kills it and gives the end of its stderr.
+    async fn last_words(mut self, limit: Duration) -> Option<String> {
+        self.kill();
+        let _ = timeout(limit, async {
+            let mut words = [0; 4096];
+            while let Ok(n @ 1..) = self.stderr.read(&mut words).await {
+                keep_end(&mut self.words, &words[..n]);
+            }
+        })
+        .await;
+        let words = String::from_utf8_lossy(&self.words);
+        let words = words.trim();
+        let extra = words.chars().count().saturating_sub(MAX_DETAIL);
+        let words: String = words.chars().skip(extra).collect();
+        (!words.is_empty()).then_some(words)
+    }
+
+    /// Lets it end by itself, so that Archipelago removes its temp files, but not for longer than
+    /// `limit`.
+    async fn close(mut self, limit: Duration) {
+        self.stdin = None;
+        let (mut out, mut err) = (tokio::io::sink(), tokio::io::sink());
+        // Until all of its processes have closed their pipes.
+        let _ = timeout(limit, async {
+            tokio::join!(
+                self.child.wait(),
+                tokio::io::copy(&mut self.lines.from, &mut out),
+                tokio::io::copy(&mut self.stderr, &mut err),
+            )
+        })
+        .await;
+    }
+
+    fn kill(&mut self) {
+        // The ID can't be another group's: the system doesn't reuse it while the group has a process,
+        // and one without any was ours a moment ago.
+        #[cfg(unix)]
+        if let Some(group) = self.group.take() {
+            let _ = rustix::process::kill_process_group(group, rustix::process::Signal::KILL);
+        }
+        #[cfg(not(unix))]
+        let _ = self.child.start_kill();
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.kill();
+    }
+}
+
+/// Adds `new` to `words`, of which only the end is kept.
+fn keep_end(words: &mut Vec<u8>, new: &[u8]) {
+    words.extend_from_slice(new);
+    // A character has at most 4 bytes.
+    let extra = words.len().saturating_sub(4 * MAX_DETAIL);
+    words.drain(..extra);
 }
 
 /// Reads lines of at most [`MAX_LINE`] bytes. A longer one is skipped without being kept.
@@ -491,43 +780,65 @@ mod tests {
     /// A helper on the fake one in `tests/`, which logs what it is asked.
     struct Fake {
         helper: Helper,
-        log: PathBuf,
+        log: Log,
         starts: Arc<AtomicUsize>,
     }
 
-    impl Drop for Fake {
+    struct Log(PathBuf);
+
+    impl Drop for Log {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.log);
+            let _ = fs::remove_file(&self.0);
         }
     }
 
+    /// Long enough for a busy machine.
+    const LONG: Limits = Limits {
+        start: Duration::from_secs(10),
+        answer: Duration::from_secs(10),
+        close: Duration::from_secs(10),
+        window: Duration::from_secs(300),
+    };
+
     fn fake(test: &str) -> Fake {
-        let log =
+        fake_with(test, "", LONG)
+    }
+
+    /// `mode` is how the whole fake helper behaves.
+    fn fake_with(test: &str, mode: &'static str, limits: Limits) -> Fake {
+        let path =
             std::env::temp_dir().join(format!("amethyst-helper-{}-{test}", std::process::id()));
-        let _ = fs::remove_file(&log);
+        let _ = fs::remove_file(&path);
         let starts = Arc::new(AtomicUsize::new(0));
-        let (path, count) = (log.clone(), starts.clone());
-        let helper = Helper::new(move || {
+        let (log, count) = (Log(path.clone()), starts.clone());
+        let command = move || {
             count.fetch_add(1, Ordering::Relaxed);
             let mut command = Command::new("python3");
             command
                 .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_helper.py"))
                 .arg(&path)
+                .arg(mode)
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped());
             command
-        });
+        };
         Fake {
-            helper,
+            helper: Helper::with_limits(command, limits),
             log,
             starts,
         }
     }
 
     impl Fake {
+        fn starts(&self) -> usize {
+            self.starts.load(Ordering::Relaxed)
+        }
+    }
+
+    impl Log {
         /// What it was asked, for `slot`.
         fn asked(&self, slot: &str) -> Vec<Value> {
-            (fs::read_to_string(&self.log).unwrap().lines())
+            (fs::read_to_string(&self.0).unwrap().lines())
                 .map(|line| serde_json::from_str::<Value>(line).unwrap())
                 .filter(|m| m["slot"] == slot)
                 .collect()
@@ -537,6 +848,34 @@ mod tests {
             (self.asked(slot).iter())
                 .map(|m| m["op"].as_str().unwrap().to_owned())
                 .collect()
+        }
+
+        /// The IDs of its living processes.
+        fn processes(&self) -> Vec<String> {
+            let ps = Command::new("ps")
+                .args(["-eo", "stat=,pid=,args="])
+                .output()
+                .unwrap();
+            (String::from_utf8_lossy(&ps.stdout).lines())
+                .filter(|l| l.contains(self.0.to_str().unwrap()) && !l.starts_with('Z'))
+                .map(|l| l.split_whitespace().nth(1).unwrap().to_owned())
+                .collect()
+        }
+
+        fn kill(&self) {
+            let killed = Command::new("kill")
+                .arg("-KILL")
+                .args(self.processes())
+                .status();
+            assert!(killed.unwrap().success());
+        }
+
+        fn wait_for_no_process(&self) {
+            let start = std::time::Instant::now();
+            while !self.processes().is_empty() {
+                assert!(start.elapsed() < Duration::from_secs(5), "still there");
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
     }
 
@@ -586,7 +925,7 @@ mod tests {
         let fake = fake("own");
         let [alice, bob, carol] = ["Alice", "Bob", "Carol"].map(|name| fake.helper.slot(name));
         tokio::task::yield_now().await;
-        assert_eq!(fake.starts.load(Ordering::Relaxed), 0, "nobody connected");
+        assert_eq!(fake.starts(), 0, "nobody connected");
 
         alice.send(state(&info("Plain", json!({"b": 1, "a": 2})), 1, 1));
         bob.send(state(&info("No World", json!(null)), 1, 1));
@@ -598,7 +937,7 @@ mod tests {
             detail: None,
         };
         assert_eq!(wait_for(&bob, |r| *r != Report::Loading).await, failed);
-        assert_eq!(fake.starts.load(Ordering::Relaxed), 1, "one for all");
+        assert_eq!(fake.starts(), 1, "one for all");
 
         let Report::Ready { world, .. } = alice.reports().borrow().clone() else {
             unreachable!()
@@ -621,7 +960,7 @@ mod tests {
             "op": "update", "slot": "Alice", "rev": [1, 1], "items": [[1, 10, 1, 4]],
             "locations": [1, 2, 3],
         });
-        assert_eq!(fake.asked("Alice"), [load, update]);
+        assert_eq!(fake.log.asked("Alice"), [load, update]);
     }
 
     #[tokio::test]
@@ -639,7 +978,7 @@ mod tests {
             }
         }
         logic(&slot, 1, 500).await;
-        let asked = fake.asked("Alice");
+        let asked = fake.log.asked("Alice");
         // The load, no item, one item, then all.
         assert!(asked.len() <= 4, "{} requests", asked.len());
         assert_eq!(asked.last().unwrap()["rev"], json!([1, 500]));
@@ -665,10 +1004,10 @@ mod tests {
         logic(&slot, 1, 1).await;
         slot.send(state(&info("Plain", json!({"seed": 1})), 2, 1));
         logic(&slot, 2, 1).await;
-        assert_eq!(fake.ops("Alice"), ["load", "update", "update"]);
+        assert_eq!(fake.log.ops("Alice"), ["load", "update", "update"]);
         slot.send(state(&info("Plain", json!({"seed": 2})), 3, 1));
         logic(&slot, 3, 1).await;
-        assert_eq!(fake.ops("Alice")[3..], ["load", "update"]);
+        assert_eq!(fake.log.ops("Alice")[3..], ["load", "update"]);
     }
 
     #[tokio::test]
@@ -676,20 +1015,292 @@ mod tests {
         let fake = fake("failed");
         let [alice, bob] = ["Alice", "Bob"].map(|name| fake.helper.slot(name));
         let (fails_once, no_world) = (info("Fails Once", json!({})), info("No World", json!({})));
-        let failed = |r: &Report| matches!(r, Report::Failed { .. });
         alice.send(state(&fails_once, 1, 1));
         bob.send(state(&no_world, 1, 1));
-        let crash = Report::Failed {
-            why: Why::Crash,
-            detail: Some("Traceback".into()),
-        };
-        assert_eq!(wait_for(&alice, failed).await, crash);
-        wait_for(&bob, failed).await;
+        assert_eq!(failed(&alice).await, (Why::Crash, Some("Traceback".into())));
+        failed(&bob).await;
         bob.send(state(&no_world, 1, 2));
         alice.send(state(&fails_once, 1, 2));
         assert_eq!(logic(&alice, 1, 2).await, (vec![1, 2], false));
-        assert_eq!(fake.ops("Alice"), ["load", "update", "update"]);
-        assert_eq!(fake.ops("Bob"), ["load"]);
+        assert_eq!(fake.log.ops("Alice"), ["load", "update", "update"]);
+        assert_eq!(fake.log.ops("Bob"), ["load"]);
+    }
+
+    /// The next change of the slot's report, whatever it is.
+    async fn next(reports: &mut watch::Receiver<Report>) -> Report {
+        let changed = tokio::time::timeout(Duration::from_secs(10), reports.changed()).await;
+        changed.expect("timed out").expect("helper ended");
+        reports.borrow_and_update().clone()
+    }
+
+    async fn failed(slot: &SlotHandle) -> (Why, Option<String>) {
+        match wait_for(slot, |r| matches!(r, Report::Failed { .. })).await {
+            Report::Failed { why, detail } => (why, detail),
+            _ => unreachable!(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_killed_helper_comes_back_while_reports_stay() {
+        let fake = fake("killed");
+        let [alice, bob] = ["Alice", "Bob"].map(|name| fake.helper.slot(name));
+        let plain = info("Plain", json!({}));
+        alice.send(state(&plain, 1, 1));
+        bob.send(state(&plain, 1, 2));
+        logic(&alice, 1, 1).await;
+        logic(&bob, 1, 2).await;
+        let mut reports = [alice.reports(), bob.reports()];
+        let before = reports.each_mut().map(|r| r.borrow_and_update().clone());
+
+        fake.log.kill();
+        for (reports, before) in reports.iter_mut().zip(before) {
+            assert_eq!(next(reports).await, before);
+        }
+        assert_eq!(fake.starts(), 2);
+        assert_eq!(fake.log.ops("Alice"), ["load", "update"].repeat(2));
+
+        // A slot whose world changes meanwhile doesn't keep its report.
+        fake.log.kill();
+        alice.send(state(&info("Plain", json!({"seed": 2})), 2, 1));
+        assert_eq!(next(&mut reports[0]).await, Report::Loading);
+        logic(&alice, 2, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_slot_without_an_answer_is_left_out_until_retry() {
+        let limits = Limits {
+            answer: Duration::from_secs(1),
+            ..LONG
+        };
+        let fake = fake_with("hangs", "", limits);
+        let [alice, bob] = ["Alice", "Bob"].map(|name| fake.helper.slot(name));
+        let (hangs, plain) = (info("Hangs", json!({})), info("Plain", json!({})));
+        alice.send(state(&hangs, 1, 1));
+        bob.send(state(&plain, 1, 1));
+        assert_eq!(failed(&alice).await, (Why::Timeout, None));
+        logic(&bob, 1, 1).await;
+        alice.send(state(&hangs, 1, 2));
+        bob.send(state(&plain, 1, 2));
+        logic(&bob, 1, 2).await;
+        assert_eq!(fake.log.ops("Alice"), ["load"]);
+        assert_eq!(fake.starts(), 2);
+
+        fake.helper.retry();
+        wait_for(&alice, |r| *r == Report::Loading).await;
+        assert_eq!(failed(&alice).await, (Why::Timeout, None));
+        assert_eq!(fake.log.ops("Alice"), ["load", "load"]);
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_does_not_read_times_out() {
+        let limits = Limits {
+            answer: Duration::from_secs(1),
+            ..LONG
+        };
+        let fake = fake_with("deaf", "deaf", limits);
+        let slot = fake.helper.slot("Alice");
+        // More than a pipe holds.
+        let slot_data = json!("x".repeat(1 << 20));
+        slot.send(state(&info("Plain", slot_data), 1, 1));
+        assert_eq!(failed(&slot).await, (Why::Timeout, None));
+    }
+
+    #[tokio::test]
+    async fn three_restarts_then_it_stops_until_retry() {
+        let fake = fake("stops");
+        let names = ["Alice", "Bob", "Carol"];
+        let [alice, bob, carol] = names.map(|name| fake.helper.slot(name));
+        let (dies, plain) = (info("Dies 1 2", json!({})), info("Plain", json!({})));
+        alice.send(state(&dies, 1, 1));
+        bob.send(state(&dies, 1, 1));
+        carol.send(state(&plain, 1, 1));
+        let stopped = Report::Failed {
+            why: Why::Stopped,
+            detail: None,
+        };
+        let late = fake.helper.slot("Dave");
+        for slot in [&alice, &bob, &carol, &late] {
+            wait_for(slot, |r| *r == stopped).await;
+        }
+        assert_eq!(fake.starts(), 4);
+        // Neither a new state nor a new slot starts it again.
+        let later = fake.helper.slot("Eve");
+        later.send(state(&plain, 1, 1));
+        alice.send(state(&dies, 1, 2));
+        wait_for(&later, |r| *r == stopped).await;
+        assert_eq!(fake.starts(), 4);
+
+        fake.helper.retry();
+        logic(&alice, 1, 2).await;
+        for slot in [&bob, &carol, &later] {
+            logic(slot, 1, 1).await;
+        }
+        assert_eq!(fake.starts(), 5);
+        // All three restarts are allowed again.
+        fake.log.kill();
+        carol.send(state(&plain, 1, 2));
+        logic(&carol, 1, 2).await;
+    }
+
+    #[tokio::test]
+    async fn a_slot_that_kills_the_helper_twice_is_left_out() {
+        let limits = Limits {
+            window: Duration::ZERO,
+            ..LONG
+        };
+        let fake = fake_with("dies", "", limits);
+        let names = ["Alice", "Bob", "Carol", "Dave"];
+        let [alice, bob, carol, dave] = names.map(|name| fake.helper.slot(name));
+        // The window is over at once, so they never stop the others.
+        for (slot, game) in [(&alice, "Dies 1 2"), (&bob, "Dies 1"), (&carol, "Dies 1 2")] {
+            slot.send(state(&info(game, json!({})), 1, 1));
+        }
+        dave.send(state(&info("Plain", json!({})), 1, 1));
+        assert_eq!(failed(&alice).await, (Why::Crash, None));
+        assert_eq!(failed(&carol).await, (Why::Crash, None));
+        logic(&bob, 1, 1).await;
+        logic(&dave, 1, 1).await;
+        assert_eq!(fake.log.ops("Alice"), ["load", "load"]);
+        assert_eq!(fake.starts(), 6);
+    }
+
+    #[tokio::test]
+    async fn an_answer_gives_the_second_try_back() {
+        let fake = fake("answers");
+        let slot = fake.helper.slot("Alice");
+        let dies = info("Dies 1 4", json!({}));
+        for items in 1..=2 {
+            slot.send(state(&dies, 1, items));
+            logic(&slot, 1, items as usize).await;
+        }
+        assert_eq!(fake.starts(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_launcher_that_ends_before_hello_is_not_started_again() {
+        let fake = fake_with("broken", "broken", LONG);
+        let slot = fake.helper.slot("Alice");
+        let plain = info("Plain", json!({}));
+        slot.send(state(&plain, 1, 1));
+        let (why, detail) = failed(&slot).await;
+        let detail = detail.unwrap();
+        assert_eq!(why, Why::NoStart);
+        assert!(detail.ends_with("x\nno fuse here"), "{detail}");
+        assert_eq!(detail.len(), MAX_DETAIL);
+        slot.send(state(&plain, 1, 2));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(fake.starts(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_launcher_that_says_nothing_is_ended() {
+        let limits = Limits {
+            start: Duration::from_millis(500),
+            ..LONG
+        };
+        let fake = fake_with("silent", "silent", limits);
+        let slot = fake.helper.slot("Alice");
+        slot.send(state(&info("Plain", json!({})), 1, 1));
+        assert_eq!(failed(&slot).await.0, Why::NoStart);
+        fake.log.wait_for_no_process();
+    }
+
+    #[tokio::test]
+    async fn retry_reads_the_command_again() {
+        let missing = Arc::new(AtomicUsize::new(1));
+        let fake = fake("unused");
+        let (path, first) = (fake.log.0.clone(), missing.clone());
+        let helper = Helper::with_limits(
+            move || {
+                let found = first.load(Ordering::Relaxed) == 0;
+                let mut command = Command::new(if found {
+                    "python3"
+                } else {
+                    "/no/such/launcher"
+                });
+                command
+                    .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_helper.py"))
+                    .arg(&path)
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped());
+                command
+            },
+            LONG,
+        );
+        let slot = helper.slot("Alice");
+        slot.send(state(&info("Plain", json!({})), 1, 1));
+        let (why, detail) = failed(&slot).await;
+        assert_eq!(why, Why::NoStart);
+        assert!(detail.unwrap().contains("os error 2"));
+        missing.store(0, Ordering::Relaxed);
+        helper.retry();
+        logic(&slot, 1, 1).await;
+    }
+
+    #[tokio::test]
+    async fn a_dropped_helper_ends_by_itself() {
+        let fake = fake("ends");
+        let slot = fake.helper.slot("Alice");
+        slot.send(state(&info("Plain", json!({})), 1, 1));
+        logic(&slot, 1, 1).await;
+        let mut reports = slot.reports();
+        drop((slot, fake.helper));
+        while reports.changed().await.is_ok() {}
+        assert_eq!(fake.log.ops("-"), ["end"]);
+        assert_eq!(fake.log.processes(), [""; 0]);
+    }
+
+    #[tokio::test]
+    async fn a_helper_that_stays_is_killed_with_its_children() {
+        let limits = Limits {
+            close: Duration::from_millis(200),
+            ..LONG
+        };
+        let fake = fake_with("stays", "stubborn", limits);
+        let slot = fake.helper.slot("Alice");
+        slot.send(state(&info("Plain", json!({})), 1, 1));
+        logic(&slot, 1, 1).await;
+        let first = fake.log.processes();
+        assert_eq!(first.len(), 2);
+
+        // Also when only the direct child is gone.
+        let mut reports = slot.reports();
+        reports.borrow_and_update();
+        let child = first.iter().min_by_key(|p| p.parse::<u32>().unwrap());
+        let killed = Command::new("kill")
+            .args(["-KILL", child.unwrap()])
+            .status();
+        assert!(killed.unwrap().success());
+        next(&mut reports).await;
+        let second = fake.log.processes();
+        assert_eq!(second.len(), 2, "{first:?}, then {second:?}");
+
+        fake.helper.retry();
+        next(&mut reports).await;
+        assert_eq!(fake.log.processes().len(), 2);
+
+        drop((slot, fake.helper));
+        while reports.changed().await.is_ok() {}
+        fake.log.wait_for_no_process();
+    }
+
+    #[test]
+    fn a_runtime_that_ends_leaves_no_process() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (fake, _slot) = runtime.block_on(async {
+            let fake = fake_with("runtime", "stubborn", LONG);
+            let slot = fake.helper.slot("Alice");
+            slot.send(state(&info("Plain", json!({})), 1, 1));
+            logic(&slot, 1, 1).await;
+            (fake, slot)
+        });
+        assert_eq!(fake.log.processes().len(), 2);
+        drop(runtime);
+        fake.log.wait_for_no_process();
     }
 
     #[tokio::test]

@@ -10,11 +10,13 @@ use std::ops::Deref;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use amethyst::archipelago;
+use amethyst::helper::{self, Report, SlotInfo, State};
 use serde_json::{Value, json};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
@@ -512,4 +514,77 @@ fn a_looping_game_ends_with_stdin() {
         thread::sleep(Duration::from_millis(50));
     }
     println!("gone after {:?}", ended.elapsed());
+}
+
+/// The process group of the helper that this test process started.
+fn started_group() -> Option<u32> {
+    let ps = Command::new("ps")
+        .args(["--ppid", &std::process::id().to_string()])
+        .args(["-o", "pgid=,stat=,args="])
+        .output()
+        .unwrap();
+    let children = String::from_utf8_lossy(&ps.stdout);
+    let mut helpers = (children.lines())
+        .map(str::trim_start)
+        .filter(|l| l.contains("Amethyst Helper") && !l.contains(" Z"));
+    helpers.next()?.split_whitespace().next()?.parse().ok()
+}
+
+/// The app's own side: a killed helper is replaced, and a dropped one leaves nothing.
+#[tokio::test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO"]
+async fn a_killed_helper_gives_its_logic_again() {
+    let dir = Scratch::new("real-helper-killed", &[]);
+    let vars = vars(&dir);
+    let helper = helper::Helper::new(move || archipelago::command(&launcher(), vars.clone()));
+    let slot = helper.slot("Tester");
+    slot.send(State {
+        info: Arc::new(SlotInfo {
+            game: "Amethyst Tiny".into(),
+            number: 2,
+            team: 0,
+            slot_data: json!({}),
+            yaml_dir: dir.join("yamls"),
+        }),
+        epoch: 1,
+        items: Arc::default(),
+        locations: Arc::new([1, 2].into()),
+    });
+    let mut reports = slot.reports();
+    let limit = Duration::from_secs(60);
+    let first = tokio::time::timeout(limit, reports.wait_for(|r| *r != Report::Loading)).await;
+    let first = first.unwrap().unwrap().clone();
+    let Report::Ready { in_logic, .. } = &first else {
+        panic!("{first:?}")
+    };
+    assert_eq!(**in_logic, [1].into());
+
+    let killed = started_group().unwrap();
+    let status = Command::new("kill")
+        .args(["-KILL", "--", &format!("-{killed}")])
+        .status();
+    assert!(status.unwrap().success());
+    let again = Instant::now();
+    tokio::time::timeout(limit, reports.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(*reports.borrow_and_update(), first);
+    println!("logic again after {:?}", again.elapsed());
+
+    let group = started_group().unwrap();
+    assert_ne!(group, killed);
+    drop((slot, helper));
+    let ended = Instant::now();
+    while reports.changed().await.is_ok() {}
+    // A killed launcher can't remove its temp files, but its processes and mounts must go.
+    let gone = |group| {
+        let left = left(group, &dir.join("tmp"));
+        left.iter().all(|l| l.ends_with(".pem"))
+    };
+    while !(gone(group) && gone(killed)) {
+        assert!(ended.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!("nothing left after {:?}", ended.elapsed());
 }
