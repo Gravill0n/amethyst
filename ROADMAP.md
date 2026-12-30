@@ -159,6 +159,8 @@ the new M6 removes; its API checklist is in this file's history (commit `47c1f7c
 ### M6 — Apworld logic
 Spec: [docs/v2-design.md § Apworld logic](docs/v2-design.md#apworld-logic-m6). The look doesn't change yet.
 
+**Status:** built (2026-12-30, branch feat/m6-apworld-logic) — "Done when" met with the real Archipelago and the real app on a local server, see docs/m6-report.md. Pending: a human pass over the buttons and file dialogs in the real window, and Windows (with M9's installer).
+
 - Helper process through the installed Archipelago: protocol, restarts, clean exit. First of all, start it once through
   the real AppImage file.
 - Settings block: find or choose Archipelago, set up the helper, report a missing Universal Tracker.

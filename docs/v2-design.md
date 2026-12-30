@@ -53,14 +53,15 @@ One JSON object per line. Lines that aren't JSON are ignored: Archipelago logs o
 
 | Direction | Message |
 |---|---|
-| to the helper | `load {slot, game, number, name, team, slot_data, yaml?}` |
+| to the helper | `load {slot, game, number, name, team, slot_data, yaml_dir, yaml?}` |
 | | `update {slot, rev, items, locations}` |
 | from the helper | `hello {versions}` |
-| | `loaded {slot, world_version, regions}` |
+| | `loaded {slot, world_version, regions, yaml_digest, restores_options}` |
 | | `logic {slot, rev, in_logic, goal}` |
 | | `failed {slot, why, detail?}` |
 
 - `why` is one of `no_apworld`, `needs_yaml`, `bad_yaml`, `disabled` (the world's author opted out), `generator`, `crash`.
+  Amethyst adds its own: `no_archipelago`, `not_set_up`, `no_tracker`, `no_start`, `timeout`, `stopped`.
 - `rev` maps an answer to the connection and item count it saw. It replaces `Seen` in the "caught up" rule of the
   notifications.
 - Only the latest state is sent: while an update runs, newer states of the same slot replace each other.
@@ -74,19 +75,23 @@ One JSON object per line. Lines that aren't JSON are ignored: Archipelago logs o
   asks for the file. A wrong name or game is refused with the reason.
 - The file is copied alone into Amethyst's own folder and passed as `player_folder_override`, because the tracker
   generates every YAML it finds. (`run_generator(None, path)` does not work for this.)
+- The copy is made at the first find and kept for that slot and room: editing the original later changes nothing.
+  "Choose another YAML" replaces it; a refused file (`wrong_name`, `wrong_game`, `unreadable`, `too_large`, `several`,
+  `not_saved`) leaves it as it was.
 
 ### In the code
-- `EngineHandle` and `LogicReport` (`logic.rs`) are the only seam between a slot and its logic. `LogicReport`
-  becomes `{state, in_logic, goal, seen}` plus the region map. `room.rs`, `notify.rs` and `last_seen.rs` keep their
-  structure; `PackId` becomes the Archipelago, tracker and world versions.
+- `helper.rs` owns the process and gives each slot's report: loading, ready (in-logic ids, goal, regions) or failed
+  with a reason. `logic.rs` is the only seam between a slot's connection and it. `notify.rs` and `last_seen.rs` keep
+  their structure; a pack's identity becomes `LogicId`: the Archipelago, tracker and world versions and the YAML's digest.
 - A changed version adopts the new logic silently, like a changed pack today. So does the first launch after the
   update.
 - The recorded sessions (`*.jsonl`, `datapackage.json`) stay as helper fixtures. PopTracker's expected files, dumps
-  and tools go, with `docs/m0-fixtures.md`, `m2-fixtures.md` and `m3-fixtures.md` replaced by one short page.
+  and tools are gone, and [fixtures.md](fixtures.md) replaces their three pages.
 - **Tests:** a fake helper (a small script) covers protocol, restarts and hangs in every run. The real one runs only
   with `AMETHYST_ARCHIPELAGO` set, always with scratch `HOME` and `XDG_*` folders.
-- The child process gets a clean environment (`LD_LIBRARY_PATH`, `APPDIR` and similar removed). If the AppImage
-  can't mount itself, retry with `--appimage-extract-and-run`.
+- The child process gets a clean environment (`LD_LIBRARY_PATH`, `APPDIR` and similar removed). An AppImage
+  that can't mount itself (no FUSE) gives `no_start` with its message. `--appimage-extract-and-run` is no way out: the
+  launcher then ignores the installed apworlds, and each start leaves 349 MB in the temp folder.
 - On Windows the normal launcher is built without a console; use the console launcher shipped beside it
   (`…LauncherDebug.exe`).
 
@@ -105,7 +110,8 @@ Archipelago 0.6.8 on Linux, unpacked copy, scratch folders, no server.
 | 8 games, one after the other | All load, and every check has a region |
 | Regions | 95 to 705 per game, but 6 for Explorers of Sky's 2,860 checks |
 
-**Not tested:** starting through the AppImage file itself, a live room, Windows.
+Starting through the AppImage file and a local room were checked later, see [m6-report.md](m6-report.md). **Not tested:** a
+live room, Windows.
 
 ## Screens (M7)
 Mockups were drawn for 12 screens and are kept outside this public repo, in `tasks/v2-rework/mockups/`.
@@ -167,7 +173,7 @@ Mockups were drawn for 12 screens and are kept outside this public repo, in `tas
 ## Risks
 | Risk | Impact | Mitigation |
 |---|---|---|
-| The AppImage doesn't start from Amethyst (no FUSE, inherited environment) | No logic | First task of M6; clean environment, extract-and-run retry |
+| The AppImage doesn't start from Amethyst (no FUSE, inherited environment) | No logic | First task of M6; clean environment, and the cause is shown |
 | Universal Tracker changes its internals | Logic breaks after an update | One file to fix; versions shown in Settings |
 | A YAML with random options gives other options than the seed's | Wrong checks for that game | Compare with the local server; warn when a world doesn't restore its options from slot data |
 | Hundreds of regions | Slow page | Render rows only for open regions |
