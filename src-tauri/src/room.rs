@@ -277,6 +277,11 @@ pub struct SlotDetail {
     pub name: String,
     pub game: String,
     pub logic: SlotLogic,
+    /// See [`SlotRow::goal_status`].
+    pub goal_status: Option<i64>,
+    /// Whether the logic takes the game's options from the slot's YAML, since the world can't take
+    /// them from the room. False unless the logic is [`SlotLogic::Ready`].
+    pub options_from_yaml: bool,
     /// None of its changes gives a notification.
     pub muted: bool,
     /// Received items grouped by name, sorted by name.
@@ -541,6 +546,14 @@ impl RoomRunner {
 
     fn muted(&self, name: &str) -> bool {
         self.muted.lock().unwrap().contains(name)
+    }
+
+    /// Starts the helper again, on what is set up now, and loads every slot again (see
+    /// [`Helper::retry`]). No connection is touched.
+    pub fn retry_logic(&self) {
+        if let Some(helper) = self.helper.lock().unwrap().as_ref() {
+            helper.retry();
+        }
     }
 
     /// The server this runner was started with.
@@ -839,6 +852,8 @@ impl RoomRunner {
             name: name.to_owned(),
             game: slot.game.clone(),
             logic: slot_logic(&st),
+            goal_status: st.goal_status,
+            options_from_yaml: matches!(&st.logic, Report::Ready { world, .. } if !world.restores_options),
             muted: self.muted(name),
             items: items
                 .into_iter()
@@ -939,7 +954,7 @@ pub(crate) mod tests {
         /// Accepted connections not yet answered Connected/refused.
         handshaking: usize,
         max_handshaking: usize,
-        open: usize,
+        pub(crate) open: usize,
         /// `(name, items_handling)` of every Connect.
         pub(crate) connects: Vec<(String, i64)>,
         /// `(name, tags)` of every Connect.
@@ -1836,6 +1851,7 @@ pub(crate) mod tests {
         };
         assert_eq!(d.missing, [loc(4, "Cave", None), loc(3, "Route 103", None)]);
         assert_eq!(d.logic, NO_ARCHIPELAGO);
+        assert!(!d.options_from_yaml);
         assert_eq!(runner.slot_detail("P2"), None, "status-only");
         assert_eq!(runner.slot_detail("Nobody"), None);
 
@@ -1862,6 +1878,7 @@ pub(crate) mod tests {
                 }
             ]
         );
+        assert!(d.options_from_yaml, "this world can't restore them");
         assert_eq!(
             d.logic,
             SlotLogic::Ready {
@@ -1869,6 +1886,10 @@ pub(crate) mod tests {
                 goal: false
             }
         );
+
+        assert_eq!(d.goal_status, None);
+        set_goal_status(&runner, "P1", Some(CLIENT_GOAL));
+        assert_eq!(detail(&runner).unwrap().goal_status, Some(CLIENT_GOAL));
 
         assert!(!d.muted);
         runner.set_muted("P1", true);
@@ -2551,6 +2572,8 @@ pub(crate) mod tests {
                 in_logic: 1,
                 goal: false,
             },
+            goal_status: Some(30),
+            options_from_yaml: true,
             muted: true,
             items: vec![ItemCount {
                 name: "Potion".into(),
@@ -2575,7 +2598,7 @@ pub(crate) mod tests {
             serde_json::to_value(&detail).unwrap(),
             json!({"name": "P1", "game": "G",
                 "logic": {"kind": "Ready", "detail": {"in_logic": 1, "goal": false}},
-                "muted": true, "items": [{"name": "Potion", "count": 2}],
+                "goal_status": 30, "options_from_yaml": true, "muted": true, "items": [{"name": "Potion", "count": 2}],
                 "missing": [{"id": 3, "name": "Cave", "region": "Underground", "in_logic": true},
                     {"id": 4, "name": "Route", "region": null, "in_logic": null}]})
         );

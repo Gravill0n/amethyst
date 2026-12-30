@@ -187,6 +187,10 @@ export const SlotDetail = z.object({
 	name: z.string(),
 	game: z.string(),
 	logic: SlotLogic,
+	/** See `SlotRow`; 30 is a reached goal. */
+	goal_status: z.int().nullable(),
+	/** The logic takes the game's options from the slot's YAML, not from the room. */
+	options_from_yaml: z.boolean(),
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
 	/** Received items grouped by name, sorted by name. */
@@ -489,6 +493,13 @@ export function setUpHelper(
 		LogicSetup.nullable(),
 		LogicSetupError,
 	);
+}
+
+/** Loads all your slots' logic again, on what is set up now, without a reconnection. Those with none
+ * show `Loading`, then what comes of it, in the next `overview` events. `setUpHelper` and
+ * `chooseArchipelago` do it too. */
+export async function retryLogic(): Promise<void> {
+	await invoke("retry_logic");
 }
 
 /** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */

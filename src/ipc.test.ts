@@ -190,6 +190,8 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		name: "P1",
 		game: "G",
 		logic: { kind: "Ready", detail: { in_logic: 1, goal: false } },
+		goal_status: 30,
+		options_from_yaml: true,
 		muted: true,
 		items: [{ name: "Potion", count: 2 }],
 		missing: [
@@ -198,6 +200,10 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
+	const { goal_status: _g, ...noGoal } = detail;
+	const { options_from_yaml: _o, ...noOptions } = detail;
+	for (const wrong of [noGoal, noOptions])
+		expect(SlotDetail.safeParse(wrong).success).toBe(false);
 });
 
 test("logic and slot detail schemas reject wrong kinds", () => {
@@ -291,6 +297,50 @@ test("mockLogic=Loading or a reason: your first slot only, or all yours if the h
 	}
 	const { logic } = await mockLogic("mockLogic=bogus");
 	expect((await logic()).Gravi_Emerald).toEqual(ready(5, false));
+});
+
+test("mock retry_logic: loading until the next tick, then what is set up allows", async () => {
+	const none = (why: string, detail: string | null = null) => ({
+		kind: "Unavailable",
+		detail: { why, detail },
+	});
+	const loading = { kind: "Loading" };
+
+	const one = await mockLogic("mockLogic=crash&mockDetail=boom");
+	expect((await one.logic()).Gravi_Emerald).toEqual(none("crash", "boom"));
+	expect(await one.mock.handle("retry_logic", {})).toBeNull();
+	expect((await one.logic()).Gravi_Emerald).toEqual(loading);
+	expect((await one.logic()).Gravi_Zelda).toEqual(ready(3, true));
+	one.mock.tick();
+	expect((await one.logic()).Gravi_Emerald).toEqual(ready(6, false));
+
+	const again = await mockLogic("mockLogic=stopped&mockRetry=fail");
+	await again.mock.handle("retry_logic", {});
+	expect((await again.logic()).Gravi_Zelda).toEqual(loading);
+	again.mock.tick();
+	expect((await again.logic()).Gravi_Zelda).toEqual(none("stopped"));
+
+	// Set up and chosen in Settings, one thing missing after the other.
+	const setup = await mockLogic("mockLogic=no_archipelago");
+	const { mock } = setup;
+	const { path } = (await mock.handle("choose_archipelago", {})) as LogicSetup;
+	mock.tick();
+	expect((await setup.logic()).Gravi_Emerald).toEqual(none("not_set_up"));
+	await mock.handle("set_up_helper", { path });
+	mock.tick();
+	expect((await setup.logic()).Gravi_Emerald).toEqual(none("no_tracker"));
+	mock.installTracker();
+	await mock.handle("retry_logic", {});
+	mock.tick();
+	expect((await setup.logic()).Gravi_Emerald?.kind).toBe("Ready");
+});
+
+test("mockGoalDone and mockYamlOptions change your first slot only", async () => {
+	const { slot } = await mockLogic("mockGoalDone=1&mockYamlOptions=1");
+	const first = await slot("Gravi_Emerald");
+	expect([first.goal_status, first.options_from_yaml]).toEqual([30, true]);
+	const other = await slot("Gravi_Zelda");
+	expect([other.goal_status, other.options_from_yaml]).toEqual([20, false]);
 });
 
 test("mock set_slot_muted checks like Rust and survives a reload", async () => {

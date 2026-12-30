@@ -466,3 +466,233 @@ test("a failed silence save shows an alert and restores the control, EN and FR",
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
+
+const logicSection = (page: Page) =>
+	page.getByRole("region", { name: /^(Logic|Logique)$/ });
+const logicStatus = (page: Page) =>
+	logicSection(page).getByRole("status", { name: /^(Logic|Logique)$/ });
+const tick = (page: Page) =>
+	page.evaluate(() => (window as unknown as MockWindow).__mockTick());
+
+const SETTINGS = "Open the settings";
+/** Each reason, its detail if any, part of its texts in English and French, and its actions. */
+const REASONS: [string, string, RegExp, RegExp, string[]][] = [
+	["no_archipelago", "", /Install it/, /Installez-le/, [SETTINGS]],
+	["not_set_up", "", /Set it up/, /Configurez-le/, [SETTINGS]],
+	["no_tracker", "", /say where to put/, /où le placer/, [SETTINGS]],
+	["no_start", "", /couldn't start/, /pu démarrer/, [SETTINGS, "Retry"]],
+	["timeout", "", /set aside/, /mis de côté/, ["Retry"]],
+	["stopped", "", /all your slots/, /tous vos emplac/, ["Retry"]],
+	["no_apworld", "", /then retry/, /puis réessayez/, ["Retry"]],
+	["generator", "", /Another version/, /Une version/, ["Retry"]],
+	["crash", "", /had an error/, /une erreur/, ["Retry"]],
+	["disabled", "", /The author/, /L'auteur/, []],
+	["needs_yaml", "", /isn't in Archip/, /n'est pas dans/, []],
+	["needs_yaml", "several", /Several different/, /Plusieurs YAML/, []],
+	["bad_yaml", "wrong_name", /No player/, /Aucun joueur/, []],
+	["bad_yaml", "wrong_game", /another game/, /un autre jeu/, []],
+	["bad_yaml", "unreadable", /can't be read/, /être lu comme/, []],
+	["bad_yaml", "too_large", /over 1 MiB/, /dépasse 1 Mio/, []],
+	["bad_yaml", "several", /Several different/, /Plusieurs joueurs/, []],
+];
+
+for (const locale of ["en", "fr"] as const)
+	test(`each reason says what to do, ${locale}`, async ({ page }) => {
+		const errors = trackErrors(page);
+		await useLocale(page, locale);
+		for (const [why, detail, en, fr, actions] of REASONS) {
+			await page.goto(`${EMERALD}&mockLogic=${why}&mockDetail=${detail}`);
+			const status = logicStatus(page);
+			await expect(status).toContainText(locale === "en" ? en : fr);
+			await expect(status).toContainText(
+				locale === "en" ? "No logic" : "Aucune logique",
+			);
+			const buttons = logicSection(page).locator("a, button");
+			await expect(buttons).toHaveText(
+				locale === "en"
+					? actions
+					: actions.map((a) =>
+							a === SETTINGS ? "Ouvrir les réglages" : "Réessayer",
+						),
+			);
+			// A code is translated, not shown.
+			await expect(logicSection(page).locator("details")).toHaveCount(0);
+			await expect(missingSection(page).getByRole("listitem")).toHaveCount(24);
+			await noHorizontalScroll(page);
+		}
+		expect(errors).toEqual([]);
+	});
+
+test("Retry loads the logic at once, once, without a restart, and keeps the focus", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=stopped`);
+	const status = logicStatus(page);
+	await expect(status).toContainText("Logic stopped after too many failures");
+	const runner = () =>
+		page.evaluate(async () => {
+			const w = window as unknown as MockWindow;
+			const o = await w.__TAURI_INTERNALS__.invoke("get_overview");
+			return (o as { runner: number }).runner;
+		});
+	const before = await runner();
+	const retry = page.getByRole("button", { name: "Retry" });
+	await retry.focus();
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Enter");
+	await expect(status).toHaveText("Loading the logic…");
+	await expect(retry).toHaveCount(0);
+	await expect(logicSection(page)).toBeFocused();
+	await tick(page);
+	await expect(status).toHaveText("The goal isn't in logic yet");
+	await expect(logicSection(page)).toBeFocused();
+	await expect(region(page, "Granite Cave")).toContainText("3 in logic");
+	expect(await calls(page, "retry_logic")).toHaveLength(1);
+	expect(await runner()).toBe(before);
+	expect(errors).toEqual([]);
+});
+
+test("a retry that ends the same shows the reason again; one that can't be sent says so", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=timeout&mockRetry=fail`);
+	const status = logicStatus(page);
+	const retry = page.getByRole("button", { name: "Retry" });
+	await retry.click();
+	await expect(status).toHaveText("Loading the logic…");
+	await tick(page);
+	await expect(status).toContainText("This slot's logic took too long");
+
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			if (cmd === "retry_logic") throw "no answer";
+			return invoke(cmd, ...rest);
+		};
+	});
+	await retry.click();
+	await expect(logicSection(page).getByRole("alert")).toHaveText(
+		"Something went wrong. Try again.",
+	);
+	await expect(status).toContainText("This slot's logic took too long");
+	await expect(retry).toBeVisible();
+});
+
+test("a reason stays silent while it doesn't change, and nothing else is blocked", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=crash&mockDetail=boom`);
+	const status = logicStatus(page);
+	await expect(status).toContainText("The logic failed on this slot");
+	const details = logicSection(page).locator("details");
+	await details.locator("summary").click();
+	const node = await status.elementHandle();
+	await page.evaluate((el) => {
+		const w = window as unknown as { changes: number };
+		w.changes = 0;
+		new MutationObserver((list) => {
+			w.changes += list.length;
+		}).observe(el as Node, {
+			childList: true,
+			characterData: true,
+			subtree: true,
+		});
+	}, node);
+	const reads = (await calls(page, "get_slot")).length;
+	await tick(page);
+	await tick(page);
+	await expect
+		.poll(async () => (await calls(page, "get_slot")).length)
+		.toBeGreaterThan(reads + 1);
+	expect(
+		await page.evaluate(
+			() => (window as unknown as { changes: number }).changes,
+		),
+	).toBe(0);
+	await expect(details.getByText("boom")).toBeVisible();
+	await page.getByRole("checkbox", { name: "Silence this slot" }).click();
+	await expect(
+		page.getByRole("checkbox", { name: "Silence this slot" }),
+	).toBeChecked();
+	await expect(list(page, /^Received items/)).toHaveCount(4);
+});
+
+test("the detail is plain text, apart from the reason, and fits", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	const detail = `Traceback:\n  <img src=x onerror=alert(1)> <b>bold</b>\n${"x".repeat(900)}`;
+	await page.goto(
+		`${EMERALD}&mockLogic=generator&mockDetail=${encodeURIComponent(detail)}`,
+	);
+	await expect(logicStatus(page)).toContainText("couldn't be rebuilt");
+	await expect(logicStatus(page)).not.toContainText("Traceback");
+	const section = logicSection(page);
+	await expect(section.getByText("Traceback")).toBeHidden();
+	await section.getByText("Technical details").click();
+	expect(await section.locator("pre").textContent()).toBe(detail);
+	await expect(section.locator("img, b")).toHaveCount(0);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("setting logic up in Settings gives the open room its logic", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=not_set_up`);
+	await page.getByRole("link", { name: SETTINGS }).click();
+	await expect(page).toHaveURL(/\/settings$/);
+	await page.getByRole("button", { name: "Set up" }).click();
+	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
+	await page.getByRole("button", { name: "Back" }).click();
+	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald/);
+	await tick(page);
+	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+	await expect(logicSection(page).locator("a, button")).toHaveCount(0);
+
+	// Universal Tracker is installed by hand, then "Check again" finds it.
+	await page.goto(`${EMERALD}&mockLogic=no_tracker`);
+	await page.getByRole("link", { name: SETTINGS }).click();
+	await expect(page.getByRole("status")).toContainText("is missing");
+	await page.evaluate(() =>
+		(
+			window as unknown as { __mockInstallTracker: () => void }
+		).__mockInstallTracker(),
+	);
+	await page.getByRole("button", { name: "Check again" }).click();
+	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
+	await page.getByRole("button", { name: "Back" }).click();
+	await tick(page);
+	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+	expect(errors).toEqual([]);
+});
+
+test("a done goal isn't said to be out of logic, and options from a YAML have a note, EN and FR", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockGoalDone=1&mockYamlOptions=1`);
+	await expect(logicStatus(page)).toHaveText("The goal is done");
+	await expect(logicSection(page)).toContainText(
+		"This game doesn't give Amethyst its options",
+	);
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await expect(logicStatus(page)).toHaveText("L'objectif est atteint");
+	await expect(logicSection(page)).toContainText(
+		"Ce jeu ne donne pas ses options",
+	);
+	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	await expect(logicStatus(page)).toHaveText("L'objectif est en logique");
+	await expect(logicSection(page)).not.toContainText("options");
+});

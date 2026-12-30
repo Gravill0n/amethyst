@@ -359,7 +359,7 @@ pub(crate) mod tests {
             path
         }
 
-        fn executable(&self, path: &str, bytes: &[u8]) -> PathBuf {
+        pub(crate) fn executable(&self, path: &str, bytes: &[u8]) -> PathBuf {
             let path = self.file(path, bytes);
             #[cfg(unix)]
             mode(&path, 0o755);

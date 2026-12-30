@@ -86,6 +86,16 @@ export type MockState = {
 	lastSent: Record<string, number>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
+	/** `mockDetail`: what goes with the reason in `logic`. */
+	detail?: string | null;
+	/** `mockRetry=fail`: a retry ends in the same reason. */
+	retryFails?: boolean;
+	/** Retried: the slots without logic load until the next tick. */
+	retrying?: boolean;
+	/** `mockGoalDone`: your first slot reached its goal. */
+	goalDone?: boolean;
+	/** `mockYamlOptions`: your first slot's options come from its YAML. */
+	yamlOptions?: boolean;
 	/** `mockRegions`; absent means the usual MISSING. */
 	regions?: number;
 	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
@@ -124,7 +134,7 @@ const FOUND_SETUP: LogicSetup = {
 	helper: "Missing",
 	tracker: false,
 };
-/** By `mockSetup`. */
+/** By `mockSetup`, else by `mockLogic` for the reasons that Settings can fix. */
 const SETUPS: Record<string, LogicSetup | null> = {
 	none: null,
 	found: FOUND_SETUP,
@@ -132,6 +142,8 @@ const SETUPS: Record<string, LogicSetup | null> = {
 	no_tracker: { ...READY_SETUP, tracker: false },
 	ready: READY_SETUP,
 	error: FOUND_SETUP,
+	no_archipelago: null,
+	not_set_up: { ...FOUND_SETUP, tracker: true },
 };
 
 const BANNERS: Overview["banner"][] = [
@@ -383,6 +395,11 @@ const SEED_CHAT: ChatLine[] = [
  * logic; the other's stays at 3, its goal in logic. Others' rows have none. `mockLogic=Loading`,
  * `Stuck` (Ready with 0 in logic for good) and the reasons about one slot (`needs_yaml`…) change your
  * first slot only; `no_archipelago`, `not_set_up`, `no_tracker`, `no_start` and `stopped` all yours.
+ * `mockDetail=<text>` is that reason's detail: a code for the YAML ones (`several`, `wrong_name`…),
+ * else any text. retry_logic (also run by set_up_helper and choose_archipelago) makes the slots without
+ * logic load until the next tick, then gives them what `mockSetup` allows; `mockRetry=fail`: the same
+ * reason again. `mockGoalDone=1`: your first slot's goal is done. `mockYamlOptions=1`: its options come
+ * from its YAML.
  * `mockRegions=<n>`: your slots' missing locations are in n regions, about 4 in each.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
@@ -393,7 +410,8 @@ const SEED_CHAT: ChatLine[] = [
  * set_notify_types saves which types of notification are on (all at first) and fails with
  * `mockSetPrefsError=1` too; `mockGetPrefsError=1` makes get_notify_types fail.
  * `mockLocaleError=1` makes set_locale fail.
- * `mockSetup=none|found|outdated|no_tracker|ready|error` (ready by default): the user's Archipelago.
+ * `mockSetup=none|found|outdated|no_tracker|ready|error` (by default ready, or what `mockLogic` says is
+ * missing; then only the helper is for `not_set_up`): the user's Archipelago.
  * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
  * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
  * set_up_helper can't write.
@@ -422,6 +440,7 @@ export function seedMock(params: URLSearchParams): MockState {
 	);
 	const banner = params.get("mockBanner") as Overview["banner"];
 	const now = Date.now();
+	const logic = MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null;
 	return {
 		rooms,
 		active: params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null,
@@ -442,7 +461,11 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		logic: MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null,
+		logic,
+		detail: params.get("mockDetail"),
+		retryFails: params.get("mockRetry") === "fail",
+		goalDone: params.get("mockGoalDone") === "1",
+		yamlOptions: params.get("mockYamlOptions") === "1",
 		regions: Number(params.get("mockRegions")) || undefined,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
@@ -451,7 +474,10 @@ export function seedMock(params: URLSearchParams): MockState {
 		hints:
 			params.get("mockHints") === "0" ? [] : SEED_HINTS.map((h) => ({ ...h })),
 		hintPoints: { ...HINT_POINTS },
-		setup: SETUPS[params.get("mockSetup") ?? "ready"],
+		setup:
+			SETUPS[
+				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
+			],
 		setupError: params.get("mockSetup") === "error",
 	};
 }
@@ -489,6 +515,28 @@ export function createMock(
 		if (s.chat.length > 500) s.chat.shift();
 	}
 
+	const goalStatus = (i: number) =>
+		i === 7 ? null : i === 5 || (i === 0 && s.goalDone) ? 30 : 20;
+
+	/** Like Rust's `restart_logic`, but only slots without logic change. See `endRetry`. */
+	function retryLogic() {
+		if (s.logic && s.logic !== "Loading" && s.logic !== "Stuck")
+			s.retrying = true;
+	}
+
+	/** What Rust's `helper_command` says is missing, else logic. */
+	function endRetry() {
+		if (!s.retrying) return;
+		s.retrying = false;
+		const now = setup();
+		const before = s.logic;
+		if (!now) s.logic = "no_archipelago";
+		else if (!now.chosen || now.helper !== "Ready") s.logic = "not_set_up";
+		else if (!now.tracker) s.logic = "no_tracker";
+		else if (!s.retryFails) s.logic = null;
+		if (s.logic !== before) s.detail = null;
+	}
+
 	/** One of your slots, like Rust's slot_detail; the logic is its overview row's. */
 	function slotDetail(room: MockRoom, name: string): SlotDetail | null {
 		const i = room.slots.findIndex((x) => x.name === name);
@@ -502,15 +550,21 @@ export function createMock(
 		const inLogic =
 			special === "Stuck" ? 0 : first ? Math.min(max, 5 + s.ticks) : 3;
 		const logic: SlotLogic =
-			special === "Loading"
+			special === "Loading" || (special !== null && s.retrying)
 				? { kind: "Loading" }
 				: special === null || special === "Stuck"
 					? { kind: "Ready", detail: { in_logic: inLogic, goal: !first } }
-					: { kind: "Unavailable", detail: { why: special, detail: null } };
+					: {
+							kind: "Unavailable",
+							detail: { why: special, detail: s.detail || null },
+						};
 		return {
 			name,
 			game,
 			logic,
+			goal_status: goalStatus(i),
+			options_from_yaml:
+				first && logic.kind === "Ready" && s.yamlOptions === true,
 			muted: s.muted?.[name] ?? false,
 			items: ITEMS[game] ?? [],
 			// Without a ready logic Rust knows no region.
@@ -553,7 +607,7 @@ export function createMock(
 				const mine = room.my_slots.includes(slot.name);
 				const total = 100 + i * 10;
 				const checked = Math.min(total, i * 7 + s.ticks * (i % 3));
-				const goal_status = i === 7 ? null : i === 5 ? 30 : 20;
+				const goal_status = goalStatus(i);
 				const logic = mine
 					? (slotDetail(room, slot.name)?.logic ?? null)
 					: null;
@@ -793,6 +847,7 @@ export function createMock(
 			case "choose_archipelago":
 				if (s.setupError) throw { kind: "NotArchipelago" };
 				s.setup = { ...(setup() ?? FOUND_SETUP), chosen: true };
+				retryLogic();
 				return s.setup;
 			case "set_up_helper": {
 				const shown = setup();
@@ -803,8 +858,12 @@ export function createMock(
 						detail: "Permission denied (os error 13)",
 					};
 				s.setup = { ...shown, chosen: true, helper: "Ready" };
+				retryLogic();
 				return s.setup;
 			}
+			case "retry_logic":
+				retryLogic();
+				return null;
 			case "get_notify_types":
 				if (s.getPrefsError) throw `mock: ${cmd} failed`;
 				return (
@@ -828,9 +887,11 @@ export function createMock(
 	return {
 		calls,
 		handle,
+		overview,
 		/** Advances the counts, adds one ItemSend and returns the active room's overview. */
 		tick() {
 			s.ticks++;
+			endRetry();
 			const room = activeRoom();
 			if (room && s.banner !== "PasswordUnavailable") {
 				// Every third send is a self-find.
@@ -864,6 +925,8 @@ export function createMock(
 	};
 }
 
+/** The commands after which Rust loads the logic again. */
+const LOADS_LOGIC = ["retry_logic", "choose_archipelago", "set_up_helper"];
 const STORAGE_KEY = "amethyst-mock-ipc";
 
 /** The state saved before a reload, or before opening a URL without `mock*` params; opening one with
@@ -895,6 +958,7 @@ export function installMockIpc() {
 			try {
 				const res = await mock.handle(cmd, args);
 				if (cmd === "send_chat") void mock.emitChat();
+				if (LOADS_LOGIC.includes(cmd)) void emit("overview", mock.overview());
 				return res;
 			} finally {
 				try {

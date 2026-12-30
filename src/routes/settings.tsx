@@ -11,6 +11,7 @@ import {
 	type LogicSetup,
 	type LogicSetupError,
 	type Result,
+	retryLogic,
 	setUpHelper,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
@@ -190,7 +191,12 @@ function LogicSettings() {
 				<button
 					{...busy}
 					onClick={() =>
-						run(async () => ({ ok: true, value: await getLogicSetup() }))
+						run(async () => {
+							const value = await getLogicSetup();
+							// The running room may have been waiting for what was installed.
+							await retryLogic();
+							return { ok: true, value };
+						})
 					}
 				>
 					{m.settings_check_again()}

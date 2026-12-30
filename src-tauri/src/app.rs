@@ -524,11 +524,13 @@ fn helper_command(config_dir: &Path, places: &Places) -> Result<Command, Why> {
     Ok(archipelago::command(&setup.path, std::env::vars_os()))
 }
 
-/// Makes the file `path` the user's Archipelago: saved, nothing else. A refused file changes nothing.
+/// Makes the file `path` the user's Archipelago: saved, then used by the running room. A refused file
+/// changes nothing.
 pub fn choose(state: &AppState, path: &Path) -> Result<Option<Setup>, SetupError> {
     archipelago::check(path)?;
     settings::save_archipelago(&state.config_dir, path)
         .map_err(|e| SetupError::SaveFailed(e.to_string()))?;
+    restart_logic(state);
     Ok(logic_setup(state))
 }
 
@@ -540,6 +542,16 @@ pub fn set_up(state: &AppState, shown: &Path) -> Result<Option<Setup>, SetupErro
     let setup = setup.ok_or(SetupError::Changed)?;
     archipelago::install(&setup.worlds).map_err(|e| SetupError::WriteFailed(e.to_string()))?;
     choose(state, &setup.path)
+}
+
+/// Gives the running room's slots their logic again, from what is installed and set up now. Chat and
+/// connections stay. Nothing without a room.
+pub fn restart_logic(state: &AppState) {
+    // Waits for a room being started, which may have read what was set up before.
+    let _file = state.rooms.lock().unwrap();
+    if let Some(r) = state.runner.lock().unwrap().as_ref() {
+        r.retry_logic();
+    }
 }
 
 /// A new runner of `room`, with the saved mute of your slots.
@@ -1253,6 +1265,12 @@ async fn set_up_helper(app: AppHandle, path: PathBuf) -> Result<Option<Setup>, S
     blocking(app, move |_, state| set_up(state, &path)).await
 }
 
+/// See [`restart_logic`]. The slots show what comes of it in the next `overview` events.
+#[tauri::command]
+async fn retry_logic(app: AppHandle) {
+    blocking(app, |_, state| restart_logic(state)).await
+}
+
 /// The language of the next notifications. Sync: it only takes the short `locale` lock.
 #[tauri::command]
 fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
@@ -1303,7 +1321,8 @@ pub fn run() {
             set_notify_types,
             get_logic_setup,
             choose_archipelago,
-            set_up_helper
+            set_up_helper,
+            retry_logic
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -3191,6 +3210,85 @@ mod tests {
         // This file can't run: only now is it tried.
         pc.file(&format!("{worlds}/tracker.apworld"), b"");
         assert_eq!(logic().await, [Why::NoStart; 2]);
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn a_running_room_gets_its_logic_without_a_new_connection() {
+        use crate::helper::tests::{Log, command};
+        use crate::room::tests::{mock, room, wait_until};
+        let pc = Computer::new();
+        let config = temp_dir("logic-live");
+        let state = AppState::load(config.clone(), config, pc.places());
+        let (server, stats) = mock(Duration::ZERO, |_| None).await;
+        let password = "not-for-the-helper";
+        // P4's game has no apworld for the fake helper.
+        let runner = start_runner(&state, &room(&server, &["P1", "P4"]), password);
+        let id = runner.id();
+        *state.runner.lock().unwrap() = Some(runner);
+        let detail = |name| {
+            let runner = state.runner.lock().unwrap();
+            runner.as_ref().unwrap().slot_detail(name).unwrap()
+        };
+        let shows = async |name, why: Why| {
+            let is_why = |l| matches!(l, SlotLogic::Unavailable { why: w, .. } if w == why);
+            wait_until("the reason", || is_why(detail(name).logic)).await;
+        };
+        let connections = || {
+            let stats = stats.lock().unwrap();
+            (stats.connects.len(), stats.open)
+        };
+        wait_until("connected", || connections() == (5, 5)).await;
+        wait_until("items", || detail("P1").items.len() == 2).await;
+        shows("P1", Why::NoArchipelago).await;
+
+        // A launcher that starts the fake helper.
+        let log = Log::new("logic-live");
+        let fake = command("python3", &log.0, "");
+        let args: Vec<_> = fake.get_args().map(|a| format!("{a:?}")).collect();
+        let script = format!("#!/bin/sh\nexec python3 {}\n", args.join(" "));
+        pc.file("opt/lib/worlds/a_world", b"");
+        let launcher = pc.executable("opt/ArchipelagoLauncher", script.as_bytes());
+
+        choose(&state, &launcher).unwrap();
+        shows("P1", Why::NotSetUp).await;
+        let setup = set_up(&state, &launcher).unwrap().unwrap();
+        shows("P1", Why::NoTracker).await;
+        assert!(!log.0.exists(), "nothing ran yet");
+        std::fs::write(setup.worlds.join("tracker.apworld"), "").unwrap();
+        // Pressed twice.
+        restart_logic(&state);
+        restart_logic(&state);
+        let ready = |name| matches!(detail(name).logic, SlotLogic::Ready { .. });
+        wait_until("P1's logic", || ready("P1")).await;
+        shows("P4", Why::NoApworld).await;
+
+        // With a helper that runs: P1 keeps its logic meanwhile, and P4 is asked again.
+        let loads = |name| log.ops(name).iter().filter(|op| *op == "load").count();
+        let actions: [&dyn Fn(); 3] = [
+            &|| drop(set_up(&state, &launcher).unwrap()),
+            &|| drop(choose(&state, &launcher).unwrap()),
+            &|| restart_logic(&state),
+        ];
+        for again in actions {
+            let before = loads("P4");
+            again();
+            wait_until("asked again", || {
+                assert!(ready("P1"));
+                loads("P4") > before
+            })
+            .await;
+        }
+
+        assert_eq!(connections(), (5, 5));
+        let runner = state.runner.lock().unwrap().take().unwrap();
+        assert_eq!(runner.id(), id);
+        assert_eq!(runner.say("hello"), Ok(()));
+        let asked = std::fs::read_to_string(&log.0).unwrap();
+        assert!(!asked.contains(password), "a detail can't quote it");
+        drop(runner);
+        wait_until("no helper left", || log.processes().is_empty()).await;
+        restart_logic(&state);
     }
 
     #[test]

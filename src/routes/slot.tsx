@@ -7,10 +7,19 @@ import {
 	useRef,
 	useState,
 } from "react";
-import { getSlot, onOverview, type SlotDetail, setSlotMuted } from "../ipc.ts";
+import {
+	getSlot,
+	type LogicWhy,
+	onOverview,
+	retryLogic,
+	type SlotDetail,
+	type SlotLogic,
+	setSlotMuted,
+} from "../ipc.ts";
 import { WHY_TEXT } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { loadOverview } from "./room.tsx";
+import { Alert, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
@@ -67,31 +76,132 @@ export function groupChecks(missing: Check[], filter: string): Group[] {
 
 const badge = "rounded px-1.5 py-0.5 text-xs";
 
-/** Whether the goal is in logic, or why nothing is. */
-function Logic({ logic }: { logic: SlotDetail["logic"] }) {
-	switch (logic.kind) {
-		case "Loading":
-			return (
-				<p className="text-sm text-neutral-500">{m.slot_logic_loading()}</p>
-			);
-		case "Ready":
-			return (
-				<p className="text-sm">
-					{logic.detail.goal
-						? m.slot_goal_in_logic()
-						: m.slot_goal_out_of_logic()}
-				</p>
-			);
-		case "Unavailable":
-			return (
-				<p className="text-sm">
-					<span className={`${badge} mr-1 bg-slate-100 text-slate-800`}>
-						{m.overview_logic_none()}
-					</span>{" "}
-					{WHY_TEXT[logic.detail.why]()}
-				</p>
-			);
+/** After `WHY_TEXT`: more about the reason, and what to do. */
+const HELP_TEXT: Record<LogicWhy, () => string> = {
+	no_archipelago: m.slot_help_no_archipelago,
+	not_set_up: m.slot_help_not_set_up,
+	no_tracker: m.slot_help_no_tracker,
+	no_start: m.slot_help_no_start,
+	timeout: m.slot_help_timeout,
+	stopped: m.slot_help_stopped,
+	no_apworld: m.slot_help_no_apworld,
+	needs_yaml: m.slot_help_needs_yaml,
+	bad_yaml: m.slot_help_bad_yaml,
+	disabled: m.slot_help_disabled,
+	generator: m.slot_help_generator,
+	crash: m.slot_help_crash,
+};
+/** Instead of it for a detail that is a code, by `why:detail`. */
+const CODE_TEXT: Record<string, (() => string) | undefined> = {
+	"needs_yaml:several": m.slot_help_needs_yaml_several,
+	"bad_yaml:wrong_name": m.slot_help_bad_yaml_wrong_name,
+	"bad_yaml:wrong_game": m.slot_help_bad_yaml_wrong_game,
+	"bad_yaml:unreadable": m.slot_help_bad_yaml_unreadable,
+	"bad_yaml:too_large": m.slot_help_bad_yaml_too_large,
+	"bad_yaml:several": m.slot_help_bad_yaml_several,
+};
+const IN_SETTINGS: LogicWhy[] = [
+	"no_archipelago",
+	"not_set_up",
+	"no_tracker",
+	"no_start",
+];
+const RETRIABLE: LogicWhy[] = [
+	"no_start",
+	"timeout",
+	"stopped",
+	"no_apworld",
+	"generator",
+	"crash",
+];
+
+/** Whether the goal is in logic, or why nothing is and what to do about it. */
+function Logic({ slot }: { slot: SlotDetail }) {
+	const section = useRef<HTMLElement>(null);
+	// The logic you retried: loading, until newer data replaces it.
+	const [retried, setRetried] = useState<SlotLogic | null>(null);
+	const [error, setError] = useState<string | null>(null);
+	const logic: SlotLogic =
+		slot.logic === retried ? { kind: "Loading" } : slot.logic;
+	const none = logic.kind === "Unavailable" ? logic.detail : null;
+	const code = none && CODE_TEXT[`${none.why}:${none.detail}`];
+
+	async function retry() {
+		// The button is about to go. Not to the status, which would be read twice.
+		section.current?.focus();
+		setRetried(slot.logic);
+		setError(null);
+		try {
+			await retryLogic();
+		} catch {
+			setRetried(null);
+			setError(m.setup_error_unexpected());
+		}
 	}
+
+	return (
+		<section
+			ref={section}
+			tabIndex={-1}
+			aria-label={m.settings_logic_heading()}
+			className="max-w-prose space-y-2 text-sm"
+		>
+			<div role="status" aria-label={m.settings_logic_heading()}>
+				{logic.kind === "Loading" && (
+					<p className="text-neutral-500">{m.slot_logic_loading()}</p>
+				)}
+				{logic.kind === "Ready" && (
+					<p>
+						{slot.goal_status === 30
+							? m.slot_goal_done()
+							: logic.detail.goal
+								? m.slot_goal_in_logic()
+								: m.slot_goal_out_of_logic()}
+					</p>
+				)}
+				{none && (
+					<>
+						<p>
+							<span className={`${badge} mr-1 bg-slate-100 text-slate-800`}>
+								{m.overview_logic_none()}
+							</span>{" "}
+							{WHY_TEXT[none.why]()}
+						</p>
+						<p className="mt-1 text-neutral-600">
+							{(code ?? HELP_TEXT[none.why])()}
+						</p>
+					</>
+				)}
+			</div>
+			{logic.kind === "Ready" && slot.options_from_yaml && (
+				<p className="text-neutral-600">{m.slot_logic_options()}</p>
+			)}
+			{none?.detail && !code && (
+				<details>
+					<summary className="cursor-pointer">{m.slot_logic_detail()}</summary>
+					{/* From outside (a Python error…), cut at 1000 characters by Rust. */}
+					<pre className="mt-1 rounded bg-neutral-100 p-2 text-xs whitespace-pre-wrap wrap-anywhere">
+						{none.detail}
+					</pre>
+				</details>
+			)}
+			{none && <Alert text={error} />}
+			{none && (
+				<div className="flex flex-wrap gap-2 empty:hidden">
+					{IN_SETTINGS.includes(none.why) && (
+						<Link to="/settings" className={secondary}>
+							{m.slot_logic_settings()}
+						</Link>
+					)}
+					{RETRIABLE.includes(none.why) && (
+						<button type="button" onClick={retry} className={secondary}>
+							{m.slot_logic_retry()}
+						</button>
+					)}
+				</div>
+			)}
+		</section>
+	);
 }
 
 /** The slot's mute. */
@@ -335,7 +445,7 @@ export function SlotPage() {
 				{back}
 				<h2 className="text-xl font-semibold break-words">{s.name}</h2>
 				<p className="text-sm text-neutral-600">{s.game}</p>
-				<Logic logic={s.logic} />
+				<Logic key={s.name} slot={s} />
 			</div>
 
 			<Notifications key={s.name} slot={s} />
