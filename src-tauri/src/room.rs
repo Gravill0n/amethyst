@@ -3,7 +3,7 @@
 //! API. Passwords come in as parameters; this module never touches the keyring.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -20,7 +20,7 @@ use crate::ap::slot::{
     ChatBuffer, ChatEntry, ConnState, HintRow, Outgoing, Shared, SlotConfig, SlotStatus, TextLink,
     hint_cost, jittered, now_ms, spawn_slot,
 };
-use crate::helper::{Helper, Report, Why};
+use crate::helper::{Helper, Report, Why, YamlAnswer};
 use crate::logic::{LogicHandle, LogicId, Source};
 use crate::rooms::{ProbeSlot, Room, RoomId};
 use crate::slots;
@@ -282,6 +282,8 @@ pub struct SlotDetail {
     /// Whether the logic takes the game's options from the slot's YAML, since the world can't take
     /// them from the room. False unless the logic is [`SlotLogic::Ready`].
     pub options_from_yaml: bool,
+    /// Whether the slot has a YAML of its own for its logic. While that is `Loading`, false.
+    pub uses_yaml: bool,
     /// None of its changes gives a notification.
     pub muted: bool,
     /// Received items grouped by name, sorted by name.
@@ -362,6 +364,8 @@ pub struct RoomRunner {
     id: u64,
     room_id: RoomId,
     seed_name: String,
+    /// See [`Source::config_dir`].
+    config_dir: PathBuf,
     /// The server this runner connects to (`rooms.json` may hold a newer one).
     server: String,
     /// Each slot and whether it is yours, in the room's order.
@@ -508,6 +512,7 @@ impl RoomRunner {
             id: next_runner_id(),
             room_id: room.id.clone(),
             seed_name: room.seed_name.clone(),
+            config_dir: logic.config_dir,
             server: room.server.clone(),
             slots,
             hosted: room.web_tracker.is_some(),
@@ -554,6 +559,19 @@ impl RoomRunner {
         if let Some(helper) = self.helper.lock().unwrap().as_ref() {
             helper.retry();
         }
+    }
+
+    /// Loads your slot `name`'s logic with the YAML `file`, kept from now on (see
+    /// [`Helper::choose_yaml`]). None after [`Self::stop`].
+    pub fn choose_yaml(&self, name: &str, file: String) -> Option<YamlAnswer> {
+        let helper = self.helper.lock().unwrap();
+        Some(helper.as_ref()?.choose_yaml(name, file))
+    }
+
+    /// Where the YAML of your slot `name` is kept; None for the others' slots.
+    pub fn yaml_dir(&self, name: &str) -> Option<PathBuf> {
+        (self.outbound.contains_key(name))
+            .then(|| slots::yaml_dir(&self.config_dir, &self.seed_name, name))
     }
 
     /// The server this runner was started with.
@@ -854,6 +872,13 @@ impl RoomRunner {
             logic: slot_logic(&st),
             goal_status: st.goal_status,
             options_from_yaml: matches!(&st.logic, Report::Ready { world, .. } if !world.restores_options),
+            uses_yaml: match &st.logic {
+                Report::Loading => false,
+                Report::Ready { world, .. } => world.yaml_digest.is_some(),
+                Report::Failed { .. } => {
+                    (self.yaml_dir(name)).is_some_and(|dir| dir.join("slot.yaml").is_file())
+                }
+            },
             muted: self.muted(name),
             items: items
                 .into_iter()
@@ -1662,6 +1687,49 @@ pub(crate) mod tests {
         wait_until("no helper left", || log.processes().is_empty()).await;
     }
 
+    /// Each number in the YAML is one more location in logic.
+    #[tokio::test]
+    async fn another_yaml_gives_no_note_about_the_checks_it_changes() {
+        let log = Log::new("yaml-notes");
+        let dir = cache_dir("yaml-notes");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut room = room(&format!("ws://{}", listener.local_addr().unwrap()), &["P1"]);
+        room.slots.truncate(1);
+        let logic = Source {
+            config_dir: dir.clone(),
+            ..fake_logic(&log)
+        };
+        let runner = RoomRunner::start(&room, "", &dir, logic);
+        let caught_up = async |yaml: Option<&str>, items: usize| {
+            wait_until("caught up", || {
+                matches!(runner.views().swap_remove(0).logic, LogicView::CaughtUp(l)
+                    if l.id.yaml.as_deref() == yaml && l.items.len() == items)
+            })
+            .await;
+        };
+        let (mut notifier, mut now) = (Notifier::default(), Instant::now());
+        let mut notes = || notes(&mut notifier, &mut now, &runner);
+        let nothing: [&str; 0] = [];
+        let mut ws = connect_p1(&listener, &[13, 13, 13]).await;
+        caught_up(None, 3).await;
+        assert_eq!(notes(), nothing);
+
+        // One more check in logic, then one less.
+        for yaml in ["1", "0"] {
+            let file = dir.join("picked.yaml");
+            std::fs::write(&file, yaml).unwrap();
+            let file = file.to_str().unwrap().to_owned();
+            let answer = runner.choose_yaml("P1", file).unwrap().await;
+            assert_eq!(answer, Ok(Ok(())));
+            caught_up(Some(yaml), 3).await;
+            assert_eq!(notes(), nothing);
+        }
+        // What an item unlocks is told again.
+        send(&mut ws, json!([received(3, &[20])])).await;
+        caught_up(Some("0"), 4).await;
+        assert_eq!(notes(), ["Badge → 1 new check"]);
+    }
+
     #[tokio::test]
     async fn a_slot_without_logic_leaves_the_others_theirs() {
         let (addr, stats) = mock(Duration::ZERO, |_| None).await;
@@ -1851,7 +1919,7 @@ pub(crate) mod tests {
         };
         assert_eq!(d.missing, [loc(4, "Cave", None), loc(3, "Route 103", None)]);
         assert_eq!(d.logic, NO_ARCHIPELAGO);
-        assert!(!d.options_from_yaml);
+        assert!(!d.options_from_yaml && !d.uses_yaml);
         assert_eq!(runner.slot_detail("P2"), None, "status-only");
         assert_eq!(runner.slot_detail("Nobody"), None);
 
@@ -1879,6 +1947,7 @@ pub(crate) mod tests {
             ]
         );
         assert!(d.options_from_yaml, "this world can't restore them");
+        assert!(d.uses_yaml);
         assert_eq!(
             d.logic,
             SlotLogic::Ready {
@@ -2574,6 +2643,7 @@ pub(crate) mod tests {
             },
             goal_status: Some(30),
             options_from_yaml: true,
+            uses_yaml: true,
             muted: true,
             items: vec![ItemCount {
                 name: "Potion".into(),
@@ -2598,7 +2668,8 @@ pub(crate) mod tests {
             serde_json::to_value(&detail).unwrap(),
             json!({"name": "P1", "game": "G",
                 "logic": {"kind": "Ready", "detail": {"in_logic": 1, "goal": false}},
-                "goal_status": 30, "options_from_yaml": true, "muted": true, "items": [{"name": "Potion", "count": 2}],
+                "goal_status": 30, "options_from_yaml": true, "uses_yaml": true, "muted": true,
+                "items": [{"name": "Potion", "count": 2}],
                 "missing": [{"id": 3, "name": "Cave", "region": "Underground", "in_logic": true},
                     {"id": 4, "name": "Route", "region": null, "in_logic": null}]})
         );

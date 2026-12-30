@@ -94,8 +94,10 @@ export type MockState = {
 	retrying?: boolean;
 	/** `mockGoalDone`: your first slot reached its goal. */
 	goalDone?: boolean;
-	/** `mockYamlOptions`: your first slot's options come from its YAML. */
+	/** `mockYamlOptions`, or a YAML was chosen: your first slot uses one, also for its options. */
 	yamlOptions?: boolean;
+	/** `mockYaml`: what each choose_slot_yaml finds; the last one stays. */
+	yamls?: string[];
 	/** `mockRegions`; absent means the usual MISSING. */
 	regions?: number;
 	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
@@ -398,8 +400,11 @@ const SEED_CHAT: ChatLine[] = [
  * `mockDetail=<text>` is that reason's detail: a code for the YAML ones (`several`, `wrong_name`…),
  * else any text. retry_logic (also run by set_up_helper and choose_archipelago) makes the slots without
  * logic load until the next tick, then gives them what `mockSetup` allows; `mockRetry=fail`: the same
- * reason again. `mockGoalDone=1`: your first slot's goal is done. `mockYamlOptions=1`: its options come
- * from its YAML.
+ * reason again. `mockGoalDone=1`: your first slot's goal is done. `mockYamlOptions=1`: it uses a
+ * YAML, also for its options.
+ * `mockYaml=<a,b…>` is what each choose_slot_yaml finds, by default `wrong_game,ok`; the last one stays.
+ * `ok`: your first slot uses it, and loads like after a retry if it had no logic; `cancel`; `gone`: the
+ * room is no longer running; else the code of a refusal.
  * `mockRegions=<n>`: your slots' missing locations are in n regions, about 4 in each.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
@@ -466,6 +471,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		retryFails: params.get("mockRetry") === "fail",
 		goalDone: params.get("mockGoalDone") === "1",
 		yamlOptions: params.get("mockYamlOptions") === "1",
+		yamls: (params.get("mockYaml") ?? "wrong_game,ok").split(","),
 		regions: Number(params.get("mockRegions")) || undefined,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
@@ -524,6 +530,19 @@ export function createMock(
 			s.retrying = true;
 	}
 
+	/** Like Rust's choose_yaml, with `mockYaml` for the user and the helper. */
+	function chooseYaml(name: string) {
+		const mine = activeRoom()?.my_slots;
+		const yamls = s.yamls ?? ["ok"];
+		const found = (yamls.length > 1 ? yamls.shift() : yamls[0]) ?? "ok";
+		if (!mine?.includes(name) || found === "gone") throw { kind: "NotRunning" };
+		if (found === "cancel") return false;
+		if (found !== "ok") throw { kind: "Refused", detail: found };
+		s.yamlOptions = true;
+		retryLogic();
+		return true;
+	}
+
 	/** What Rust's `helper_command` says is missing, else logic. */
 	function endRetry() {
 		if (!s.retrying) return;
@@ -565,6 +584,7 @@ export function createMock(
 			goal_status: goalStatus(i),
 			options_from_yaml:
 				first && logic.kind === "Ready" && s.yamlOptions === true,
+			uses_yaml: first && logic.kind !== "Loading" && s.yamlOptions === true,
 			muted: s.muted?.[name] ?? false,
 			items: ITEMS[game] ?? [],
 			// Without a ready logic Rust knows no region.
@@ -864,6 +884,8 @@ export function createMock(
 			case "retry_logic":
 				retryLogic();
 				return null;
+			case "choose_slot_yaml":
+				return chooseYaml(String(a.name));
 			case "get_notify_types":
 				if (s.getPrefsError) throw `mock: ${cmd} failed`;
 				return (
@@ -926,7 +948,12 @@ export function createMock(
 }
 
 /** The commands after which Rust loads the logic again. */
-const LOADS_LOGIC = ["retry_logic", "choose_archipelago", "set_up_helper"];
+const LOADS_LOGIC = [
+	"retry_logic",
+	"choose_archipelago",
+	"set_up_helper",
+	"choose_slot_yaml",
+];
 const STORAGE_KEY = "amethyst-mock-ipc";
 
 /** The state saved before a reload, or before opening a URL without `mock*` params; opening one with

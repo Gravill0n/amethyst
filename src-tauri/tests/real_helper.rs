@@ -7,6 +7,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{BufRead, BufReader, Cursor, Write};
 use std::ops::Deref;
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command};
@@ -465,6 +466,9 @@ fn a_slot_uses_its_own_yaml() {
         (&json!("needs_yaml"), &json!("several"))
     );
     assert_eq!(copies("Twin"), [""; 0]);
+    // `Players` is read again at each load.
+    fs::remove_file(players.join("twin1.yaml")).unwrap();
+    assert_eq!(room(&helper.ask(&slot("Twin"))), "Room 2");
     // A "random" option gives the same checks at each start.
     let random = helper.ask(&slot("Same"));
     room(&random);
@@ -490,12 +494,25 @@ fn a_slot_uses_its_own_yaml() {
         assert_eq!(refused["detail"], detail, "{refused}");
         assert_eq!(copies("Tester2"), copy);
     }
-    let missing = helper.ask(&picked("Tester2", &dir.join("missing.yaml")));
-    assert_eq!(missing["detail"], "unreadable", "{missing}");
+    std::os::unix::fs::symlink("nowhere", dir.join("link.yaml")).unwrap();
+    for path in ["missing.yaml", "link.yaml", "yamls"] {
+        let refused = helper.ask(&picked("Tester2", &dir.join(path)));
+        assert_eq!(refused["detail"], "unreadable", "{path}: {refused}");
+    }
+    // Neither does a good one that can't be saved.
+    fs::write(&file, yaml("Tester2", "5")).unwrap();
+    let folder = dir.join("yamls/Tester2");
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o500)).unwrap();
+    let unsaved = helper.ask(&picked("Tester2", &file));
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        (&unsaved["why"], &unsaved["detail"]),
+        (&json!("bad_yaml"), &json!("not_saved"))
+    );
+    assert_eq!(copies("Tester2"), copy);
     assert_eq!(helper.ask(&slot("Tester2")), found);
 
     // A good one replaces the copy, though the slot data is the same.
-    fs::write(&file, yaml("Tester2", "5")).unwrap();
     let replaced = helper.ask(&picked("Tester2", &file));
     assert_eq!(room(&replaced), "Room 5");
     assert_ne!(replaced["yaml_digest"], found["yaml_digest"]);

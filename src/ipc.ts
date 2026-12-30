@@ -76,6 +76,15 @@ export const LogicSetupError = z.discriminatedUnion("kind", [
 ]);
 export type LogicSetupError = z.infer<typeof LogicSetupError>;
 
+/** Why a chosen YAML isn't used (helper.rs `YamlError`). The slot keeps its YAML and its logic. */
+export const YamlError = z.discriminatedUnion("kind", [
+	/** A code, as in the detail of `bad_yaml`. */
+	z.object({ kind: z.literal("Refused"), detail: z.string() }),
+	/** The slot isn't one of yours in the running room, or no longer. */
+	z.object({ kind: z.literal("NotRunning") }),
+]);
+export type YamlError = z.infer<typeof YamlError>;
+
 export const ConnState = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("Connecting") }),
 	z.object({ kind: z.literal("Connected") }),
@@ -191,6 +200,8 @@ export const SlotDetail = z.object({
 	goal_status: z.int().nullable(),
 	/** The logic takes the game's options from the slot's YAML, not from the room. */
 	options_from_yaml: z.boolean(),
+	/** The slot has a YAML of its own for its logic. */
+	uses_yaml: z.boolean(),
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
 	/** Received items grouped by name, sorted by name. */
@@ -500,6 +511,14 @@ export function setUpHelper(
  * `chooseArchipelago` do it too. */
 export async function retryLogic(): Promise<void> {
 	await invoke("retry_logic");
+}
+
+/** Asks for your slot's YAML with a file dialog, which only Rust sees; false if it is cancelled. Resolves
+ * once the helper has taken the file: the logic it gives comes in the next `overview` events. */
+export function chooseSlotYaml(
+	name: string,
+): Promise<Result<boolean, YamlError>> {
+	return call("choose_slot_yaml", { name }, z.boolean(), YamlError);
 }
 
 /** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */

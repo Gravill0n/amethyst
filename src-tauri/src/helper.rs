@@ -23,7 +23,7 @@ use serde_json::Value;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, sleep_until, timeout};
 
 use crate::ap::protocol::NetworkItem;
@@ -103,6 +103,17 @@ pub enum Report {
     },
 }
 
+impl Report {
+    /// Whether it was `Failed`, and is now `Loading`.
+    fn load_if_failed(&mut self) -> bool {
+        let failed = matches!(self, Report::Failed { .. });
+        if failed {
+            *self = Report::Loading;
+        }
+        failed
+    }
+}
+
 /// A loaded slot's world, and all that its logic depends on besides the slot's state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct World {
@@ -127,7 +138,7 @@ pub enum Why {
     NoApworld,
     /// No YAML for the slot, or several (detail `several`).
     NeedsYaml,
-    /// The detail is `wrong_name`, `wrong_game`, `unreadable`, `too_large` or `several`.
+    /// The detail is `wrong_name`, `wrong_game`, `unreadable`, `too_large`, `several` or `not_saved`.
     BadYaml,
     /// The world's author opted out.
     Disabled,
@@ -155,6 +166,20 @@ pub enum Why {
     NoTracker,
 }
 
+/// Why a picked YAML isn't used. Serialised as `{"kind": "Refused", "detail": "wrong_name"}` or
+/// `{"kind": "NotRunning"}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "detail")]
+pub enum YamlError {
+    /// The helper's code, see [`Why::BadYaml`]. The slot keeps its YAML and its logic.
+    Refused(String),
+    /// The slot, its room or the helper is gone, or was before the file was read.
+    NotRunning,
+}
+
+/// What comes of a picked YAML. Closed without an answer: [`YamlError::NotRunning`].
+pub type YamlAnswer = oneshot::Receiver<Result<(), YamlError>>;
+
 /// A room's helper. It ends once this and every [`SlotHandle`] are dropped.
 pub struct Helper {
     tx: UnboundedSender<Msg>,
@@ -172,7 +197,16 @@ pub struct SlotHandle {
 enum Msg {
     Slot(String, watch::Sender<Report>),
     State(String, State),
+    Yaml(String, Pick),
     Retry,
+}
+
+/// A YAML the user picked for a slot.
+struct Pick {
+    file: String,
+    answer: oneshot::Sender<Result<(), YamlError>>,
+    /// Whether the load that was asked is this one's.
+    asked: bool,
 }
 
 impl Helper {
@@ -202,6 +236,19 @@ impl Helper {
     /// it before. Slots with logic keep their report meanwhile.
     pub fn retry(&self) {
         let _ = self.tx.send(Msg::Retry);
+    }
+
+    /// Loads the slot `name` with the YAML `file`, from now on its own. The other slots and the process
+    /// stay. Answers once the file is taken or refused; what logic it gives is in the slot's reports.
+    pub fn choose_yaml(&self, name: &str, file: String) -> YamlAnswer {
+        let (answer, answered) = oneshot::channel();
+        let pick = Pick {
+            file,
+            answer,
+            asked: false,
+        };
+        let _ = self.tx.send(Msg::Yaml(name.into(), pick));
+        answered
     }
 
     /// Adds the slot `name`. Once per slot.
@@ -239,6 +286,8 @@ enum Request<'a> {
         team: i64,
         slot_data: &'a Value,
         yaml_dir: &'a Path,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        yaml: Option<&'a str>,
     },
     Update {
         slot: &'a str,
@@ -293,9 +342,11 @@ struct Slot {
     world: Option<Arc<World>>,
     /// Whether to load it again though its [`SlotInfo`] is the same.
     again: bool,
+    /// Kept until the helper says what it does with it, also through a restart.
+    pick: Option<Pick>,
     /// Whether the process died on it, and it has had no answer since.
     killed: bool,
-    /// Never asked about until [`Helper::retry`].
+    /// Never asked about until [`Helper::retry`] or another YAML.
     blocked: bool,
 }
 
@@ -328,6 +379,7 @@ impl Slots {
                     info: None,
                     world: None,
                     again: false,
+                    pick: None,
                     killed: false,
                     blocked: self.stopped.is_some(),
                 };
@@ -339,6 +391,19 @@ impl Slots {
                     self.wait(name);
                 }
             }
+            // Dropped, so answered, when nothing can come of it.
+            Msg::Yaml(name, pick) => {
+                if self.stopped.is_none()
+                    && let Some(slot) = self.slots.get_mut(&name)
+                    && slot.state.is_some()
+                    && slot.pick.is_none()
+                {
+                    slot.pick = Some(pick);
+                    slot.killed = false;
+                    slot.blocked = false;
+                    self.wait(name);
+                }
+            }
             Msg::Retry => {
                 self.retry = true;
                 self.stopped = None;
@@ -346,13 +411,7 @@ impl Slots {
                     slot.again = true;
                     slot.killed = false;
                     slot.blocked = false;
-                    slot.reports.send_if_modified(|report| {
-                        let failed = matches!(report, Report::Failed { .. });
-                        if failed {
-                            *report = Report::Loading;
-                        }
-                        failed
-                    });
+                    slot.reports.send_if_modified(Report::load_if_failed);
                 }
                 self.wait_all();
             }
@@ -384,6 +443,7 @@ impl Slots {
             slot.again = true;
             if stuck || slot.killed {
                 slot.blocked = true;
+                slot.pick = None;
                 slot.reports.send_replace(Report::Failed {
                     why: if stuck { Why::Timeout } else { Why::Crash },
                     detail: None,
@@ -399,6 +459,7 @@ impl Slots {
         let stopped = Report::Failed { why, detail };
         for slot in self.slots.values_mut() {
             slot.blocked = true;
+            slot.pick = None;
             slot.reports.send_replace(stopped.clone());
         }
         self.stopped = Some(stopped);
@@ -420,8 +481,16 @@ impl Slots {
             if changed {
                 slot.reports.send_replace(Report::Loading);
             }
-            let (rev, request) = if std::mem::take(&mut slot.again) || changed {
-                slot.world = None;
+            let again = std::mem::take(&mut slot.again) || changed;
+            let (rev, request) = if again || slot.pick.is_some() {
+                // A refused pick must know what there was.
+                if again {
+                    slot.world = None;
+                }
+                let yaml = slot.pick.as_mut().map(|pick| {
+                    pick.asked = true;
+                    pick.file.as_str()
+                });
                 let info = &state.info;
                 let load = Request::Load {
                     slot: &name,
@@ -431,6 +500,7 @@ impl Slots {
                     team: info.team,
                     slot_data: &info.slot_data,
                     yaml_dir: &info.yaml_dir,
+                    yaml,
                 };
                 (None, load)
             } else if slot.world.is_some() {
@@ -494,6 +564,10 @@ impl Slots {
                         restores_options,
                         regions: regions.collect(),
                     }));
+                    if let Some(pick) = slot.pick.take_if(|pick| pick.asked) {
+                        let _ = pick.answer.send(Ok(()));
+                        slot.reports.send_if_modified(Report::load_if_failed);
+                    }
                 }
                 self.wait(name);
             }
@@ -524,7 +598,25 @@ impl Slots {
                 if let Some(slot) = self.slots.get_mut(&name) {
                     slot.killed = false;
                     let detail = detail.map(|d| d.chars().take(MAX_DETAIL).collect());
-                    slot.reports.send_replace(Report::Failed { why, detail });
+                    match slot.pick.take_if(|pick| pick.asked) {
+                        Some(pick) if why == Why::BadYaml => {
+                            let refused = YamlError::Refused(detail.unwrap_or_default());
+                            let _ = pick.answer.send(Err(refused));
+                            // The helper dropped what it had. It still has the slot's own YAML.
+                            let failed = matches!(*slot.reports.borrow(), Report::Failed { .. });
+                            if slot.world.take().is_some() || !failed {
+                                slot.again = true;
+                                self.wait(name);
+                            }
+                        }
+                        pick => {
+                            if let Some(pick) = pick {
+                                let _ = pick.answer.send(Ok(()));
+                                slot.world = None;
+                            }
+                            slot.reports.send_replace(Report::Failed { why, detail });
+                        }
+                    }
                 }
             }
             _ => return,
@@ -569,7 +661,11 @@ async fn run(
         };
         let end = process.serve(&mut slots, &mut msgs, limits).await;
         match end {
-            End::Dropped => return process.close(limits.close).await,
+            End::Dropped => {
+                // Whoever waits for these answers doesn't wait for the process too.
+                slots.slots.values_mut().for_each(|slot| slot.pick = None);
+                return process.close(limits.close).await;
+            }
             End::Retry => {
                 process.close(limits.close).await;
                 slots.versions = None;
@@ -959,6 +1055,168 @@ pub(crate) mod tests {
         let mut reports = slot.reports();
         let report = tokio::time::timeout(Duration::from_secs(10), reports.wait_for(ok)).await;
         report.expect("timed out").expect("helper ended").clone()
+    }
+
+    /// A folder for the YAMLs of `test`, removed at the end.
+    struct Yamls(PathBuf);
+
+    impl Drop for Yamls {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    impl Yamls {
+        fn new(test: &str) -> Yamls {
+            let dir =
+                std::env::temp_dir().join(format!("amethyst-yamls-{}-{test}", std::process::id()));
+            let _ = fs::remove_dir_all(&dir);
+            fs::create_dir_all(&dir).unwrap();
+            Yamls(dir)
+        }
+
+        /// A file as the fake helper reads it.
+        fn file(&self, content: &str) -> String {
+            let path = self.0.join(content);
+            fs::write(&path, content).unwrap();
+            path.to_str().unwrap().into()
+        }
+
+        fn info(&self, slot: &str, game: &str) -> Arc<SlotInfo> {
+            Arc::new(SlotInfo {
+                yaml_dir: self.0.join(slot),
+                ..Arc::into_inner(info(game, json!({}))).unwrap()
+            })
+        }
+    }
+
+    async fn answered(answer: YamlAnswer) -> Result<(), YamlError> {
+        let answer = tokio::time::timeout(Duration::from_secs(10), answer).await;
+        (answer.expect("timed out")).unwrap_or(Err(YamlError::NotRunning))
+    }
+
+    fn refused(code: &str) -> Result<(), YamlError> {
+        Err(YamlError::Refused(code.into()))
+    }
+
+    /// The locations in logic once the slot uses the YAML `digest`.
+    async fn with_yaml(slot: &SlotHandle, digest: &str) -> Vec<i64> {
+        let uses = |r: &Report| matches!(r, Report::Ready { world, .. } if world.yaml_digest.as_deref() == Some(digest));
+        let Report::Ready { in_logic, .. } = wait_for(slot, uses).await else {
+            unreachable!()
+        };
+        in_logic.iter().copied().collect()
+    }
+
+    #[tokio::test]
+    async fn a_picked_yaml_loads_its_slot_only() {
+        let (fake, yamls) = (fake("pick"), Yamls::new("pick"));
+        let [alice, bob] = ["Alice", "Bob"].map(|name| fake.helper.slot(name));
+        let no_yaml = yamls.info("Alice", "No Yaml");
+        alice.send(state(&no_yaml, 1, 1));
+        bob.send(state(&yamls.info("Bob", "Plain"), 1, 1));
+        let before = (Why::NeedsYaml, Some("several".into()));
+        assert_eq!(failed(&alice).await, before);
+        logic(&bob, 1, 1).await;
+
+        // A refused file changes no report, not even for a moment.
+        let mut reports = alice.reports();
+        reports.borrow_and_update();
+        let answer = fake
+            .helper
+            .choose_yaml("Alice", yamls.file("bad wrong_game"));
+        assert_eq!(answered(answer).await, refused("wrong_game"));
+        assert!(!reports.has_changed().unwrap());
+
+        let answer = fake.helper.choose_yaml("Alice", yamls.file("1"));
+        assert_eq!(answered(answer).await, Ok(()));
+        assert_eq!(with_yaml(&alice, "1").await, [1, 2]);
+        assert_eq!(fake.log.ops("Bob"), ["load", "update"]);
+        assert_eq!(fake.starts(), 1);
+        // Used from now on, without the original.
+        fs::remove_file(yamls.0.join("1")).unwrap();
+        fake.helper.retry();
+        alice.send(state(&no_yaml, 1, 2));
+        assert_eq!(logic(&alice, 1, 2).await, (vec![1, 2, 3], false));
+
+        let asked = fake.log.asked("Alice");
+        assert_eq!(asked[0].get("yaml"), None);
+        assert_eq!(asked[2]["yaml"], json!(yamls.0.join("1")));
+    }
+
+    #[tokio::test]
+    async fn a_refused_yaml_leaves_the_logic_and_the_copy() {
+        let (fake, yamls) = (fake("refused"), Yamls::new("refused"));
+        let slot = fake.helper.slot("Alice");
+        let plain = yamls.info("Alice", "Plain");
+        slot.send(state(&plain, 1, 1));
+        logic(&slot, 1, 1).await;
+        let answer = fake.helper.choose_yaml("Alice", yamls.file("1"));
+        assert_eq!(answered(answer).await, Ok(()));
+        with_yaml(&slot, "1").await;
+        let mut reports = slot.reports();
+        let before = reports.borrow_and_update().clone();
+
+        for code in ["wrong_name", "unreadable", "too_large"] {
+            let answer = (fake.helper).choose_yaml("Alice", yamls.file(&format!("bad {code}")));
+            assert_eq!(answered(answer).await, refused(code));
+            assert_eq!(next(&mut reports).await, before, "loaded again, unseen");
+        }
+        let gone = yamls.0.join("gone").to_str().unwrap().to_owned();
+        let answer = fake.helper.choose_yaml("Alice", gone);
+        assert_eq!(answered(answer).await, refused("unreadable"));
+        // The next state is still answered.
+        slot.send(state(&plain, 1, 2));
+        assert_eq!(logic(&slot, 1, 2).await, (vec![1, 2, 3], false));
+        assert_eq!(fake.starts(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_yaml_is_only_taken_when_the_slot_can_load() {
+        let limits = Limits {
+            answer: Duration::from_secs(1),
+            ..LONG
+        };
+        let (fake, yamls) = (fake_with("pick-gone", "", limits), Yamls::new("pick-gone"));
+        let slot = fake.helper.slot("Alice");
+        let file = yamls.file("1");
+        let not_running = Err(YamlError::NotRunning);
+        for name in ["Alice", "Nobody"] {
+            let answer = fake.helper.choose_yaml(name, file.clone());
+            assert_eq!(answered(answer).await, not_running, "{name}: no state");
+        }
+        assert_eq!(fake.starts(), 0);
+
+        // It also ends what set the slot aside.
+        let hangs = yamls.info("Alice", "Hangs");
+        slot.send(state(&hangs, 1, 1));
+        assert_eq!(failed(&slot).await.0, Why::Timeout);
+        let answer = fake.helper.choose_yaml("Alice", yamls.file("hangs"));
+        assert_eq!(answered(answer).await, not_running);
+        assert_eq!(failed(&slot).await.0, Why::Timeout);
+        let first = fake.helper.choose_yaml("Alice", file.clone());
+        let second = fake.helper.choose_yaml("Alice", file.clone());
+        assert_eq!(answered(second).await, not_running, "one at a time");
+        assert_eq!(answered(first).await, Ok(()));
+        assert_eq!(with_yaml(&slot, "1").await, [1, 2]);
+
+        // A process that dies on it once tries it again.
+        let killed = fake.helper.slot("Bob");
+        killed.send(state(&yamls.info("Bob", "Dies 3"), 1, 1));
+        logic(&killed, 1, 1).await;
+        let answer = fake.helper.choose_yaml("Bob", file.clone());
+        assert_eq!(answered(answer).await, Ok(()));
+        assert_eq!(with_yaml(&killed, "1").await, [1, 2]);
+
+        // The room stops before the answer.
+        let answer = fake.helper.choose_yaml("Alice", yamls.file("hangs"));
+        drop((slot, killed, fake.helper));
+        assert_eq!(answered(answer).await, not_running);
+        let errors = [YamlError::NotRunning, YamlError::Refused("several".into())];
+        assert_eq!(
+            serde_json::to_value(errors).unwrap(),
+            json!([{"kind": "NotRunning"}, {"kind": "Refused", "detail": "several"}])
+        );
     }
 
     /// The report on `epoch` with `items`: its locations in logic and its goal.

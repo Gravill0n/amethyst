@@ -30,7 +30,7 @@ pub fn path(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
         .join(format!("{}.json", component(slot)))
 }
 
-/// `config_dir/yamls/<seed>/<slot>`: the folder where the helper keeps the slot's YAML.
+/// `config_dir/yamls/<seed>/<slot>`: where the helper keeps the slot's YAML, as `slot.yaml`.
 pub fn yaml_dir(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
     (config_dir.join("yamls"))
         .join(component(seed))

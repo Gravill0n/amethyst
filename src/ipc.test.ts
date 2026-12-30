@@ -6,6 +6,7 @@ import {
 	ChatEvent,
 	ChatPart,
 	chooseArchipelago,
+	chooseSlotYaml,
 	deleteRoom,
 	disconnectRoom,
 	getChat,
@@ -49,6 +50,7 @@ import {
 	type UpdateRoomInput,
 	updateRoom,
 	WebTrackerError,
+	type YamlError,
 } from "./ipc.ts";
 import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
 
@@ -192,6 +194,7 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		logic: { kind: "Ready", detail: { in_logic: 1, goal: false } },
 		goal_status: 30,
 		options_from_yaml: true,
+		uses_yaml: true,
 		muted: true,
 		items: [{ name: "Potion", count: 2 }],
 		missing: [
@@ -202,7 +205,8 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 	expect(SlotDetail.parse(detail)).toEqual(detail);
 	const { goal_status: _g, ...noGoal } = detail;
 	const { options_from_yaml: _o, ...noOptions } = detail;
-	for (const wrong of [noGoal, noOptions])
+	const { uses_yaml: _y, ...noYaml } = detail;
+	for (const wrong of [noGoal, noOptions, noYaml])
 		expect(SlotDetail.safeParse(wrong).success).toBe(false);
 });
 
@@ -333,6 +337,37 @@ test("mock retry_logic: loading until the next tick, then what is set up allows"
 	await mock.handle("retry_logic", {});
 	mock.tick();
 	expect((await setup.logic()).Gravi_Emerald?.kind).toBe("Ready");
+});
+
+test("mock choose_slot_yaml: each mockYaml in turn, and the last one again", async () => {
+	const { mock, logic, slot } = await mockLogic(
+		"mockLogic=needs_yaml&mockYaml=cancel,too_large,gone,ok",
+	);
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	const choose = () => chooseSlotYaml("Gravi_Emerald");
+	const refused = (error: YamlError) => ({ ok: false, error });
+	const before = await slot("Gravi_Emerald");
+	expect(before.uses_yaml).toBe(false);
+	expect(await choose()).toEqual({ ok: true, value: false });
+	expect(await choose()).toEqual(
+		refused({ kind: "Refused", detail: "too_large" }),
+	);
+	expect(await choose()).toEqual(refused({ kind: "NotRunning" }));
+	expect(await slot("Gravi_Emerald")).toEqual(before);
+
+	expect(await choose()).toEqual({ ok: true, value: true });
+	expect((await logic()).Gravi_Emerald).toEqual({ kind: "Loading" });
+	mock.tick();
+	expect(await slot("Gravi_Emerald")).toMatchObject({
+		logic: ready(6, false),
+		options_from_yaml: true,
+		uses_yaml: true,
+	});
+	expect((await slot("Gravi_Zelda")).uses_yaml).toBe(false);
+	// Chosen again with logic: it stays meanwhile.
+	expect(await choose()).toEqual({ ok: true, value: true });
+	expect((await logic()).Gravi_Emerald).toEqual(ready(6, false));
+	expect(await chooseSlotYaml("Ash")).toEqual(refused({ kind: "NotRunning" }));
 });
 
 test("mockGoalDone and mockYamlOptions change your first slot only", async () => {

@@ -16,7 +16,7 @@ use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::archipelago::{self, HelperState, Places, Setup, SetupError};
-use crate::helper::Why;
+use crate::helper::{Why, YamlError};
 use crate::last_seen;
 use crate::logic;
 use crate::notify::{Locale, Note, Notifier, RoomBaseline};
@@ -552,6 +552,30 @@ pub fn restart_logic(state: &AppState) {
     if let Some(r) = state.runner.lock().unwrap().as_ref() {
         r.retry_logic();
     }
+}
+
+/// Makes the file that `ask` gives the YAML of your slot `name` in the running room, and loads its logic
+/// again; the page can't name one of its own. `ask` gets the folder to start in, if there is one. False
+/// if it gives none: nothing changes. Blocks until the helper has taken or refused the file.
+pub fn choose_yaml(
+    state: &AppState,
+    name: &str,
+    ask: impl FnOnce(Option<PathBuf>) -> Option<String>,
+) -> Result<bool, YamlError> {
+    let yaml_dir = |runner: &RoomRunner| runner.yaml_dir(name);
+    let before = state.runner.lock().unwrap().as_ref().and_then(yaml_dir);
+    let before = before.ok_or(YamlError::NotRunning)?;
+    let players = logic_setup(state).map(|setup| setup.worlds.with_file_name("Players"));
+    // With no lock held: the room may be closed, or another one, before the user has chosen.
+    let Some(file) = ask(players.filter(|dir| dir.is_dir())) else {
+        return Ok(false);
+    };
+    let answer = (state.runner.lock().unwrap().as_ref())
+        .filter(|runner| yaml_dir(runner).as_ref() == Some(&before))
+        .and_then(|runner| runner.choose_yaml(name, file));
+    let answer = answer.ok_or(YamlError::NotRunning)?.blocking_recv();
+    answer.unwrap_or(Err(YamlError::NotRunning))?;
+    Ok(true)
 }
 
 /// A new runner of `room`, with the saved mute of your slots.
@@ -1271,6 +1295,22 @@ async fn retry_logic(app: AppHandle) {
     blocking(app, |_, state| restart_logic(state)).await
 }
 
+/// See [`choose_yaml`]. Asks with a native dialog; false if it is cancelled.
+#[tauri::command]
+async fn choose_slot_yaml(window: tauri::WebviewWindow, name: String) -> Result<bool, YamlError> {
+    blocking(window.app_handle().clone(), move |app, state| {
+        choose_yaml(state, &name, |folder| {
+            let mut dialog = app.dialog().file().set_parent(&window);
+            if let Some(folder) = folder {
+                dialog = dialog.set_directory(folder);
+            }
+            // One that isn't a local path is refused as unreadable.
+            dialog.blocking_pick_file().map(|file| file.to_string())
+        })
+    })
+    .await
+}
+
 /// The language of the next notifications. Sync: it only takes the short `locale` lock.
 #[tauri::command]
 fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
@@ -1322,7 +1362,8 @@ pub fn run() {
             get_logic_setup,
             choose_archipelago,
             set_up_helper,
-            retry_logic
+            retry_logic,
+            choose_slot_yaml
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -3289,6 +3330,133 @@ mod tests {
         drop(runner);
         wait_until("no helper left", || log.processes().is_empty()).await;
         restart_logic(&state);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    #[cfg(target_os = "linux")]
+    async fn a_yaml_goes_to_your_slot_of_the_room_it_was_chosen_in() {
+        use crate::ap::slot::ConnState;
+        use crate::helper::tests::{Log, command};
+        use crate::room::tests::{mock, room, wait_until};
+        let pc = Computer::new();
+        pc.appimage("home/Applications/Archipelago_0.6.8.AppImage");
+        let players = "home/.local/share/Archipelago/Players";
+        pc.file(&format!("{players}/other.yaml"), b"");
+        let players = pc.0.join(players);
+        let dir = temp_dir("yaml");
+        let state = AppState::load(dir.clone(), dir.clone(), pc.places());
+        let (server, stats) = mock(Duration::ZERO, |_| None).await;
+        let log = Log::new("yaml");
+        // P5's game needs a YAML.
+        let mut room = room(&server, &["P1", "P5"]);
+        let start = |room: &Room| {
+            let path = log.0.clone();
+            let source = logic::Source {
+                config_dir: dir.clone(),
+                command: Box::new(move || Ok(command("python3", &path, ""))),
+            };
+            *state.runner.lock().unwrap() = Some(RoomRunner::start(room, "", &dir, source));
+        };
+        let detail = |name| {
+            let runner = state.runner.lock().unwrap();
+            runner.as_ref().unwrap().slot_detail(name).unwrap()
+        };
+        let ready = |name| matches!(detail(name).logic, SlotLogic::Ready { .. });
+        let needs_yaml = || {
+            let logic = detail("P5").logic;
+            matches!(
+                logic,
+                SlotLogic::Unavailable {
+                    why: Why::NeedsYaml,
+                    ..
+                }
+            )
+        };
+        let picked = |content: &str| {
+            let file = dir.join("picked.yaml");
+            std::fs::write(&file, content).unwrap();
+            Some(file.to_str().unwrap().to_owned())
+        };
+        let choose = |name, ask: &dyn Fn() -> Option<String>| {
+            let ask = |folder: Option<PathBuf>| {
+                assert_eq!(folder.as_ref(), Some(&players));
+                assert!(state.rooms.try_lock().is_ok() && state.runner.try_lock().is_ok());
+                ask()
+            };
+            tokio::task::block_in_place(|| choose_yaml(&state, name, ask))
+        };
+        let never = || -> Option<String> { panic!("asked") };
+        let not_running = Err(YamlError::NotRunning);
+
+        assert_eq!(choose("P5", &never), not_running, "no room");
+        start(&room);
+        for name in ["P2", "Nobody"] {
+            assert_eq!(choose(name, &never), not_running, "{name} isn't yours");
+        }
+        wait_until("loaded", || ready("P1") && needs_yaml()).await;
+        assert!(!detail("P1").uses_yaml && !detail("P5").uses_yaml);
+
+        // Cancelled, refused, or the room is gone meanwhile: nothing is written.
+        let asked = std::fs::read_to_string(&log.0).unwrap();
+        assert_eq!(choose("P5", &|| None), Ok(false));
+        assert_eq!(std::fs::read_to_string(&log.0).unwrap(), asked);
+        let refused = Err(YamlError::Refused("wrong_name".into()));
+        assert_eq!(choose("P5", &|| picked("bad wrong_name")), refused);
+        assert!(needs_yaml());
+        room.seed_name = "2".into();
+        let another = || {
+            start(&room);
+            picked("1")
+        };
+        assert_eq!(choose("P5", &another), not_running);
+        let closed = || {
+            state.runner.lock().unwrap().take();
+            picked("1")
+        };
+        assert_eq!(choose("P5", &closed), not_running);
+        assert!(!dir.join("yamls").exists());
+
+        // The same room, restarted meanwhile, as when its port changes: its own slot gets the file.
+        room.seed_name = "1".into();
+        start(&room);
+        let connects = || stats.lock().unwrap().connects.len();
+        let before = Mutex::default();
+        let restarted = || {
+            start(&room);
+            let connected = || {
+                let runner = state.runner.lock().unwrap();
+                let slots = runner.as_ref().unwrap().snapshot().slots;
+                slots.iter().all(|s| s.state == ConnState::Connected)
+            };
+            while !(connected() && ready("P1") && needs_yaml()) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            *before.lock().unwrap() = (connects(), log.ops("P1"));
+            picked("1")
+        };
+        assert_eq!(choose("P5", &restarted), Ok(true));
+        wait_until("P5's logic", || ready("P5")).await;
+        assert!(detail("P5").uses_yaml && ready("P1"));
+        let after = (connects(), log.ops("P1"));
+        assert_eq!(after, before.into_inner().unwrap(), "left alone");
+        let kept = slots::yaml_dir(&dir, "1", "P5").join("slot.yaml");
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "1");
+
+        // Refused: the copy and the logic stay. Then it lasts without the original.
+        assert_eq!(choose("P5", &|| picked("bad wrong_name")), refused);
+        assert!(ready("P5"));
+        assert_eq!(std::fs::read_to_string(&kept).unwrap(), "1");
+        std::fs::remove_file(dir.join("picked.yaml")).unwrap();
+        start(&room);
+        wait_until("P5's logic again", || ready("P5")).await;
+        assert!(detail("P5").uses_yaml);
+        // Also known when it gives no logic.
+        let source = logic::Source {
+            config_dir: dir.clone(),
+            ..Default::default()
+        };
+        *state.runner.lock().unwrap() = Some(RoomRunner::start(&room, "", &dir, source));
+        assert!(detail("P5").uses_yaml && !detail("P1").uses_yaml);
     }
 
     #[test]

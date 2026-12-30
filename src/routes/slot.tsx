@@ -8,6 +8,7 @@ import {
 	useState,
 } from "react";
 import {
+	chooseSlotYaml,
 	getSlot,
 	type LogicWhy,
 	onOverview,
@@ -99,6 +100,7 @@ const CODE_TEXT: Record<string, (() => string) | undefined> = {
 	"bad_yaml:unreadable": m.slot_help_bad_yaml_unreadable,
 	"bad_yaml:too_large": m.slot_help_bad_yaml_too_large,
 	"bad_yaml:several": m.slot_help_bad_yaml_several,
+	"bad_yaml:not_saved": m.slot_help_bad_yaml_not_saved,
 };
 const IN_SETTINGS: LogicWhy[] = [
 	"no_archipelago",
@@ -111,9 +113,22 @@ const RETRIABLE: LogicWhy[] = [
 	"timeout",
 	"stopped",
 	"no_apworld",
+	"needs_yaml",
 	"generator",
 	"crash",
 ];
+
+/** The button that chooses the slot's YAML; null where another one would change nothing. */
+function yamlButton({ logic, uses_yaml }: SlotDetail): string | null {
+	const why = logic.kind === "Unavailable" ? logic.detail.why : null;
+	if (why === "needs_yaml" || why === "bad_yaml") return m.slot_yaml_choose();
+	const loads =
+		logic.kind === "Ready" ||
+		why === "generator" ||
+		why === "timeout" ||
+		why === "crash";
+	return uses_yaml && loads ? m.slot_yaml_choose_another() : null;
+}
 
 /** Whether the goal is in logic, or why nothing is and what to do about it. */
 function Logic({ slot }: { slot: SlotDetail }) {
@@ -121,15 +136,47 @@ function Logic({ slot }: { slot: SlotDetail }) {
 	// The logic you retried: loading, until newer data replaces it.
 	const [retried, setRetried] = useState<SlotLogic | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	/** From the click on the YAML button until the file is taken, refused or not chosen. */
+	const [choosing, setChoosing] = useState(false);
+	const [chosen, setChosen] = useState(false);
 	const logic: SlotLogic =
 		slot.logic === retried ? { kind: "Loading" } : slot.logic;
 	const none = logic.kind === "Unavailable" ? logic.detail : null;
 	const code = none && CODE_TEXT[`${none.why}:${none.detail}`];
+	const yaml = yamlButton({ ...slot, logic });
+
+	// The YAML button goes once its slot loads, and the focus with it. As for `retry`.
+	useEffect(() => {
+		if (chosen && !yaml && document.activeElement === document.body)
+			section.current?.focus();
+	}, [chosen, yaml]);
+
+	async function chooseYaml() {
+		if (choosing) return;
+		setChoosing(true);
+		setChosen(false);
+		setError(null);
+		try {
+			const res = await chooseSlotYaml(slot.name);
+			if (res.ok) setChosen(res.value);
+			else if (res.error.kind === "Refused") {
+				const why = CODE_TEXT[`bad_yaml:${res.error.detail}`];
+				const reason = (why ?? m.slot_help_bad_yaml)();
+				setError(m.slot_yaml_refused({ reason }));
+			} else setError(m.setup_error_unexpected());
+		} catch {
+			setError(m.setup_error_unexpected());
+		} finally {
+			setChoosing(false);
+		}
+	}
 
 	async function retry() {
+		if (choosing) return;
 		// The button is about to go. Not to the status, which would be read twice.
 		section.current?.focus();
 		setRetried(slot.logic);
+		setChosen(false);
 		setError(null);
 		try {
 			await retryLogic();
@@ -138,6 +185,13 @@ function Logic({ slot }: { slot: SlotDetail }) {
 			setError(m.setup_error_unexpected());
 		}
 	}
+
+	// Never `disabled`, which would drop the focus.
+	const busy = {
+		type: "button" as const,
+		"aria-disabled": choosing,
+		className: `${secondary} aria-disabled:opacity-50`,
+	};
 
 	return (
 		<section
@@ -172,6 +226,9 @@ function Logic({ slot }: { slot: SlotDetail }) {
 						</p>
 					</>
 				)}
+				{chosen && logic.kind !== "Loading" && (
+					<p className="mt-1">{m.slot_yaml_chosen()}</p>
+				)}
 			</div>
 			{logic.kind === "Ready" && slot.options_from_yaml && (
 				<p className="text-neutral-600">{m.slot_logic_options()}</p>
@@ -185,21 +242,25 @@ function Logic({ slot }: { slot: SlotDetail }) {
 					</pre>
 				</details>
 			)}
-			{none && <Alert text={error} />}
-			{none && (
-				<div className="flex flex-wrap gap-2 empty:hidden">
-					{IN_SETTINGS.includes(none.why) && (
-						<Link to="/settings" className={secondary}>
-							{m.slot_logic_settings()}
-						</Link>
-					)}
-					{RETRIABLE.includes(none.why) && (
-						<button type="button" onClick={retry} className={secondary}>
-							{m.slot_logic_retry()}
-						</button>
-					)}
-				</div>
-			)}
+			{logic.kind !== "Loading" && <Alert text={error} />}
+			{/* One row for all, so that the YAML button keeps the focus when the logic changes. */}
+			<div className="flex flex-wrap gap-2 empty:hidden">
+				{yaml && (
+					<button {...busy} onClick={chooseYaml}>
+						{yaml}
+					</button>
+				)}
+				{none && IN_SETTINGS.includes(none.why) && (
+					<Link to="/settings" className={secondary}>
+						{m.slot_logic_settings()}
+					</Link>
+				)}
+				{none && RETRIABLE.includes(none.why) && (
+					<button {...busy} onClick={retry}>
+						{m.slot_logic_retry()}
+					</button>
+				)}
+			</div>
 		</section>
 	);
 }

@@ -475,6 +475,12 @@ const tick = (page: Page) =>
 	page.evaluate(() => (window as unknown as MockWindow).__mockTick());
 
 const SETTINGS = "Open the settings";
+const CHOOSE = "Choose the YAML";
+const FRENCH: Record<string, string> = {
+	[SETTINGS]: "Ouvrir les réglages",
+	[CHOOSE]: "Choisir le YAML",
+	Retry: "Réessayer",
+};
 /** Each reason, its detail if any, part of its texts in English and French, and its actions. */
 const REASONS: [string, string, RegExp, RegExp, string[]][] = [
 	["no_archipelago", "", /Install it/, /Installez-le/, [SETTINGS]],
@@ -487,13 +493,14 @@ const REASONS: [string, string, RegExp, RegExp, string[]][] = [
 	["generator", "", /Another version/, /Une version/, ["Retry"]],
 	["crash", "", /had an error/, /une erreur/, ["Retry"]],
 	["disabled", "", /The author/, /L'auteur/, []],
-	["needs_yaml", "", /isn't in Archip/, /n'est pas dans/, []],
-	["needs_yaml", "several", /Several different/, /Plusieurs YAML/, []],
-	["bad_yaml", "wrong_name", /No player/, /Aucun joueur/, []],
-	["bad_yaml", "wrong_game", /another game/, /un autre jeu/, []],
-	["bad_yaml", "unreadable", /can't be read/, /être lu comme/, []],
-	["bad_yaml", "too_large", /over 1 MiB/, /dépasse 1 Mio/, []],
-	["bad_yaml", "several", /Several different/, /Plusieurs joueurs/, []],
+	["needs_yaml", "", /put it there/, /placez-le/, [CHOOSE, "Retry"]],
+	["needs_yaml", "several", /leave only/, /ne laissez/, [CHOOSE, "Retry"]],
+	["bad_yaml", "wrong_name", /No player/, /Aucun joueur/, [CHOOSE]],
+	["bad_yaml", "wrong_game", /another game/, /un autre jeu/, [CHOOSE]],
+	["bad_yaml", "unreadable", /can't be read/, /être lu comme/, [CHOOSE]],
+	["bad_yaml", "too_large", /over 1 MiB/, /dépasse 1 Mio/, [CHOOSE]],
+	["bad_yaml", "several", /Several diff/, /Plusieurs joueurs/, [CHOOSE]],
+	["bad_yaml", "not_saved", /couldn't save/, /pu enregistrer/, [CHOOSE]],
 ];
 
 for (const locale of ["en", "fr"] as const)
@@ -509,11 +516,7 @@ for (const locale of ["en", "fr"] as const)
 			);
 			const buttons = logicSection(page).locator("a, button");
 			await expect(buttons).toHaveText(
-				locale === "en"
-					? actions
-					: actions.map((a) =>
-							a === SETTINGS ? "Ouvrir les réglages" : "Réessayer",
-						),
+				locale === "en" ? actions : actions.map((a) => FRENCH[a]),
 			);
 			// A code is translated, not shown.
 			await expect(logicSection(page).locator("details")).toHaveCount(0);
@@ -695,4 +698,152 @@ test("a done goal isn't said to be out of logic, and options from a YAML have a 
 	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
 	await expect(logicStatus(page)).toHaveText("L'objectif est en logique");
 	await expect(logicSection(page)).not.toContainText("options");
+});
+
+/** Holds the next answers of choose_slot_yaml, as while its dialog is open; call it to let them go. */
+async function holdDialog(page: Page) {
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow & { __close: () => void };
+		const closed = new Promise<void>((done) => {
+			w.__close = done;
+		});
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const answer = invoke(cmd, ...rest);
+			if (cmd === "choose_slot_yaml") {
+				answer.catch(() => {});
+				await closed;
+			}
+			return answer;
+		};
+	});
+	return () =>
+		page.evaluate(() => (window as unknown as { __close(): void }).__close());
+}
+
+test("choosing the YAML: refused, then taken, then another one, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=needs_yaml`);
+	const section = logicSection(page);
+	const status = logicStatus(page);
+	const alert = section.getByRole("alert");
+	const choose = section.getByRole("button", { name: CHOOSE });
+	await expect(status).toContainText("This slot's YAML is needed");
+	const reason = await status.textContent();
+
+	// Nothing else happens while the dialog is open.
+	const closeDialog = await holdDialog(page);
+	await choose.focus();
+	await page.keyboard.press("Enter");
+	await expect(choose).toHaveAttribute("aria-disabled", "true");
+	await page.keyboard.press("Enter");
+	const retry = section.getByRole("button", { name: "Retry" });
+	await expect(retry).toHaveAttribute("aria-disabled", "true");
+	await retry.dispatchEvent("click");
+	expect(await calls(page, "retry_logic")).toHaveLength(0);
+	await expect(status).toHaveText(reason ?? "");
+	await closeDialog();
+	await expect(alert).toHaveText(
+		"This file has this slot's name, but for another game. Nothing has changed.",
+	);
+	await expect(status).toHaveText(reason ?? "");
+	await expect(choose).toBeFocused();
+	await expect(choose).toHaveAttribute("aria-disabled", "false");
+	await noHorizontalScroll(page);
+	// The page sends the slot's name, never a path.
+	expect(await calls(page, "choose_slot_yaml")).toEqual([
+		{ name: "Gravi_Emerald" },
+	]);
+
+	await page.keyboard.press("Enter");
+	await expect(status).toHaveText("Loading the logic…");
+	await expect(section).toBeFocused();
+	await expect(alert).toHaveCount(0);
+	await tick(page);
+	const taken = "Amethyst now uses its own copy of the file you chose.";
+	await expect(status).toHaveText(`The goal isn't in logic yet${taken}`);
+	await expect(region(page, "Granite Cave")).toContainText("3 in logic");
+	await expect(section).toContainText("they come from this slot's YAML");
+
+	// With logic: it stays, and so does the focus.
+	const another = section.getByRole("button", { name: "Choose another YAML" });
+	await expect(section.locator("a, button")).toHaveCount(1);
+	await another.focus();
+	await page.keyboard.press("Enter");
+	await expect
+		.poll(async () => (await calls(page, "choose_slot_yaml")).length)
+		.toBe(3);
+	await tick(page);
+	await expect(status).toHaveText(`The goal isn't in logic yet${taken}`);
+	await expect(another).toBeFocused();
+	await noHorizontalScroll(page);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await section.getByRole("button", { name: "Choisir un autre YAML" }).click();
+	await expect(status).toContainText(
+		"Amethyst utilise maintenant sa propre copie du fichier choisi.",
+	);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("a YAML that can't be used says why and changes nothing; a cancelled dialog says nothing", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	const refused = {
+		wrong_name: /^No player in this file.* Nothing has changed\.$/,
+		unreadable: /^This file can't be read as a YAML\. Nothing/,
+		too_large: /^This file is over 1 MiB/,
+		several: /^Several different players/,
+		not_saved: /^Amethyst couldn't save its copy/,
+		something_new: /^It must be the YAML this slot was made with\. Nothing/,
+		gone: /^Something went wrong\. Try again\.$/,
+	};
+	await useLocale(page, "en");
+	await page.goto(
+		`${EMERALD}&mockYamlOptions=1&mockYaml=${Object.keys(refused)},cancel`,
+	);
+	const section = logicSection(page);
+	const button = section.getByRole("button", { name: "Choose another YAML" });
+	for (const text of Object.values(refused)) {
+		await button.click();
+		await expect(section.getByRole("alert")).toHaveText(text);
+		await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+		await expect(button).toBeFocused();
+	}
+	await button.click();
+	await expect(section.getByRole("alert")).toHaveCount(0);
+	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+	expect(await calls(page, "choose_slot_yaml")).toHaveLength(8);
+	expect(errors).toEqual([]);
+});
+
+test("another YAML is offered only where it can change the logic", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	const button = page.getByRole("button", { name: /YAML/ });
+	for (const [why, offered] of [
+		["generator", 1],
+		["crash", 1],
+		["timeout", 1],
+		["no_apworld", 0],
+		["stopped", 0],
+	] as const) {
+		await page.goto(`${EMERALD}&mockYamlOptions=1&mockLogic=${why}`);
+		await expect(logicStatus(page)).toContainText("No logic");
+		await expect(button).toHaveCount(offered);
+	}
+	for (const url of [EMERALD, `${EMERALD}&mockLogic=generator`]) {
+		await page.goto(url);
+		await expect(missingSection(page)).toBeVisible();
+		await expect(button).toHaveCount(0);
+	}
 });

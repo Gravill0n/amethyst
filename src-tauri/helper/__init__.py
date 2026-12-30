@@ -183,12 +183,17 @@ def prepare_yaml(message):
         if len(found) != 1:
             raise Failed("needs_yaml", "several" if found else None)
     for text in found:
-        os.makedirs(message["yaml_dir"], exist_ok=True)
         # The generator skips names that start with a dot.
         new = os.path.join(message["yaml_dir"], ".new")
-        with open(new, "wb") as file:
-            file.write(text)
-        os.replace(new, copy)
+        try:
+            os.makedirs(message["yaml_dir"], exist_ok=True)
+            with open(new, "wb") as file:
+                file.write(text)
+                file.flush()
+                os.fsync(file.fileno())
+            os.replace(new, copy)
+        except OSError:
+            raise Failed("bad_yaml", "not_saved") from None
     with open(copy, "rb") as file:
         return hashlib.sha256(file.read()).hexdigest()
 
@@ -201,13 +206,18 @@ def matching(path, message):
     import yaml
     from Utils import parse_yamls
 
+    # Opening a pipe would wait for its writer.
     if not os.path.isfile(path):
         raise Failed("bad_yaml", "unreadable")
-    if os.path.getsize(path) > YAML_LIMIT:
-        raise Failed("bad_yaml", "too_large")
     try:
         with open(path, "rb") as file:
-            documents = list(parse_yamls(file.read().decode("utf-8-sig")))
+            text = file.read(YAML_LIMIT + 1)
+    except OSError:
+        raise Failed("bad_yaml", "unreadable") from None
+    if len(text) > YAML_LIMIT:
+        raise Failed("bad_yaml", "too_large")
+    try:
+        documents = list(parse_yamls(text.decode("utf-8-sig")))
     except Exception:
         raise Failed("bad_yaml", "unreadable") from None
 
