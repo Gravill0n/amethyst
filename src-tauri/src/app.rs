@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::logic::SlotPack;
+use crate::notify::{Locale, Note, Notifier};
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
 use crate::packui::{PackState, PackUi};
@@ -795,6 +797,7 @@ fn install_runner(
     let Some(r) = runner.as_ref() else { return };
     emit_overviews(app.clone(), r.subscribe());
     emit_chat(app.clone(), r.id(), r.subscribe_chat());
+    show_notes(app.clone(), r.subscribe());
     let refreshable = file.rooms.iter().any(|room| {
         room.id == id
             && room
@@ -812,16 +815,17 @@ fn install_runner(
     }
 }
 
-/// `test` of the current runner, if it is the one behind `changed`.
-fn current_runner(
+/// `read` of the current runner, None unless it is the one behind `changed`.
+fn current_runner<T>(
     state: &AppState,
     changed: &watch::Receiver<()>,
-    test: impl Fn(&RoomRunner) -> bool,
-) -> bool {
+    read: impl Fn(&RoomRunner) -> T,
+) -> Option<T> {
     let runner = state.runner.lock().unwrap();
     runner
         .as_ref()
-        .is_some_and(|r| r.subscribe().same_channel(changed) && test(r))
+        .filter(|r| r.subscribe().same_channel(changed))
+        .map(read)
 }
 
 /// Tauri glue (untested; its parts are `watch_port`, `refresh_port` and `start_room`): while the
@@ -832,7 +836,7 @@ fn current_runner(
 fn spawn_port_watch(app: AppHandle, id: RoomId, running: String, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let stuck = || current_runner(&state, &changed, RoomRunner::stuck);
+        let stuck = || current_runner(&state, &changed, RoomRunner::stuck) == Some(true);
         let refresh = || {
             refresh_port(
                 &state.config_dir,
@@ -851,7 +855,7 @@ fn spawn_port_watch(app: AppHandle, id: RoomId, running: String, changed: watch:
             let state = app.state::<AppState>();
             let mut file = state.rooms.lock().unwrap();
             if file.active.as_deref() != Some(id.as_str())
-                || !current_runner(&state, &changed, |_| true)
+                || current_runner(&state, &changed, |_| ()).is_none()
             {
                 return; // replaced or disconnected meanwhile: the saved port applies next time
             }
@@ -885,6 +889,36 @@ fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     });
+}
+
+/// Shows a desktop notification for what changes in the room (see [`watch_notes`]).
+fn show_notes(app: AppHandle, changed: watch::Receiver<()>) {
+    tauri::async_runtime::spawn(async move {
+        let show = |note: Note| {
+            let toast = app.notification().builder();
+            if let Err(e) = toast.title(note.title).body(note.body).show() {
+                eprintln!("could not show a notification: {e}");
+            }
+        };
+        watch_notes(&app.state::<AppState>(), changed, show).await;
+    });
+}
+
+/// Feeds a new [`Notifier`] at most 4 times a second and `show`s its notes. Ends once the runner
+/// behind `changed` is gone or is no longer the current one, so its baseline is never compared
+/// with another room.
+async fn watch_notes(state: &AppState, mut changed: watch::Receiver<()>, show: impl Fn(Note)) {
+    let mut notifier = Notifier::default();
+    while changed.changed().await.is_ok() {
+        let Some(views) = current_runner(state, &changed, RoomRunner::views) else {
+            return;
+        };
+        notifier
+            .update(Locale::En, &views)
+            .into_iter()
+            .for_each(&show);
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 /// The `chat` event's payload: `runner` is [`Overview::runner`], whose ids `lines` follow.
@@ -1205,6 +1239,7 @@ async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let path = app.path();
             let config_dir = path.app_config_dir()?;
@@ -1563,6 +1598,75 @@ mod tests {
         // Each (re)start gets a new id, so the chat panel knows the ids restarted.
         assert!(runners[0] != 0 && runners[0] != runners[1], "{runners:?}");
         assert_eq!(current_overview(&file, None).unwrap().runner, 0);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_runners_watcher_ends_and_the_next_one_starts_from_nothing() {
+        use crate::room::tests::{room, set_goal_status, wait_until};
+        let dir = temp_dir("notes");
+        let start = |goals: [i64; 2]| {
+            let r = RoomRunner::start(
+                &room("ws://127.0.0.1:1", &["P1"]),
+                "",
+                &dir,
+                BTreeMap::new(),
+            );
+            set_goal_status(&r, "P2", Some(goals[0]));
+            set_goal_status(&r, "P3", Some(goals[1]));
+            r
+        };
+        let first = start([20, 20]);
+        let state = Arc::new(AppState {
+            config_dir: dir.clone(),
+            cache_dir: dir.clone(),
+            secrets: KeyringStore,
+            rooms: Mutex::default(),
+            runner: Mutex::new(None),
+            port_checked: Mutex::default(),
+        });
+        let shown = Arc::new(Mutex::new(Vec::<String>::new()));
+        let watch = |r: &RoomRunner| {
+            let (state, shown, changed) = (state.clone(), shown.clone(), r.subscribe());
+            tokio::spawn(async move {
+                watch_notes(&state, changed, |n| shown.lock().unwrap().push(n.body)).await
+            })
+        };
+        // The test's runtime has one thread, so this lets a new watcher adopt its first state.
+        let adopt = || tokio::time::sleep(Duration::from_millis(20));
+
+        let old = watch(&first);
+        *state.runner.lock().unwrap() = Some(first);
+        adopt().await;
+        set_goal_status(
+            state.runner.lock().unwrap().as_ref().unwrap(),
+            "P2",
+            Some(30),
+        );
+        wait_until("P2's toast", || *shown.lock().unwrap() == ["P2"]).await;
+
+        // Replaced but still alive: only the "is it current" check can end its watcher.
+        let second = start([30, 20]);
+        let new = watch(&second);
+        let first = state.runner.lock().unwrap().replace(second).unwrap();
+        set_goal_status(&first, "P3", Some(30));
+        tokio::time::timeout(Duration::from_secs(5), old)
+            .await
+            .expect("the old watcher ends")
+            .unwrap();
+        assert_eq!(*shown.lock().unwrap(), ["P2"], "P2's goal is not new");
+
+        set_goal_status(
+            state.runner.lock().unwrap().as_ref().unwrap(),
+            "P3",
+            Some(30),
+        );
+        wait_until("P3's toast", || *shown.lock().unwrap() == ["P2", "P3"]).await;
+
+        drop(state.runner.lock().unwrap().take());
+        tokio::time::timeout(Duration::from_secs(5), new)
+            .await
+            .expect("a disconnected room's watcher ends")
+            .unwrap();
     }
 
     #[test]

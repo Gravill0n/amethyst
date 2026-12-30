@@ -1,16 +1,23 @@
-//! Desktop notification text, from the same `messages/{en,fr}.json` as the UI.
+//! Desktop notifications: which ones a change calls for, and their text, from the same
+//! `messages/{en,fr}.json` as the UI. No Tauri here: `app.rs` shows the [`Note`]s.
 //!
 //! Player, item and location names come from the AP server and notification servers may render
 //! markup, so the order matters: each value is cleaned and capped, then placeholders are filled in
 //! one pass, then the finished body (not the title, which is plain text) goes through
 //! [`escape_body`].
 
+use std::collections::HashMap;
 use std::sync::LazyLock;
 
 use serde_json::{Map, Value};
 
+use crate::room::{CLIENT_GOAL, SlotView};
+
 /// A remote name longer than this is cut.
 const VALUE_MAX_CHARS: usize = 80;
+
+/// Players a "Goal reached" note names before it ends in "…".
+const GOAL_NAMES: usize = 10;
 
 static EN: LazyLock<Map<String, Value>> =
     LazyLock::new(|| parse(include_str!("../../messages/en.json")));
@@ -21,6 +28,49 @@ static FR: LazyLock<Map<String, Value>> =
 pub enum Locale {
     En,
     Fr,
+}
+
+/// One desktop notification, ready to show: `body` already went through [`escape_body`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub title: String,
+    pub body: String,
+}
+
+/// Compares a room's slots with the last state it saw. One per runner: it starts knowing nothing,
+/// and the first known value of anything is adopted without a note.
+#[derive(Default)]
+pub struct Notifier {
+    /// Each slot's last known `ClientStatus`. An unknown status never replaces a known one.
+    goals: HashMap<String, i64>,
+}
+
+impl Notifier {
+    /// Adopts `views` and returns what changed since the last call. Players who reached their
+    /// goal, yours or not, share one note.
+    pub fn update(&mut self, locale: Locale, views: &[SlotView]) -> Vec<Note> {
+        let mut reached = Vec::new();
+        for v in views {
+            let Some(status) = v.goal_status else {
+                continue;
+            };
+            let before = self.goals.insert(v.name.clone(), status);
+            if status == CLIENT_GOAL && before.is_some_and(|b| b != CLIENT_GOAL) {
+                reached.push(clean(&v.name));
+            }
+        }
+        if reached.is_empty() {
+            return Vec::new();
+        }
+        if reached.len() > GOAL_NAMES {
+            reached.truncate(GOAL_NAMES);
+            reached.push("…".to_owned());
+        }
+        vec![Note {
+            title: text(locale, "notify_goal_reached", &[]),
+            body: escape_body(&reached.join(", ")),
+        }]
+    }
 }
 
 /// The message `key` with each `{name}` replaced by its cleaned value from `args`. Not escaped: see
@@ -100,6 +150,133 @@ fn fill(template: &str, args: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The slots `names` with their goal statuses; the first one is yours.
+    fn views(rows: &[(&str, Option<i64>)]) -> Vec<SlotView> {
+        rows.iter()
+            .enumerate()
+            .map(|(i, (name, goal_status))| SlotView {
+                name: (*name).to_owned(),
+                mine: i == 0,
+                goal_status: *goal_status,
+            })
+            .collect()
+    }
+
+    fn goal_note(body: &str) -> Note {
+        Note {
+            title: "Goal reached".into(),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn a_goal_reached_by_any_player_gives_one_note() {
+        for player in ["Alice", "Bob"] {
+            let status = |s| views(&[("Alice", s), ("Bob", s)]);
+            let mut n = Notifier::default();
+            assert_eq!(n.update(Locale::En, &status(Some(20))), []);
+            let mut reached = status(Some(20));
+            reached
+                .iter_mut()
+                .find(|v| v.name == player)
+                .unwrap()
+                .goal_status = Some(30);
+            assert_eq!(n.update(Locale::En, &reached), [goal_note(player)]);
+            assert_eq!(n.update(Locale::En, &reached), [], "reported once");
+        }
+    }
+
+    #[test]
+    fn goals_reached_together_share_one_note_in_the_given_language() {
+        let mut n = Notifier::default();
+        n.update(
+            Locale::Fr,
+            &views(&[("Alice", Some(20)), ("Bob", Some(5)), ("Cleo", Some(20))]),
+        );
+        let notes = n.update(
+            Locale::Fr,
+            &views(&[("Alice", Some(30)), ("Bob", Some(30)), ("Cleo", Some(20))]),
+        );
+        assert_eq!(
+            notes,
+            [Note {
+                title: "Objectif atteint".into(),
+                body: "Alice, Bob".into(),
+            }]
+        );
+    }
+
+    /// `ClientStatus` 0 is a real value: the server sets it when a slot's last client leaves.
+    #[test]
+    fn a_goal_right_after_the_players_client_was_away_is_reported() {
+        let mut n = Notifier::default();
+        n.update(Locale::En, &views(&[("Alice", Some(0))]));
+        assert_eq!(
+            n.update(Locale::En, &views(&[("Alice", Some(30))])),
+            [goal_note("Alice")]
+        );
+    }
+
+    #[test]
+    fn the_first_status_read_is_adopted_silently() {
+        let mut n = Notifier::default();
+        // Bob is read later than Alice; both had already reached their goal.
+        for bob in [None, Some(30), Some(30)] {
+            let v = views(&[("Alice", Some(30)), ("Bob", bob)]);
+            assert_eq!(n.update(Locale::En, &v), []);
+        }
+    }
+
+    #[test]
+    fn an_unknown_status_never_replaces_a_known_one() {
+        let mut n = Notifier::default();
+        let mut goal = |status| n.update(Locale::En, &views(&[("Alice", status)]));
+        assert_eq!(goal(Some(20)), []);
+        assert_eq!(goal(None), []);
+        assert_eq!(goal(Some(30)), [goal_note("Alice")], "reached while away");
+        assert_eq!(goal(None), []);
+        assert_eq!(goal(Some(30)), [], "the same goal read again");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn player_names_are_cleaned_and_escaped_in_the_body() {
+        let (a, b) = ("<b>A & B</b>\n", "x".repeat(500));
+        let mut n = Notifier::default();
+        n.update(Locale::En, &views(&[(a, Some(20)), (&b, Some(20))]));
+        assert_eq!(
+            n.update(Locale::En, &views(&[(a, Some(30)), (&b, Some(30))])),
+            [goal_note(&format!(
+                "&lt;b&gt;A &amp; B&lt;/b&gt; , {}",
+                "x".repeat(80)
+            ))]
+        );
+    }
+
+    #[test]
+    fn a_long_list_of_players_is_cut() {
+        let names: Vec<String> = (1..=12).map(|i| format!("P{i}")).collect();
+        let all = |count: usize, status| {
+            let rows: Vec<_> = names[..count]
+                .iter()
+                .map(|n| (n.as_str(), status))
+                .collect();
+            views(&rows)
+        };
+        for (count, body) in [
+            (10, "P1, P2, P3, P4, P5, P6, P7, P8, P9, P10"),
+            (11, "P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, …"),
+            (12, "P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, …"),
+        ] {
+            let mut n = Notifier::default();
+            n.update(Locale::En, &all(count, Some(20)));
+            assert_eq!(
+                n.update(Locale::En, &all(count, Some(30))),
+                [goal_note(body)]
+            );
+        }
+    }
 
     #[test]
     fn text_follows_the_locale() {

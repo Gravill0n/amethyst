@@ -171,13 +171,25 @@ pub struct SlotRow {
     pub stuck: bool,
 }
 
+/// `ClientStatus` GOAL: the slot reached its goal. The server never undoes it.
+pub const CLIENT_GOAL: i64 = 30;
+
+/// One slot as the notifications compare it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotView {
+    pub name: String,
+    pub mine: bool,
+    /// See [`SlotRow::goal_status`].
+    pub goal_status: Option<i64>,
+}
+
 /// What makes two hint rows the same hint, in display order (receiver, then item).
 fn hint_key(h: &HintRow) -> (&str, &str, &str, &str) {
     (&h.receiving, &h.item, &h.finding, &h.location)
 }
 
 /// A slot is stuck when its pack is Ready with 0 checks in logic, its goal is not done
-/// (`ClientStatus` 30) and it has locations left. Others' slots (no logic), slots without a pack,
+/// ([`CLIENT_GOAL`]) and it has locations left. Others' slots (no logic), slots without a pack,
 /// and slots still loading or failed never are.
 pub fn is_stuck(
     logic: Option<&SlotLogic>,
@@ -186,7 +198,7 @@ pub fn is_stuck(
     total: usize,
 ) -> bool {
     matches!(logic, Some(SlotLogic::Ready { in_logic: 0, .. }))
-        && goal_status != Some(30)
+        && goal_status != Some(CLIENT_GOAL)
         && checked < total
 }
 
@@ -722,6 +734,19 @@ impl RoomRunner {
         }
     }
 
+    /// Every slot of the room, for `notify::Notifier`.
+    pub fn views(&self) -> Vec<SlotView> {
+        let map = self.shared.lock().unwrap();
+        self.slots
+            .iter()
+            .map(|(s, mine)| SlotView {
+                name: s.name.clone(),
+                mine: *mine,
+                goal_status: map.get(&s.name).and_then(|st| st.goal_status),
+            })
+            .collect()
+    }
+
     /// Your slot `slot`'s game's item and location names; None for others' slots.
     pub fn hint_names(&self, slot: &str) -> Option<HintNames> {
         if !self.outbound.contains_key(slot) {
@@ -1145,6 +1170,14 @@ pub(crate) mod tests {
         }
     }
 
+    /// Writes `name`'s goal status as a data storage read does.
+    pub(crate) fn set_goal_status(runner: &RoomRunner, name: &str, status: Option<i64>) {
+        let mut map = runner.shared.lock().unwrap();
+        map.get_mut(name).unwrap().goal_status = status;
+        drop(map);
+        runner.ping.send_replace(());
+    }
+
     const STATIC: &str = "/api/static_tracker/FakeTracker";
     const LIVE: &str = "/api/tracker/FakeTracker";
 
@@ -1342,6 +1375,32 @@ pub(crate) mod tests {
         let p2 = &o.slots[1];
         assert!(!p2.mine);
         assert_eq!((p2.checked, p2.total), (2, 4));
+    }
+
+    #[tokio::test]
+    async fn views_carry_every_slot_and_its_goal_status() {
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1"]),
+            "",
+            &cache_dir("views"),
+            Default::default(),
+        );
+        set_goal_status(&runner, "P2", Some(CLIENT_GOAL));
+        let views = runner.views();
+        let rows: Vec<_> = views
+            .iter()
+            .map(|v| (v.name.as_str(), v.mine, v.goal_status))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("P1", true, None),
+                ("P2", false, Some(30)),
+                ("P3", false, None),
+                ("P4", false, None),
+                ("P5", false, None),
+            ]
+        );
     }
 
     #[tokio::test]
