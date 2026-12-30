@@ -1967,10 +1967,11 @@ pub(crate) mod tests {
         ws
     }
 
-    /// The notes for `runner` now, then once nothing changed for 2 s (on `now`, a made-up clock).
+    /// The notes for `runner` 10 s after the last ones, then once nothing changed for 2 s (on `now`,
+    /// a made-up clock).
     fn notes(notifier: &mut Notifier, now: &mut Instant, runner: &RoomRunner) -> Vec<String> {
         let mut bodies = Vec::new();
-        for ms in [1, 2000] {
+        for ms in [10_000, 2000] {
             *now += Duration::from_millis(ms);
             let notes = notifier.update(*now, Locale::En, Default::default(), &runner.views());
             bodies.extend(notes.into_iter().map(|n| n.body));

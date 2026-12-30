@@ -29,6 +29,9 @@ const GOAL_NAMES: usize = 10;
 const QUIET: Duration = Duration::from_secs(2);
 /// …or this long after its first pending change (see [`Notifier::slot_note`] for a slot's logic).
 const MAX_WAIT: Duration = Duration::from_secs(10);
+/// Least time between two notes of a slot, or two about goals reached. What is due meanwhile stays
+/// pending and joins the next one.
+const MIN_GAP: Duration = Duration::from_secs(10);
 /// How long after a slot first connects its report about what came before the run waits for both its
 /// hints and its logic.
 const FIRST_WAIT: Duration = Duration::from_secs(60);
@@ -57,9 +60,13 @@ pub struct Note {
 }
 
 /// When to report the goals reached: [`QUIET`] after the last change, or [`MAX_WAIT`] after the
-/// first pending one. None while nothing is pending.
+/// first pending one, but [`MIN_GAP`] after the last note at the earliest.
 #[derive(Default)]
-struct Window(Option<Times>);
+struct Window {
+    /// None while nothing is pending.
+    pending: Option<Times>,
+    noted_at: Option<Instant>,
+}
 
 struct Times {
     first: Instant,
@@ -70,22 +77,28 @@ impl Window {
     /// Whether to report now, which closes the window. `changed`: since the last call.
     fn due(&mut self, now: Instant, pending: bool, changed: bool) -> bool {
         if !pending {
-            self.0 = None;
+            self.pending = None;
             return false;
         }
-        let t = self.0.get_or_insert(Times {
+        let t = self.pending.get_or_insert(Times {
             first: now,
             last: now,
         });
         if changed {
             t.last = now;
         }
-        let due = now >= t.last + QUIET || now >= t.first + MAX_WAIT;
+        let due =
+            !in_gap(self.noted_at, now) && (now >= t.last + QUIET || now >= t.first + MAX_WAIT);
         if due {
-            self.0 = None;
+            (self.pending, self.noted_at) = (None, Some(now));
         }
         due
     }
+}
+
+/// Whether the last note, shown at `noted_at`, is less than [`MIN_GAP`] old.
+fn in_gap(noted_at: Option<Instant>, now: Instant) -> bool {
+    noted_at.is_some_and(|t| now < t + MIN_GAP)
 }
 
 /// One of your slots. Its baselines hold what was last reported, or adopted silently.
@@ -117,6 +130,8 @@ struct Slot {
     hint_since: Option<Instant>,
     /// Since when a logic line is pending, moments when the slot is behind included.
     logic_since: Option<Instant>,
+    /// When its last note was shown.
+    noted_at: Option<Instant>,
 }
 
 /// A logic last reported or adopted.
@@ -159,9 +174,11 @@ fn overdue(since: &mut Option<Instant>, now: Instant, pending: bool) -> bool {
 
 impl Slot {
     /// Whether its hints or its logic wait for time to pass. What is pending while the slot is
-    /// behind waits for a new view instead.
+    /// behind waits for a new view instead. An earlier run's hints are compared after
+    /// [`FIRST_WAIT`] at most, once there is a list.
     fn is_pending(&self) -> bool {
         self.hint_since.is_some()
+            || (self.hints_saved && self.seen.hints.is_some())
             || matches!(&self.seen.logic, LogicView::CaughtUp(l) if self.logic != Some(l.into()))
     }
 
@@ -201,6 +218,7 @@ impl Slot {
             connected_at: None,
             hint_since: None,
             logic_since: None,
+            noted_at: None,
         }
     }
 
@@ -345,7 +363,7 @@ impl Notifier {
 
     /// Whether something waits for its quiet window to end.
     pub fn is_pending(&self) -> bool {
-        self.goal_window.0.is_some() || self.slots.values().any(Slot::is_pending)
+        self.goal_window.pending.is_some() || self.slots.values().any(Slot::is_pending)
     }
 
     /// A slot is reported, or adopted silently, once it is caught up and quiet. A line waits
@@ -359,8 +377,12 @@ impl Notifier {
     /// to be known and quiet, up to [`FIRST_WAIT`] after connecting. What comes later has its own
     /// note.
     ///
-    /// A muted slot follows the same rules without its note. Unmuting it adopts at once what is
-    /// pending, or the next quiet logic while there is none to compare.
+    /// Lines due within [`MIN_GAP`] of the slot's last note wait for it to end. A state without a
+    /// line is still adopted then. Only a click doesn't wait: what was pending before it could not
+    /// be told from what it opens later, and no server can click.
+    ///
+    /// A muted slot follows the same rules without its note, so without a gap either. Unmuting it
+    /// adopts at once what is pending, or the next quiet logic while there is none to compare.
     ///
     /// A type that is off adopts its own part of each state at once instead, so the other lines
     /// stay pending. They don't wait for the hints, or for the logic, once no type looks at them.
@@ -445,14 +467,23 @@ impl Notifier {
         let late = slot.connected_at.is_some_and(|t| now >= t + FIRST_WAIT);
         let known = !behind && (v.hints.is_some() || !types.hint);
         let waiting = (slot.hints_saved || slot.logic_saved) && !late && !(known && quiet);
-        let due = unmuted
-            || (clicked && !logic_lines.is_empty())
+        let at_once = unmuted || (clicked && !logic_lines.is_empty());
+        let held = !at_once && !v.muted && in_gap(slot.noted_at, now);
+        let due = at_once
             || (!waiting
+                && !held
                 && ((quiet && !behind)
                     || hint_overdue
                     || (logic_overdue && same_connection)
                     || (late && slot.hints_saved && hint_line.is_some())));
-        let settled = quiet && logic_quiet && !waiting;
+        let mut settled = quiet && logic_quiet && !waiting;
+        if settled && held && !logic_lines.is_empty() {
+            settled = false;
+            // The replay is over: what follows is compared as on the baseline's own connection.
+            if let (Some(base), Some(l)) = (&mut slot.logic, current) {
+                base.epoch = Some(l.epoch);
+            }
+        }
         let logic_due =
             unmuted || (current.is_some() && (settled || clicked || (due && same_connection)));
 
@@ -494,7 +525,8 @@ impl Notifier {
             lines.extend(hint_line);
             slot.hint_since = None;
         }
-        slot.hints_saved &= v.hints.is_none() || (waiting && !due);
+        slot.hints_saved &=
+            v.hints.is_none() || (waiting && !due) || (held && slot.hint_since.is_some());
         if current.is_some() {
             slot.last = current.cloned();
         }
@@ -503,7 +535,11 @@ impl Notifier {
             (slot.hints_saved, slot.logic_saved) = (false, false);
         }
         self.urgent |= !lines.is_empty() || clicked || unmuted || slot.known() != known_before;
-        (!lines.is_empty() && !v.muted && !unmuted).then(|| Note {
+        if lines.is_empty() || v.muted || unmuted {
+            return None;
+        }
+        slot.noted_at = Some(now);
+        Some(Note {
             title: title(locale, &v.name, since),
             body: escape_body(&lines.join("\n")),
         })
@@ -522,8 +558,8 @@ impl Notifier {
             if let Some(i) = self.reached.iter().position(|n| *n == v.name) {
                 self.goals.insert(self.reached.remove(i), CLIENT_GOAL);
             }
-            // An earlier run's status is from before too.
-            if self.goals_saved.remove(&v.name) {
+            // An earlier run's status is from before too. A goal stays reached.
+            if self.goals_saved.remove(&v.name) && self.goals.get(&v.name) != Some(&CLIENT_GOAL) {
                 self.goals.remove(&v.name);
             }
         }
@@ -539,7 +575,10 @@ impl Notifier {
             if status == CLIENT_GOAL && known.is_some_and(|k| *k != CLIENT_GOAL) && !v.muted && on {
                 self.reached.push(v.name.clone());
             } else {
-                self.goals.insert(v.name.clone(), status);
+                // The server never undoes a goal: one that seems to must not make it news again.
+                if known != Some(&CLIENT_GOAL) {
+                    self.goals.insert(v.name.clone(), status);
+                }
                 self.goals_saved.remove(&v.name);
             }
         }
@@ -834,12 +873,16 @@ mod tests {
                 .update(self.now, self.locale, self.types, views)
         }
 
-        /// The notes for `views` once they stayed the same for 2 s. None come before that.
+        /// The notes for `views` once they stayed the same for 2 s. None come before that. The next
+        /// ones are seen after the gap that a note starts.
         fn settle(&mut self, views: &[SlotView]) -> Vec<Note> {
             assert_eq!(self.after(0, views), [], "at once");
             assert_eq!(self.after(1999, views), [], "too early");
             let notes = self.after(1, views);
             assert!(!self.notifier.is_pending());
+            if !notes.is_empty() {
+                self.now += MIN_GAP;
+            }
             notes
         }
     }
@@ -895,6 +938,7 @@ mod tests {
             run.after(100, &goals(30, 30, 20)),
             [goal_note("Bob, Alice")]
         );
+        run.now += MIN_GAP;
         assert_eq!(run.settle(&goals(30, 30, 30)), [goal_note("Cleo")]);
     }
 
@@ -1387,6 +1431,7 @@ mod tests {
         assert_eq!(run.after(9900, &halfway), []);
         let body = "New hint: Alice's Potion is at Cave in Bob's world";
         assert_eq!(run.after(100, &halfway), [alices(body)]);
+        run.now += MIN_GAP;
         // The logic is still compared with the state before the reconnect.
         let done = replay(logic([1, 2, 3], &[POTION, SURF, CUT]));
         assert_eq!(run.settle(&done), [alices("Cut → 1 new check")]);
@@ -2311,6 +2356,7 @@ mod tests {
         assert_eq!(run.after(1, &cave), [since("Alice", body)]);
         assert!(!run.notifier.is_pending());
         // The late part is not lost, and is no second summary.
+        run.now += MIN_GAP;
         let notes = run.settle(&after);
         assert_eq!(types_of(&notes), all_but("hint"));
         assert_eq!(notes[0].title, "Alice");
@@ -2327,6 +2373,7 @@ mod tests {
         assert_eq!(run.after(180_000, &behind()), []);
         assert_eq!(run.after(0, &cave), []);
         assert_eq!(run.after(10_000, &cave), [alices(body)], "a live hint");
+        run.now += MIN_GAP;
         let notes = run.settle(&after);
         assert_eq!(types_of(&notes), all_but("hint"));
         assert_eq!(notes[0].title, "Alice · since last time");
@@ -2345,6 +2392,7 @@ mod tests {
         let mut run = run_from(&before).restart();
         assert_eq!(run.after(0, &unread), []);
         assert_eq!(types_of(&run.after(60_000, &unread)), all_but("hint"));
+        run.now += MIN_GAP;
         let notes = run.settle(&after);
         assert_eq!(
             (types_of(&notes), &*notes[0].title),
@@ -2526,6 +2574,339 @@ mod tests {
         run.after(0, &goals(false, 30));
         assert!(run.notifier.take_urgent(), "an unmute");
         assert_eq!(run.restart().settle(&goals(false, 30)), []);
+    }
+
+    impl Run {
+        /// When notes come (in ms) and their bodies, over 10 minutes of a server that switches
+        /// between these two states every 2.25 s, the time for each to be quiet.
+        fn flap(&mut self, states: [&[SlotView]; 2]) -> Vec<(u64, String)> {
+            let mut shown = Vec::new();
+            for step in 0..=2400 {
+                let ms = if step == 0 { 0 } else { 250 };
+                for n in self.after(ms, states[step / 9 % 2]) {
+                    shown.push((step as u64 * 250, n.body));
+                }
+            }
+            shown
+        }
+    }
+
+    #[test]
+    fn a_goal_is_never_undone() {
+        let goal = |status| views(&[("Alice", Some(status))]);
+        let mut run = Run::new(Locale::En);
+        run.settle(&goal(20));
+        assert_eq!(run.flap([&goal(30), &goal(20)]).len(), 1);
+        // Nor by the next run, whether it is silenced or not.
+        for off in [&[][..], &["goal_reached"]] {
+            let mut run = run.restart();
+            run.types = without(off);
+            assert_eq!(run.settle(&goal(20)), []);
+            run.types = without(&[]);
+            assert_eq!(run.settle(&goal(20)), []);
+            assert_eq!(run.settle(&goal(30)), [], "off: {off:?}");
+        }
+    }
+
+    #[test]
+    fn a_server_that_flaps_gives_a_note_every_10_s_at_most() {
+        let hints = |rows: &[HintRow]| [hinted("Alice", rows)];
+        let opened = |ids: &[i64]| at(&logic(ids.iter().copied(), &[]));
+        for [before, after] in [
+            [hints(&[]), hints(&[hint("Cave")])],
+            [opened(&[1]), opened(&[1, 2])],
+        ] {
+            let mut run = Run::new(Locale::En);
+            assert_eq!(run.settle(&before), []);
+            let shown = run.flap([&after, &before]);
+            assert!((2..=61).contains(&shown.len()), "{} notes", shown.len());
+            for pair in shown.windows(2) {
+                assert!(pair[1].0 >= pair[0].0 + 10_000, "{pair:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_due_within_10_s_of_a_note_joins_the_next_one() {
+        let mut run = run_from(&logic([1], &[]));
+        let surf = at(&logic([1, 2], &[SURF]));
+        assert_eq!(run.after(0, &surf), []);
+        assert_eq!(run.after(2000, &surf), [alices("Surf → 1 new check")]);
+        // 4 s after the first change, then 8 s.
+        let mut l = logic([1, 2, 3], &[SURF, CUT]);
+        assert_eq!(run.after(2000, &at(&l)), []);
+        assert_eq!(run.after(3000, &at(&l)), []);
+        l.in_logic.insert(4);
+        let last = alice(LogicView::CaughtUp(l), &[hint("Cave")]);
+        assert_eq!(run.after(1000, &last), []);
+        assert_eq!(run.after(3999, &last), []);
+        assert!(run.notifier.is_pending());
+        let body = "Cut → 2 new checks\nNew hint: Alice's Potion is at Cave in Bob's world";
+        assert_eq!(
+            run.restart().settle(&last),
+            [since("Alice", body)],
+            "closed before the note"
+        );
+        assert_eq!(run.after(1, &last), [alices(body)]);
+        assert!(!run.notifier.is_pending());
+        assert_eq!(run.restart().settle(&last), []);
+    }
+
+    #[test]
+    fn goals_reached_within_10_s_of_a_note_share_the_next_one() {
+        let goals = |b, c, d| views(&[("Bob", Some(b)), ("Cleo", Some(c)), ("Dan", Some(d))]);
+        let mut run = Run::new(Locale::En);
+        run.settle(&goals(20, 20, 20));
+        assert_eq!(run.after(0, &goals(30, 20, 20)), []);
+        assert_eq!(run.after(2000, &goals(30, 20, 20)), [goal_note("Bob")]);
+        assert_eq!(run.after(2000, &goals(30, 30, 20)), []);
+        assert_eq!(run.after(4000, &goals(30, 30, 30)), []);
+        assert_eq!(run.after(3999, &goals(30, 30, 30)), []);
+        assert!(run.notifier.is_pending());
+        assert_eq!(
+            run.restart().settle(&goals(30, 30, 30)),
+            [since("Goal reached", "Cleo, Dan")]
+        );
+        assert_eq!(run.after(1, &goals(30, 30, 30)), [goal_note("Cleo, Dan")]);
+        assert!(!run.notifier.is_pending());
+    }
+
+    /// A run that just showed Alice's note about location 2, with 1 and 2 in logic.
+    fn just_noted() -> Run {
+        let mut run = run_from(&with_goal(false, logic([1], &[])));
+        let v = at(&with_goal(false, logic([1, 2], &[])));
+        assert_eq!(run.after(0, &v), []);
+        assert_eq!(run.after(2000, &v), [alices("1 new check")]);
+        run
+    }
+
+    #[test]
+    fn a_change_undone_within_10_s_of_a_note_is_not_reported() {
+        let mut run = just_noted();
+        let before = with_goal(false, logic([1, 2], &[]));
+        let more = CaughtUp {
+            in_logic: [1, 2, 3].into(),
+            ..before.clone()
+        };
+        let more = alice(LogicView::CaughtUp(more), &[hint("Cave")]);
+        assert_eq!(run.after(1000, &more), []);
+        assert_eq!(run.after(4000, &more), []);
+        assert_eq!(run.after(1000, &at(&before)), []);
+        assert_eq!(run.after(10_000, &at(&before)), []);
+        assert!(!run.notifier.is_pending());
+    }
+
+    #[test]
+    fn what_is_silenced_starts_no_gap() {
+        let cut = at(&logic([1, 2, 3], &[SURF, CUT]));
+        let surf = at(&logic([1, 2], &[SURF]));
+        for muted in [true, false] {
+            let mut run = run_from(&logic([1], &[]));
+            let mut v = surf.clone();
+            v[0].muted = muted;
+            if !muted {
+                run.types = without(&["unlocked"]);
+            }
+            assert_eq!(run.after(0, &v), []);
+            assert_eq!(run.after(2000, &v), []);
+            run.types = without(&[]);
+            assert_eq!(run.after(0, &surf), []);
+            assert_eq!(run.after(0, &cut), []);
+            assert_eq!(run.after(2000, &cut), [alices("Cut → 1 new check")]);
+        }
+    }
+
+    /// Only you can click, so a server can't use this to show more notes.
+    #[test]
+    fn a_click_within_10_s_of_a_note_reports_at_once_what_was_pending() {
+        let mut run = just_noted();
+        let mut l = with_goal(false, logic([1, 2, 3], &[SURF]));
+        assert_eq!(run.after(1000, &at(&l)), []);
+        assert_eq!(run.after(3000, &at(&l)), []);
+        l.manual = 1;
+        l.in_logic.insert(4);
+        assert_eq!(run.after(250, &at(&l)), [alices("Surf → 1 new check")]);
+        // What comes after the click is news, 10 s after that note.
+        l.in_logic.insert(5);
+        assert_eq!(run.after(250, &at(&l)), []);
+        assert_eq!(run.after(9749, &at(&l)), []);
+        assert_eq!(run.after(1, &at(&l)), [alices("1 new check")]);
+
+        // With nothing pending, the click is adopted and shows nothing.
+        let mut run = just_noted();
+        let mut l = with_goal(false, logic([1, 2, 3], &[]));
+        l.manual = 1;
+        assert_eq!(run.after(250, &at(&l)), []);
+        assert!(!run.notifier.is_pending());
+        assert_eq!(run.after(20_000, &at(&l)), []);
+    }
+
+    #[test]
+    fn a_goal_picked_within_10_s_of_a_note_is_reported_only_if_it_comes_into_logic_later() {
+        let l = logic([1, 2], &[]);
+        for at_once in [true, false] {
+            let mut run = just_noted();
+            assert_eq!(run.after(1000, &at(&picked(98, at_once, &l))), []);
+            assert_eq!(run.after(1000, &at(&picked(98, true, &l))), []);
+            assert_eq!(run.after(7999, &at(&picked(98, true, &l))), []);
+            let notes = run.after(1, &at(&picked(98, true, &l)));
+            assert_eq!(is_goal_line(&notes), !at_once, "{notes:?}");
+        }
+    }
+
+    #[test]
+    fn muting_and_unmuting_within_10_s_of_a_note_drops_what_was_pending() {
+        // Unmuted at once, or once quiet.
+        for wait in [250, 3000] {
+            let mut run = just_noted();
+            let v = |ids: &[i64]| at(&with_goal(false, logic(ids.iter().copied(), &[])));
+            let three = v(&[1, 2, 3]);
+            assert_eq!(run.after(250, &three), []);
+            assert_eq!(run.after(250, &mute("Alice", three.clone())), []);
+            assert_eq!(run.after(wait, &mute("Alice", three.clone())), []);
+            // Its baseline moves without waiting for the gap.
+            assert_eq!(run.notifier.is_pending(), wait < 2000);
+            assert_eq!(run.after(250, &three), []);
+            assert!(!run.notifier.is_pending());
+            // The gap is still the one of the note that was shown.
+            assert_eq!(run.after(250, &v(&[1, 2, 3, 4, 5])), []);
+            assert_eq!(run.after(8999 - wait, &v(&[1, 2, 3, 4, 5])), []);
+            let notes = run.after(1, &v(&[1, 2, 3, 4, 5]));
+            assert_eq!(notes, [alices("2 new checks")]);
+        }
+    }
+
+    #[test]
+    fn a_type_switched_within_10_s_of_a_note_loses_only_its_line() {
+        let (before, after) = every_line(1);
+        for off in TYPES {
+            let mut run = run_from(&before);
+            // A first note, about a hint.
+            let lab = [hint("Lab")];
+            let noted = alice(LogicView::CaughtUp(before.clone()), &lab);
+            assert_eq!(run.after(0, &noted), []);
+            assert_eq!(run.after(2000, &noted).len(), 1);
+            let mut after = after.clone();
+            after[0].hints = Some(Arc::new(vec![hint("Lab"), hint("Cave")]));
+            assert_eq!(run.after(1000, &after), []);
+            run.types = without(&[off]);
+            assert_eq!(run.after(3000, &after), []);
+            run.types = without(&[]);
+            assert_eq!(run.after(250, &after), []);
+            assert_eq!(run.after(5749, &after), []);
+            assert_eq!(types_of(&run.after(1, &after)), all_but(off));
+            assert_eq!(run.settle(&after), []);
+        }
+    }
+
+    #[test]
+    fn a_reconnect_within_10_s_of_a_note_is_compared_once_quiet() {
+        let replay = |l| CaughtUp { epoch: 2, ..l };
+        let done = replay(with_goal(false, logic([1, 2, 3], &[SURF])));
+        let halfway = replay(with_goal(false, logic([1], &[])));
+        // Quiet within the gap, or after it.
+        let mut run = just_noted();
+        assert_eq!(run.after(250, &behind()), []);
+        assert_eq!(run.after(250, &at(&halfway)), []);
+        assert_eq!(run.after(250, &at(&done)), []);
+        assert_eq!(run.after(3000, &at(&done)), []);
+        assert_eq!(run.after(6249, &at(&done)), []);
+        assert_eq!(run.after(1, &at(&done)), [alices("Surf → 1 new check")]);
+        let mut run = just_noted();
+        assert_eq!(run.after(9000, &behind()), []);
+        assert_eq!(run.after(500, &at(&halfway)), []);
+        assert_eq!(run.after(499, &at(&done)), []);
+        assert_eq!(run.after(1999, &at(&done)), []);
+        assert_eq!(run.after(1, &at(&done)), [alices("Surf → 1 new check")]);
+
+        // Once quiet, it is a connection like any other for a pick or a click.
+        let reconnected = || {
+            let mut run = just_noted();
+            assert_eq!(run.after(250, &behind()), []);
+            assert_eq!(run.after(250, &at(&done)), []);
+            assert_eq!(run.after(2000, &at(&done)), []);
+            run
+        };
+        let mut run = reconnected();
+        assert_eq!(run.after(250, &at(&picked(98, false, &done))), []);
+        assert_eq!(run.after(250, &at(&picked(98, true, &done))), []);
+        let notes = run.after(7000, &at(&picked(98, true, &done)));
+        assert!(notes[0].body.starts_with("Goal in logic: "), "{notes:?}");
+        let mut run = reconnected();
+        let mut l = done.clone();
+        l.manual = 1;
+        assert_eq!(run.after(250, &at(&l)), [alices("Surf → 1 new check")]);
+        l.in_logic.insert(4);
+        assert_eq!(run.after(250, &at(&l)), []);
+        assert_eq!(run.after(10_000, &at(&l)), [alices("1 new check")]);
+    }
+
+    /// The hints can come so late that this run already had a note.
+    #[test]
+    fn a_summary_held_back_by_a_note_keeps_its_title() {
+        let mut run = run_from(&logic([1], &[])).restart();
+        let unread = |l: &CaughtUp| {
+            let mut v = at(l);
+            v[0].hints = None;
+            v
+        };
+        assert_eq!(run.after(0, &unread(&logic([1], &[]))), []);
+        assert_eq!(run.after(60_000, &unread(&logic([1], &[]))), []);
+        let l = logic([1, 2], &[]);
+        assert_eq!(run.after(0, &unread(&l)), []);
+        assert_eq!(run.after(2000, &unread(&l)), [alices("1 new check")]);
+        let read = alice(LogicView::CaughtUp(l), &[hint("Cave")]);
+        assert_eq!(run.after(1000, &read), []);
+        assert_eq!(run.after(5000, &read), []);
+        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        assert_eq!(run.after(4000, &read), [since("Alice", body)]);
+    }
+
+    #[test]
+    fn a_live_hint_of_a_slot_without_a_pack_is_not_about_last_time() {
+        let mut before = Run::new(Locale::En);
+        before.settle(&[hinted("Alice", &[])]);
+        // The watcher only looks again while something is pending.
+        let mut run = before.restart();
+        assert_eq!(run.after(0, &[hinted("Alice", &[])]), []);
+        assert!(run.notifier.is_pending());
+        assert_eq!(run.after(2000, &[hinted("Alice", &[])]), []);
+        assert!(!run.notifier.is_pending());
+        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        assert_eq!(
+            run.settle(&[hinted("Alice", &[hint("Cave")])]),
+            [alices(body)]
+        );
+
+        // It looks for 60 s at most: whatever the hints, the types or the mute.
+        for off in [
+            &[][..],
+            &["hint"],
+            &["unlocked", "unstuck", "goal_achievable"],
+        ] {
+            for v in [behind(), mute("Alice", behind()), offline()] {
+                let mut run = before.restart();
+                run.types = without(off);
+                assert_eq!(run.after(0, &v), []);
+                assert_eq!(run.after(60_000, &v), []);
+                assert!(!run.notifier.is_pending());
+            }
+        }
+    }
+
+    #[test]
+    fn hints_turned_on_again_without_a_pack_are_news_from_then_on() {
+        let v = |rows: &[HintRow]| [hinted("Alice", rows)];
+        let mut run = Run::new(Locale::En);
+        assert_eq!(run.settle(&v(&[])), []);
+        run.types = without(&["hint"]);
+        assert_eq!(run.settle(&v(&[hint("Lab")])), []);
+        run.types = without(&[]);
+        assert_eq!(run.settle(&v(&[hint("Lab")])), []);
+        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let after = v(&[hint("Lab"), hint("Cave")]);
+        assert_eq!(run.settle(&after), [alices(body)]);
+        assert_eq!(run.settle(&after), []);
     }
 
     /// A file format: a change here needs a new version of the file.

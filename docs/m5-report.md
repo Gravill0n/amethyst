@@ -72,7 +72,8 @@ A state saved before the fix can announce such a goal once more at the next star
 ## Behaviour worth knowing
 
 - **Timing.** A toast waits for 2 s without changes, 10 s at most. After a reconnect the
-  logic waits for its 2 s of quiet, however long the replay takes.
+  logic waits for its 2 s of quiet, however long the replay takes. Two toasts of one slot,
+  or two for goals, are at least 10 s apart, except after a manual click.
 - **Launch summary.** It also runs after a room switch, a room edit and a port refresh. A
   slot waits up to 60 s for its hints and its pack, and what comes later has its own toast.
 - **When it stays silent on purpose.** A pack with another variant or version, or other
