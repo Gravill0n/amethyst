@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::ap::datapackage::GameNames;
 use crate::ap::slot::HintRow;
 use crate::room::{CLIENT_GOAL, CaughtUp, LogicView, SlotView, hint_key};
 
@@ -183,7 +182,7 @@ impl Notifier {
         let same_connection = current.is_some_and(|l| base.is_some_and(|b| b.epoch == l.epoch));
         let pending = current.filter(|_| !clicked).or(slot.last.as_ref());
         let logic_lines = match (base, pending) {
-            (Some(base), Some(pending)) => logic_lines(locale, &v.names, base, pending),
+            (Some(base), Some(pending)) => logic_lines(locale, v, base, pending),
             _ => Vec::new(),
         };
         let hint_line = hint_line(locale, slot.hints.as_deref(), v.hints.as_deref());
@@ -254,14 +253,9 @@ impl Notifier {
     }
 }
 
-/// The lines about what `now` has that `before` had not: "No longer stuck", then the new checks. None
-/// when the server lost progress in between.
-fn logic_lines(
-    locale: Locale,
-    names: &GameNames,
-    before: &CaughtUp,
-    now: &CaughtUp,
-) -> Vec<String> {
+/// The lines about what `now` has that `before` had not: "No longer stuck", then the goal, then the
+/// new checks. None when the server lost progress in between.
+fn logic_lines(locale: Locale, view: &SlotView, before: &CaughtUp, now: &CaughtUp) -> Vec<String> {
     let mut lines = Vec::new();
     let Some(items) = now.items.get(before.items.len()..) else {
         return lines;
@@ -272,6 +266,16 @@ fn logic_lines(
     if before.stuck && !now.in_logic.is_empty() {
         lines.push(text(locale, "notify_unstuck", &[]));
     }
+    // Another goal than before is not news.
+    if let (Some(was), Some(goal)) = (before.goal, now.goal)
+        && was.location == goal.location
+        && !was.in_logic
+        && goal.in_logic
+        && view.goal_status != Some(CLIENT_GOAL)
+    {
+        let name = view.names.location_name(goal.location);
+        lines.push(text(locale, "notify_goal_in_logic", &[("goal", &name)]));
+    }
     let checks = match now.in_logic.difference(&before.in_logic).count() {
         0 => return lines,
         1 => text(locale, "notify_checks_one", &[]),
@@ -281,7 +285,7 @@ fn logic_lines(
         [] => checks,
         [first, rest @ ..] => {
             let cause = if rest.iter().all(|id| id == first) {
-                clean(&names.item_name(*first))
+                clean(&view.names.item_name(*first))
             } else {
                 text(
                     locale,
@@ -324,6 +328,33 @@ fn hint_line(
             "notify_hint_many",
             &[("count", &new.len().to_string())],
         )),
+    }
+}
+
+/// The location of the goal that `slot_data` gives a slot of `game`, for the goals checked against
+/// a pack and its game's data package. None for any other.
+pub fn known_goal(game: &str, slot_data: &Value) -> Option<&'static str> {
+    match game {
+        // Emerald pack 2.1.1, scripts/autotracking/setting_mapping.lua:3-11 (`goal`) and
+        // location_mapping.lua:177, 214 and 30. Goal 3, the Legendary Hunt, has no location.
+        "Pokemon Emerald" => match slot_data["goal"].as_i64()? {
+            0 => Some("Ever Grande City - Champion Wallace"),
+            1 => Some("Meteor Falls 1F - Rival Steven"),
+            2 => Some("Petalburg Gym - Leader Norman"),
+            _ => None,
+        },
+        // Platinum pack 2.2.1, items/settings.json:526-537 (stage 0 of `opt_goal`, which
+        // option_mapping.lua:25 sets from `goal`) and location_mapping.lua:946.
+        "Pokemon Platinum" => {
+            (slot_data["goal"] == 0).then_some("Pokemon League - Champion Cynthia")
+        }
+        // Celeste pack 2.1.3, scripts/autotracking/ap_mapping/slot_data_mapping.lua:4-17 and
+        // scripts/logic/item_locations.lua:166-169. With `lock_goal_area` off, the pack leaves the
+        // strawberries the goal needs out of its level (scripts/logic/logic.lua:94-97).
+        "Celeste (Open World)" => (slot_data["goal_area"] == "7a"
+            && slot_data["lock_goal_area"] == 1)
+            .then_some("The Summit A - Level Clear"),
+        _ => None,
     }
 }
 
@@ -404,15 +435,17 @@ fn fill(template: &str, args: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ap::datapackage::DataPackageCache;
+    use crate::ap::datapackage::{DataPackageCache, GameNames};
     use crate::ap::protocol::GameData;
+    use crate::room::Goal;
+    use serde_json::json;
     use std::collections::BTreeSet;
 
     fn names() -> GameNames {
         let ids = [("Potion", 13), ("Surf", 21), ("Cut", 22)];
         let game = GameData {
             item_name_to_id: ids.map(|(n, id)| (n.to_owned(), id)).into(),
-            location_name_to_id: Default::default(),
+            location_name_to_id: [("Hall & Fame".to_owned(), HALL)].into(),
             checksum: "c1".into(),
         };
         let mut cache = DataPackageCache::new("");
@@ -758,6 +791,7 @@ mod tests {
         assert_eq!(titles(run.after(1500, &v(&one, &one))), ["Bob"]);
     }
 
+    const HALL: i64 = 99;
     const POTION: i64 = 13;
     const SURF: i64 = 21;
     const CUT: i64 = 22;
@@ -772,6 +806,18 @@ mod tests {
             items: Arc::new(items.to_vec()),
             checked: 10,
             manual: 0,
+            goal: None,
+        }
+    }
+
+    /// `logic` with the Hall & Fame as the slot's goal.
+    fn with_goal(in_logic: bool, logic: CaughtUp) -> CaughtUp {
+        CaughtUp {
+            goal: Some(Goal {
+                location: HALL,
+                in_logic,
+            }),
+            ..logic
         }
     }
 
@@ -1095,6 +1141,156 @@ mod tests {
             // The next change is compared with the new state.
             lost.in_logic.insert(9);
             assert_eq!(run.settle(&at(&lost)), [alices("1 new check")]);
+        }
+    }
+
+    #[test]
+    fn a_goal_that_comes_into_logic_gives_one_line_after_no_longer_stuck() {
+        let amp = if cfg!(target_os = "linux") {
+            "&amp;"
+        } else {
+            "&"
+        };
+        for (locale, body) in [
+            (
+                Locale::En,
+                format!("No longer stuck\nGoal in logic: Hall {amp} Fame\nSurf → 2 new checks"),
+            ),
+            (
+                Locale::Fr,
+                format!(
+                    "N'est plus bloqué\nObjectif en logique : Hall {amp} Fame\n\
+                     Surf → 2 nouvelles vérifications"
+                ),
+            ),
+        ] {
+            let mut run = Run::new(locale);
+            assert_eq!(run.settle(&at(&with_goal(false, logic([], &[])))), []);
+            let after = at(&with_goal(true, logic([1, 2], &[SURF])));
+            assert_eq!(run.settle(&after), [alices(&body)]);
+            assert_eq!(run.settle(&after), [], "reported once");
+        }
+    }
+
+    /// The goal is not one of the slot's locations here: nothing else changes with it.
+    #[test]
+    fn a_goal_outside_the_slots_locations_is_reported_alone() {
+        let mut run = run_from(&with_goal(false, logic([1], &[])));
+        let after = at(&with_goal(true, logic([1], &[SURF])));
+        let [note] = &run.settle(&after)[..] else {
+            panic!("not one note");
+        };
+        assert!(note.body.starts_with("Goal in logic: ") && !note.body.contains('\n'));
+    }
+
+    #[test]
+    fn a_goal_in_logic_gives_no_line_when_it_is_not_news() {
+        let off = with_goal(false, logic([1], &[]));
+        let on = with_goal(true, logic([1], &[]));
+        let mut run = run_from(&on);
+        assert_eq!(run.settle(&at(&on)), [], "in logic at first connect");
+        // Checked, then the slot reconnects.
+        assert_eq!(run.settle(&at(&off)), [], "cleared");
+
+        let mut clicked = on.clone();
+        clicked.manual = 1;
+        assert_eq!(run_from(&off).settle(&at(&clicked)), [], "a click");
+
+        let other = CaughtUp {
+            goal: Some(Goal {
+                location: 98,
+                in_logic: false,
+            }),
+            ..on.clone()
+        };
+        assert_eq!(run_from(&other).settle(&at(&on)), [], "another goal");
+        assert_eq!(
+            run_from(&logic([1], &[])).settle(&at(&on)),
+            [],
+            "a goal known only now"
+        );
+    }
+
+    #[test]
+    fn a_goal_already_reached_is_not_reported_in_logic() {
+        let done = |l: &CaughtUp| {
+            let mut v = at(l);
+            v[0].goal_status = Some(CLIENT_GOAL);
+            v
+        };
+        let mut run = Run::new(Locale::En);
+        assert_eq!(run.settle(&done(&with_goal(false, logic([1], &[])))), []);
+        assert_eq!(run.settle(&done(&with_goal(true, logic([1], &[])))), []);
+    }
+
+    #[test]
+    fn an_uneventful_reconnect_does_not_report_the_goal_again() {
+        let mut run = run_from(&with_goal(true, logic([1], &[SURF])));
+        assert_eq!(run.after(0, &behind()), []);
+        let replay = |l| CaughtUp { epoch: 2, ..l };
+        let halfway = replay(with_goal(false, logic([], &[])));
+        assert_eq!(run.after(5000, &at(&halfway)), []);
+        let done = replay(with_goal(true, logic([1], &[SURF])));
+        assert_eq!(run.settle(&at(&done)), []);
+    }
+
+    #[test]
+    fn a_goal_is_known_only_from_the_values_seen_in_the_packs() {
+        let (emerald, platinum) = ("Pokemon Emerald", "Pokemon Platinum");
+        let celeste = "Celeste (Open World)";
+        for (game, slot_data, goal) in [
+            (
+                emerald,
+                json!({"goal": 1}),
+                Some("Meteor Falls 1F - Rival Steven"),
+            ),
+            (
+                emerald,
+                json!({"goal": 2}),
+                Some("Petalburg Gym - Leader Norman"),
+            ),
+            (emerald, json!({"goal": 3}), None),
+            (emerald, json!({"goal": -1}), None),
+            (emerald, json!({"goal": "0"}), None),
+            (emerald, json!({}), None),
+            (emerald, Value::Null, None),
+            (emerald, json!([0]), None),
+            (platinum, json!({"goal": 1}), None),
+            (
+                celeste,
+                json!({"goal_area": "7a", "lock_goal_area": 0}),
+                None,
+            ),
+            (celeste, json!({"goal_area": "7a"}), None),
+            (
+                celeste,
+                json!({"goal_area": "9a", "lock_goal_area": 1}),
+                None,
+            ),
+            ("Pokemon FireRed and LeafGreen", json!({"goal": 0}), None),
+        ] {
+            assert_eq!(known_goal(game, &slot_data), goal, "{game} {slot_data}");
+        }
+    }
+
+    /// `tests/parity_emerald.rs` checks the same levels against PopTracker's.
+    #[test]
+    #[ignore = "needs AMETHYST_EMERALD_PACK"]
+    fn emeralds_goal_comes_into_logic_between_mid_and_near_goal() {
+        use crate::engine::PackEngine;
+        use crate::pack::{Pack, rules::AccessibilityLevel};
+        let pack = std::env::var_os("AMETHYST_EMERALD_PACK").expect("set AMETHYST_EMERALD_PACK");
+        let fixtures =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/emerald");
+        let read = |file: &str| std::fs::read_to_string(fixtures.join(file)).unwrap();
+        for (point, in_logic) in [("mid", false), ("near_goal", true)] {
+            let goal = crate::ap::slot::tests::recorded("emerald", point).goal;
+            let engine = PackEngine::load(Pack::open(pack.as_ref()).unwrap()).unwrap();
+            let frames = read(&format!("{point}.jsonl"));
+            crate::dump::replay(&engine, &frames, &read("datapackage.json"), "".as_ref()).unwrap();
+            engine.settle();
+            let level = crate::logic::location_levels(&engine).unwrap()[&goal.unwrap()];
+            assert_eq!(level == AccessibilityLevel::Normal, in_logic, "{point}");
         }
     }
 

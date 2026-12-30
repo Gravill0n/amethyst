@@ -184,8 +184,8 @@ pub struct SlotView {
     pub goal_status: Option<i64>,
     /// Your slot's hints; None until its first list is read, and for the others'.
     pub hints: Option<Arc<Vec<HintRow>>>,
-    /// Names the ids of [`CaughtUp::items`]. Empty until your slot first connects, and for the
-    /// others'.
+    /// Names the ids of [`CaughtUp::items`] and [`CaughtUp::goal`]. Empty until your slot first
+    /// connects, and for the others'.
     pub names: GameNames,
     pub logic: LogicView,
 }
@@ -216,6 +216,17 @@ pub struct CaughtUp {
     pub manual: u64,
     /// See [`is_stuck`].
     pub stuck: bool,
+    /// None when the slot's goal is not known.
+    pub goal: Option<Goal>,
+}
+
+/// The location of a slot's goal, as the notifications compare it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Goal {
+    pub location: i64,
+    /// Whether the pack's level for it is `Normal`, even when the slot doesn't contain it. False
+    /// once it is cleared, and without a level.
+    pub in_logic: bool,
 }
 
 /// The locations of `missing` whose best section level is `Normal`.
@@ -862,6 +873,11 @@ impl RoomRunner {
             checked: st.checked,
             manual: seen.manual,
             stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
+            goal: st.goal.map(|location| Goal {
+                location,
+                in_logic: report.location_levels.get(&location)
+                    == Some(&AccessibilityLevel::Normal),
+            }),
         })
     }
 
@@ -1539,7 +1555,14 @@ pub(crate) mod tests {
         let report = logic::LogicReport {
             state: LogicState::Ready,
             location_levels: Arc::new(
-                [(3, Normal), (4, SequenceBreak), (5, Normal), (7, Normal)].into(),
+                [
+                    (3, Normal),
+                    (4, SequenceBreak),
+                    (5, Normal),
+                    (7, Normal),
+                    (8, Cleared),
+                ]
+                .into(),
             ),
             errors: Arc::default(),
             error_total: 0,
@@ -1578,6 +1601,7 @@ pub(crate) mod tests {
             checked: 1,
             manual: 5,
             stuck: false,
+            goal: Option::None,
         });
         assert_eq!(view(&caught_up), ready);
         let Some(SlotLogic::Ready { in_logic, .. }) = runner.snapshot().slots[0].logic else {
@@ -1590,6 +1614,18 @@ pub(crate) mod tests {
             ..caught_up.clone()
         };
         assert!(matches!(view(&stuck), LogicView::CaughtUp(l) if l.stuck && l.in_logic.is_empty()));
+
+        // 3 is missing and in logic, 7 is in logic but not in the slot, 8 is cleared, 9 has no level.
+        for (location, in_logic) in [(3, true), (7, true), (4, false), (8, false), (9, false)] {
+            let st = SlotStatus {
+                goal: Some(location),
+                ..caught_up.clone()
+            };
+            let LogicView::CaughtUp(l) = view(&st) else {
+                panic!("not caught up");
+            };
+            assert_eq!(l.goal, Some(Goal { location, in_logic }));
+        }
 
         let reconnecting = ConnState::Reconnecting {
             attempt: 0,
@@ -1715,6 +1751,7 @@ pub(crate) mod tests {
                 checked: 2,
                 manual: 0,
                 stuck: false,
+                goal: None,
             })
         );
         runner.stop();
