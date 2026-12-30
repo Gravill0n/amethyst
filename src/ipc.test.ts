@@ -1,4 +1,4 @@
-import { clearMocks, mockConvertFileSrc, mockIPC } from "@tauri-apps/api/mocks";
+import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
 	activateRoom,
@@ -6,8 +6,6 @@ import {
 	ChatEvent,
 	ChatPart,
 	chooseArchipelago,
-	clickItem,
-	clickSection,
 	deleteRoom,
 	disconnectRoom,
 	getChat,
@@ -15,8 +13,6 @@ import {
 	getLogicSetup,
 	getNotifyTypes,
 	getOverview,
-	getPackState,
-	getPackUi,
 	getRoom,
 	getSlot,
 	HintError,
@@ -24,18 +20,12 @@ import {
 	HintRow,
 	LogicSetup,
 	LogicSetupError,
-	listPacks,
 	listRooms,
 	NotifyTypes,
 	Overview,
 	onChat,
 	onOverview,
-	PackChoice,
-	PackInfo,
-	PackState,
-	PackUi,
 	ProbeError,
-	packImageUrl,
 	probeRoom,
 	RoomEdit,
 	RoomPage,
@@ -43,7 +33,6 @@ import {
 	RoomSummary,
 	RoomsState,
 	requestHint,
-	resetOverrides,
 	resolveRoomPage,
 	SaveError,
 	SayError,
@@ -54,16 +43,13 @@ import {
 	sendChat,
 	setLocale,
 	setNotifyTypes,
-	setSlotGoal,
 	setSlotMuted,
-	setSlotPack,
 	setUpHelper,
 	type UpdateRoomInput,
 	updateRoom,
 	WebTrackerError,
 } from "./ipc.ts";
 import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
-import { mockPackImage } from "./mock/pack.ts";
 
 // mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
 beforeAll(() => {
@@ -188,11 +174,8 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		game: "G",
 		logic: { kind: "NoPack", detail: { errors: 1 } },
 		pack: { uid: "u", name: "Mini", version: "1.0", variant: "ap" },
-		choice: { kind: "Pack", detail: { uid: "u", variant: "ap" } },
 		muted: true,
-		goal: { location: "Cave", picked: true, level: null },
 		pack_dirs: ["/packs"],
-		errors: ["e"],
 		items: [{ name: "Potion", count: 2 }],
 		missing: [
 			{ id: 3, name: "Cave", level: "SequenceBreak" },
@@ -200,9 +183,6 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
-	expect(SlotDetail.parse({ ...detail, goal: null }).goal).toBeNull();
-	for (const choice of [{ kind: "Auto" }, { kind: "None" }])
-		expect(PackChoice.parse(choice)).toEqual(choice);
 	for (const level of [
 		"None",
 		"Partial",
@@ -214,16 +194,6 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		expect(SlotDetail.shape.missing.element.shape.level.parse(level)).toBe(
 			level,
 		);
-	// Plan's list_packs contract (the Rust command comes with Task 25).
-	expect(
-		PackInfo.parse({
-			uid: "u",
-			name: "Mini",
-			game_name: "G",
-			version: "1.0",
-			variants: [{ uid: "ap", display_name: "Map" }],
-		}).variants[0].display_name,
-	).toBe("Map");
 });
 
 test("logic and slot detail schemas reject wrong kinds", () => {
@@ -239,8 +209,6 @@ test("logic and slot detail schemas reject wrong kinds", () => {
 	expect(SlotLogic.safeParse({ kind: "Failed" }).success).toBe(false);
 	const { logic: _, ...noLogic } = row;
 	expect(SlotRow.safeParse(noLogic).success).toBe(false);
-	expect(PackChoice.safeParse({ kind: "Pack" }).success).toBe(false);
-	expect(PackChoice.safeParse("auto").success).toBe(false);
 	expect(
 		SlotDetail.shape.missing.element.shape.level.safeParse("Bogus").success,
 	).toBe(false);
@@ -276,7 +244,6 @@ test("mock logic: Ready grows with ticks, NoPack, others null", async () => {
 		uid: "ap_emerald",
 		variant: "standard",
 	});
-	expect(emerald.choice).toEqual({ kind: "Auto" });
 	// The count is the missing locations at Normal, and every level shows up.
 	const levels = emerald.missing.map((x) => x.level);
 	expect(levels.filter((l) => l === "Normal")).toHaveLength(
@@ -314,112 +281,35 @@ test("mockLogic=Loading|Failed sets the first slot's logic", async () => {
 		);
 		expect(d.logic.kind).toBe(kind);
 		expect(d.pack?.uid).toBe("ap_emerald");
-		if (d.logic.kind === "Failed") expect(d.errors).toContain(d.logic.detail);
 	}
 });
 
-test("mock set_slot_pack saves the choice and restarts the room", async () => {
-	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
-	const packs = PackInfo.array().parse(await mock.handle("list_packs", {}));
-	expect(packs.length).toBeGreaterThan(1);
-	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
-	const slot = async (name: string) =>
-		SlotDetail.parse(await mock.handle("get_slot", { name }));
-
-	await mock.handle("set_slot_pack", {
-		name: "Gravi_Emerald",
-		choice: { kind: "None" },
-	});
-	const none = await slot("Gravi_Emerald");
-	expect(none.choice).toEqual({ kind: "None" });
-	expect(none.logic).toEqual({ kind: "NoPack", detail: { errors: 0 } });
-	expect(none.pack).toBeNull();
-	expect(Overview.parse(mock.tick()).runner).toBe(runner + 1);
-	expect(ChatEntry.array().parse(await mock.handle("get_chat", {}))).toEqual([
-		expect.objectContaining({ id: 0 }),
-	]);
-
-	const emerald = packs.find((p) => p.uid === "ap_emerald");
-	const variant = emerald?.variants[1].uid;
-	await mock.handle("set_slot_pack", {
-		name: "Gravi_Zelda",
-		choice: { kind: "Pack", detail: { uid: "ap_emerald", variant } },
-	});
-	const zelda = await slot("Gravi_Zelda");
-	expect(zelda.pack).toMatchObject({ uid: "ap_emerald", variant });
-	expect(zelda.logic.kind).toBe("Ready");
-
-	await mock.handle("set_slot_pack", {
-		name: "Gravi_Emerald",
-		choice: { kind: "Auto" },
-	});
-	expect((await slot("Gravi_Emerald")).pack?.uid).toBe("ap_emerald");
-	expect(Overview.parse(mock.tick()).runner).toBe(runner + 3);
-
-	expect(
-		await mock
-			.handle("set_slot_pack", { name: "Ash", choice: { kind: "Auto" } })
-			.catch((e) => e),
-	).toBeTypeOf("string");
-});
-
-test("mock set_slot_muted and set_slot_goal check like Rust and survive a reload", async () => {
+test("mock set_slot_muted checks like Rust and survives a reload", async () => {
 	const state = seedMock(new URLSearchParams("mockRooms=1&mockActive=1"));
 	const mock = createMock(new URLSearchParams(), state);
-	const slot = async (name: string, m = mock) => {
-		const d = SlotDetail.parse(await m.handle("get_slot", { name }));
-		return { muted: d.muted, goal: d.goal };
-	};
+	const muted = async (name: string, m = mock) =>
+		SlotDetail.parse(await m.handle("get_slot", { name })).muted;
 	const mute = (name: string, muted: boolean) =>
 		mock.handle("set_slot_muted", { name, muted }).catch((e) => e);
-	const pick = (name: string, location: string | null) =>
-		mock.handle("set_slot_goal", { name, location }).catch((e) => e);
 	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
 
-	const known = {
-		location: "Ever Grande City - Champion Wallace",
-		picked: false,
-		level: "None",
-	};
-	expect(await slot("Gravi_Emerald")).toEqual({ muted: false, goal: known });
-	expect(await slot("Gravi_Zelda")).toEqual({ muted: false, goal: null });
-
+	expect(await muted("Gravi_Emerald")).toBe(false);
 	expect(await mute("Gravi_Emerald", true)).toBeNull();
-	expect(await pick("Gravi_Emerald", "Granite Cave - Item 1")).toBeNull();
-	// No level: the slot has no pack.
-	expect(await pick("Gravi_Zelda", "Sanctuary")).toBeNull();
-	const emerald = {
-		muted: true,
-		goal: { location: "Granite Cave - Item 1", picked: true, level: "Normal" },
-	};
-	const zelda = {
-		muted: false,
-		goal: { location: "Sanctuary", picked: true, level: null },
-	};
 	// No restart.
 	expect(Overview.parse(mock.tick()).runner).toBe(runner);
-
 	expect(await mute("Ash", true)).toBe("unknown slot Ash");
-	expect(await pick("Ash", null)).toBe("unknown slot Ash");
-	for (const location of ["Sanctuary", "granite cave - item 1", "Surf", ""])
-		expect(await pick("Gravi_Emerald", location)).toBe(
-			`unknown location ${location}`,
-		);
-	expect(await slot("Gravi_Emerald")).toEqual(emerald);
-	expect(await slot("Gravi_Zelda")).toEqual(zelda);
+	expect(await muted("Gravi_Emerald")).toBe(true);
+	expect(await muted("Gravi_Zelda")).toBe(false);
 
 	const reloaded = createMock(
 		new URLSearchParams(),
 		JSON.parse(JSON.stringify(state)),
 	);
-	expect(await slot("Gravi_Emerald", reloaded)).toEqual(emerald);
-	expect(await slot("Gravi_Zelda", reloaded)).toEqual(zelda);
+	expect(await muted("Gravi_Emerald", reloaded)).toBe(true);
+	expect(await muted("Gravi_Zelda", reloaded)).toBe(false);
 
-	expect(await pick("Gravi_Emerald", null)).toBeNull();
-	expect(await slot("Gravi_Emerald")).toEqual({ muted: true, goal: known });
 	await mock.handle("disconnect_room", {});
 	expect(await mute("Gravi_Emerald", false)).toBe("no active room");
-	expect(await pick("Gravi_Emerald", null)).toBe("no active room");
 });
 
 test("ChatPart rejects a part without text", () => {
@@ -830,7 +720,7 @@ test("wrappers call the documented commands", async () => {
 	expect(calls[9][1]).toEqual({ url: "https://h/room/x" });
 });
 
-test("slot and pack wrappers call get_slot, list_packs and set_slot_pack", async () => {
+test("getSlot calls get_slot, null for others' slots", async () => {
 	const calls: [string, unknown][] = [];
 	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
 	mockIPC((cmd, args) => {
@@ -839,17 +729,13 @@ test("slot and pack wrappers call get_slot, list_packs and set_slot_pack", async
 	});
 	expect((await getSlot("Gravi_Emerald"))?.logic.kind).toBe("Ready");
 	expect(await getSlot("Ash")).toBeNull();
-	expect((await listPacks()).map((p) => p.uid)).toContain("ap_emerald");
-	await setSlotPack("Gravi_Emerald", { kind: "None" });
 	expect(calls).toEqual([
 		["get_slot", { name: "Gravi_Emerald" }],
 		["get_slot", { name: "Ash" }],
-		["list_packs", {}],
-		["set_slot_pack", { name: "Gravi_Emerald", choice: { kind: "None" } }],
 	]);
 });
 
-test("setSlotMuted and setSlotGoal send their arguments and reject when the command fails", async () => {
+test("setSlotMuted sends its arguments and rejects when the command fails", async () => {
 	const calls: [string, unknown][] = [];
 	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
 	mockIPC((cmd, args) => {
@@ -858,13 +744,7 @@ test("setSlotMuted and setSlotGoal send their arguments and reject when the comm
 	});
 	const name = "Gravi_Emerald";
 	await setSlotMuted(name, true);
-	await setSlotGoal(name, "Route 104 - Item 1");
-	await setSlotGoal(name, null);
-	expect(calls).toEqual([
-		["set_slot_muted", { name, muted: true }],
-		["set_slot_goal", { name, location: "Route 104 - Item 1" }],
-		["set_slot_goal", { name, location: null }],
-	]);
+	expect(calls).toEqual([["set_slot_muted", { name, muted: true }]]);
 
 	const failing = createMock(
 		new URLSearchParams("mockRooms=1&mockActive=1&mockSetPrefsError=1"),
@@ -873,9 +753,6 @@ test("setSlotMuted and setSlotGoal send their arguments and reject when the comm
 	const before = await getSlot(name);
 	await expect(setSlotMuted(name, true)).rejects.toBe(
 		"mock: set_slot_muted failed",
-	);
-	await expect(setSlotGoal(name, "Route 104 - Item 1")).rejects.toBe(
-		"mock: set_slot_goal failed",
 	);
 	expect(await getSlot(name)).toEqual(before);
 });
@@ -1250,206 +1127,6 @@ test("mock update_room of the active room restarts it: new runner, chat from id 
 	expect(o.runner).toBe(runner + 1);
 	const chat = ChatEntry.array().parse(await mock.handle("get_chat", {}));
 	expect(chat.map((e) => e.id)).toEqual([0]);
-});
-
-// The JSON of room.rs `pack_ipc_shapes_match_the_contract`.
-const packUi = {
-	rev: 1,
-	root: "tracker_default",
-	settings: null,
-	layouts: { tracker_default: { type: "array" } },
-	smooth: { items: true, maps: false },
-	disabled_filter: "greyscale, dim",
-	maps: {
-		world: {
-			img: "images/w.png",
-			location_size: 16,
-			location_border_thickness: 2,
-			location_shape: "diamond",
-		},
-	},
-	pins: {
-		world: [
-			{ location: "Map/Hut", x: 1, y: 2, size: 16, border: 2, shape: null },
-		],
-	},
-	locations: {
-		"Map/Hut": {
-			name: "Hut",
-			sections: [
-				{
-					name: "Bed",
-					count: 1,
-					hosted: ["sword"],
-					img: null,
-					opened_img: "images/o.png",
-					overlay_bg: null,
-					real: 3,
-				},
-			],
-		},
-	},
-};
-const packState = {
-	rev: 2,
-	ui_rev: 1,
-	items: {
-		sword: {
-			name: "Sword",
-			icon: "images/s.png:@disabled",
-			overlay: "2",
-			overlay_color: "#dcdcdc",
-			overlay_bg: "",
-			overlay_align: "right",
-			overlay_font_size: 0,
-			overridden: true,
-		},
-	},
-	sections: [[1, 2, true, 0, 2]],
-	pins: { world: [[3, 1]] },
-	overrides: 1,
-	hints: [{ seq: 4, name: "ActivateTab", value: "Cave" }],
-};
-
-test("PackUi and PackState parse Rust's samples and reject malformed ones", () => {
-	expect(PackUi.parse(packUi)).toEqual(packUi);
-	expect(PackState.parse(packState)).toEqual(packState);
-	const bad = (schema: typeof PackUi | typeof PackState, v: unknown) =>
-		expect(schema.safeParse(v).success).toBe(false);
-	const loc = packUi.locations["Map/Hut"];
-	bad(PackUi, { ...packUi, smooth: undefined });
-	bad(PackUi, { ...packUi, disabled_filter: null });
-	bad(PackUi, {
-		...packUi,
-		maps: { world: { ...packUi.maps.world, location_shape: "circle" } },
-	});
-	bad(PackUi, {
-		...packUi,
-		locations: {
-			"Map/Hut": { ...loc, sections: [{ ...loc.sections[0], real: "3" }] },
-		},
-	});
-	bad(PackState, { ...packState, sections: [[1, 2, true, 0]] });
-	bad(PackState, { ...packState, pins: { world: [[3, 1.5]] } });
-	bad(PackState, {
-		...packState,
-		items: { sword: { ...packState.items.sword, overlay_align: "top" } },
-	});
-	bad(PackState, { ...packState, hints: [{ seq: 1, name: "reset" }] });
-	bad(PackState, { ...packState, hints: undefined });
-});
-
-test("pack wrappers send the contract's commands and parse the replies", async () => {
-	const calls: [string, unknown][] = [];
-	mockIPC((cmd, args) => {
-		calls.push([cmd, args]);
-		if (cmd === "get_pack_ui") return packUi;
-		if (cmd === "get_pack_state")
-			return args && "since" in args && args.since === 2 ? null : packState;
-		return null;
-	});
-	expect(await getPackUi("P1")).toEqual(packUi);
-	expect(await getPackState("P1", null)).toEqual(packState);
-	expect(await getPackState("P1", 2)).toBeNull();
-	await clickItem("P1", "sword", "Middle");
-	await clickSection("P1", "Map/Hut", 0, "Right");
-	await resetOverrides("P1");
-	expect(calls).toEqual([
-		["get_pack_ui", { name: "P1" }],
-		["get_pack_state", { name: "P1", since: null }],
-		["get_pack_state", { name: "P1", since: 2 }],
-		["click_item", { name: "P1", code: "sword", button: "Middle" }],
-		[
-			"click_section",
-			{ name: "P1", location: "Map/Hut", section: 0, button: "Right" },
-		],
-		["reset_overrides", { name: "P1" }],
-	]);
-	mockIPC(() => {
-		throw "no pack";
-	});
-	await expect(getPackUi("P1")).rejects.toBe("no pack");
-});
-
-test("packImageUrl goes through convertFileSrc with the pack scheme", () => {
-	mockConvertFileSrc("linux");
-	expect(packImageUrl(3, "P1", "images/a.png")).toBe(
-		"pack://localhost/3%2FP1%2Fimages%2Fa.png",
-	);
-	// The slot is encoded twice, so its "/" can't split the path (decoded twice in Rust).
-	expect(packImageUrl(3, "Al/ice é", "/images/a b.png")).toBe(
-		"pack://localhost/3%2FAl%252Fice%2520%25C3%25A9%2F%2Fimages%2Fa%20b.png",
-	);
-	mockConvertFileSrc("windows");
-	expect(packImageUrl(3, "a/b", "x.png")).toBe(
-		"http://pack.localhost/3%2Fa%252Fb%2Fx.png",
-	);
-	expect(mockPackImage("3/P1//images/maps/overworld.png")).toMatch(
-		/^data:image\/svg\+xml,/,
-	);
-});
-
-test("mock pack: valid UI and state, since, clicks, overrides, reset and hints", async () => {
-	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
-	const name = { name: "Gravi_Emerald" };
-	const ui = PackUi.parse(await mock.handle("get_pack_ui", name));
-	const state = async (since: number | null = null) =>
-		PackState.nullable().parse(
-			await mock.handle("get_pack_state", { ...name, since }),
-		);
-	const s0 = await state();
-	expect(s0?.ui_rev).toBe(ui.rev);
-	expect(Object.keys(ui.pins).map((m) => s0?.pins[m].length)).toEqual(
-		Object.values(ui.pins).map((p) => p.length),
-	);
-	expect(await state(s0?.rev)).toBeNull();
-
-	await mock.handle("click_item", { ...name, code: "lamp", button: "Left" });
-	const s1 = await state(s0?.rev);
-	expect(s1?.items.lamp).toMatchObject({
-		icon: "images/items/lamp.png",
-		overridden: true,
-	});
-	expect(s1?.overrides).toBe(1);
-	// The lantern puts the cave chest in logic: its pin turns from None (2) to Normal (1).
-	expect([s0?.pins.cave[0][0], s1?.pins.cave[0][0]]).toEqual([2, 1]);
-
-	// The Tower's ref section clears the Depths chest it points at.
-	const ref = ui.locations["Overworld/Tower"].sections[0].real;
-	expect(ref).toBe(ui.locations["Cave/Depths"].sections[0].real);
-	await mock.handle("click_section", {
-		...name,
-		location: "Overworld/Tower",
-		section: 0,
-		button: "Left",
-	});
-	const s2 = await state();
-	expect(s2?.sections[ref][0]).toBe(1);
-	expect(s2?.overrides).toBe(2);
-
-	mock.hint("ActivateTab", "Cave");
-	const s3 = await state(s2?.rev);
-	expect(s3?.hints).toEqual([{ seq: 1, name: "ActivateTab", value: "Cave" }]);
-
-	await mock.handle("reset_overrides", name);
-	const s4 = await state(s3?.rev);
-	expect(s4?.overrides).toBe(0);
-	expect(s4?.sections).toEqual(s0?.sections);
-	expect(s4?.hints).toHaveLength(1);
-});
-
-test("mock pack commands fail like Rust", async () => {
-	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
-	await expect(mock.handle("get_pack_ui", { name: "Ash" })).rejects.toBe(
-		"not one of your slots",
-	);
-	await expect(
-		mock.handle("get_pack_ui", { name: "Gravi_Zelda" }),
-	).rejects.toBe("no pack");
-	await mock.handle("disconnect_room", {});
-	await expect(
-		mock.handle("get_pack_state", { name: "Gravi_Emerald", since: null }),
-	).rejects.toBe("no active room");
 });
 
 test("logic setup schemas accept the Rust serde shapes, and nothing else", () => {

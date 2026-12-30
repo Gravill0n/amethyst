@@ -21,7 +21,7 @@ import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 import { SettingsPage } from "./routes/settings.tsx";
-import { loadSlot, SlotPage, validateSlotSearch } from "./routes/slot.tsx";
+import { loadSlot, SlotPage } from "./routes/slot.tsx";
 
 // Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
 const rootRoute = createRootRoute({
@@ -103,7 +103,6 @@ const editRoute = createRoute({
 const slotRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id/slot/$slot",
-	validateSearch: validateSlotSearch,
 	loader: ({ params }) => loadSlot(params.id, params.slot),
 	component: SlotPage,
 	errorComponent: () => (
