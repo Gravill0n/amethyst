@@ -26,7 +26,7 @@ use crate::pack::items::Action;
 use crate::pack::rules::AccessibilityLevel;
 use crate::packui::{PackState, PackUi};
 use crate::rooms::{ProbeSlot, Room, RoomId};
-use crate::slots::{PackChoice, SlotPrefs};
+use crate::slots::{Overrides, PackChoice, SlotPrefs};
 use crate::webtracker::{self, WebTracker};
 
 /// Concurrent handshakes per room.
@@ -220,10 +220,23 @@ pub struct CaughtUp {
     pub stuck: bool,
     /// None when the slot's goal is not known.
     pub goal: Option<Goal>,
+    /// The pack that gave the levels.
+    pub pack: PackId,
+    /// See [`logic::Seen::overrides`].
+    pub overrides: Arc<Overrides>,
 }
 
-/// The location of a slot's goal, as the notifications compare it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What makes two packs give the same logic. Saved (see `notify::RoomBaseline`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackId {
+    pub uid: String,
+    pub variant: String,
+    /// Empty when the manifest gives none.
+    pub version: String,
+}
+
+/// The location of a slot's goal, as the notifications compare it. Saved, like [`PackId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
     pub location: i64,
     /// Whether the pack's level for it is `Normal`, even when the slot doesn't contain it. False
@@ -897,9 +910,9 @@ impl RoomRunner {
     /// Your slot `name`'s logic for [`Self::views`].
     fn logic_view(&self, name: &str, st: &SlotStatus) -> LogicView {
         let logic = self.logic(name, st);
-        let report = match (&logic, &st.logic) {
-            (SlotLogic::NoPack { .. } | SlotLogic::Failed(_), _) => return LogicView::Unavailable,
-            (SlotLogic::Ready { .. }, Some(report)) => report,
+        let (report, pack) = match (&logic, &st.logic, self.packs.get(name)) {
+            (SlotLogic::NoPack { .. } | SlotLogic::Failed(_), ..) => return LogicView::Unavailable,
+            (SlotLogic::Ready { .. }, Some(report), Some(pack)) => (report, pack),
             _ => return LogicView::Behind,
         };
         let seen = &report.seen;
@@ -922,6 +935,12 @@ impl RoomRunner {
                 in_logic: report.location_levels.get(&location)
                     == Some(&AccessibilityLevel::Normal),
             }),
+            pack: PackId {
+                uid: pack.uid.clone(),
+                variant: pack.variant.clone(),
+                version: pack.version.clone(),
+            },
+            overrides: seen.overrides.clone(),
         })
     }
 
@@ -1598,11 +1617,16 @@ pub(crate) mod tests {
             variant: "v".into(),
         };
         runner.packs.insert("P1".into(), mini);
+        let overrides = Arc::new(Overrides {
+            sections: [("Cave/A".to_owned(), 1)].into(),
+            ..Default::default()
+        });
         let seen = logic::Seen {
             epoch: 2,
             items: 2,
             waiting: 0,
             manual: 5,
+            overrides: overrides.clone(),
         };
         let report = logic::LogicReport {
             state: LogicState::Ready,
@@ -1654,6 +1678,12 @@ pub(crate) mod tests {
             manual: 5,
             stuck: false,
             goal: Option::None,
+            pack: PackId {
+                uid: "mini".into(),
+                variant: "v".into(),
+                version: "1".into(),
+            },
+            overrides,
         });
         assert_eq!(view(&caught_up), ready);
         let Some(SlotLogic::Ready { in_logic, .. }) = runner.snapshot().slots[0].logic else {
@@ -1815,8 +1845,12 @@ pub(crate) mod tests {
             || matches!(logic(), LogicView::CaughtUp(l) if l.items.len() == 3),
         )
         .await;
+        let LogicView::CaughtUp(got) = logic() else {
+            panic!("not caught up");
+        };
+        let pack = got.pack.clone();
         assert_eq!(
-            logic(),
+            LogicView::CaughtUp(got),
             LogicView::CaughtUp(CaughtUp {
                 epoch: 1,
                 in_logic: [3].into(),
@@ -1825,6 +1859,8 @@ pub(crate) mod tests {
                 manual: 0,
                 stuck: false,
                 goal: None,
+                pack,
+                overrides: Default::default(),
             })
         );
         runner.stop();

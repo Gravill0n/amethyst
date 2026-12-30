@@ -253,6 +253,7 @@
 	"notify_checks_one": "1 new check",
 	"notify_checks_many": "{count} new checks",
 	"notify_items": "{count} items",
+	"notify_since_last_time": "{title} · since last time",
 	"notify_types_legend": "Show a notification for:",
 	"notify_types_unlocked": "New checks in logic",
 	"notify_types_unstuck": "Slot no longer stuck",

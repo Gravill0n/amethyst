@@ -262,6 +262,7 @@
 	"notify_checks_one": "1 nouvelle vérification",
 	"notify_checks_many": "{count} nouvelles vérifications",
 	"notify_items": "{count} objets",
+	"notify_since_last_time": "{title} · depuis la dernière fois",
 	"notify_types_legend": "Afficher une notification pour :",
 	"notify_types_unlocked": "Nouvelles vérifications en logique",
 	"notify_types_unstuck": "Emplacement qui n'est plus bloqué",

@@ -92,6 +92,8 @@ pub struct Seen {
     pub waiting: usize,
     /// How many clicks and resets were handled since the start, those without effect included.
     pub manual: u64,
+    /// The pins applied.
+    pub overrides: Arc<Overrides>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -231,7 +233,7 @@ struct Worker {
     /// Pinned codes and section IDs the pack doesn't have, logged once.
     missing: BTreeSet<String>,
     ui: UiCache,
-    /// The next report's; `waiting` is set from `asked` as it goes out.
+    /// The next report's; `waiting` and `overrides` are set as it goes out.
     seen: Seen,
     /// The keys the pack asked the current connection for, each with how many of its `Get`s are
     /// not answered yet.
@@ -341,6 +343,9 @@ impl Worker {
             let packets = self.take_outgoing();
             if let Some(mut report) = report {
                 self.seen.waiting = self.asked.len();
+                if *self.seen.overrides != self.overrides {
+                    self.seen.overrides = Arc::new(self.overrides.clone());
+                }
                 report.seen = self.seen.clone();
                 reports.send_replace(report);
             }
@@ -920,7 +925,9 @@ mod tests {
             items,
             waiting: 0,
             manual,
+            overrides: Arc::default(),
         };
+        let pins = || h.reports().borrow().seen.overrides.clone();
         connect(&h, 1, 3);
         wait_seen(&h, seen(1, 3, 0));
 
@@ -932,16 +939,26 @@ mod tests {
 
         connect(&h, 3, 2);
         wait_seen(&h, seen(3, 2, 0));
-        click(&h, "sword", Action::Primary);
-        wait_seen(&h, seen(3, 2, 1));
+        click(&h, "sword", Action::Secondary);
+        wait_report(&h, |r| r.seen.manual == 1);
+        let sword = pins();
+        assert_eq!((sword.items.len(), sword.sections.len()), (1, 0));
         click(&h, "no such item", Action::Primary);
-        wait_seen(&h, seen(3, 2, 2));
+        let overrides = sword.clone();
+        wait_seen(
+            &h,
+            Seen {
+                overrides,
+                ..seen(3, 2, 2)
+            },
+        );
         h.send(Msg::ClickSection {
             loc: cave(),
             index: 0,
             clear: true,
         });
-        wait_seen(&h, seen(3, 2, 3));
+        wait_report(&h, |r| r.seen.manual == 3);
+        assert_eq!((&pins().items, pins().sections.len()), (&sword.items, 1));
         h.send(Msg::ResetOverrides);
         wait_seen(&h, seen(3, 2, 4));
         h.send(item(2));
