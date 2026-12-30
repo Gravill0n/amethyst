@@ -5,12 +5,14 @@ import {
 	ChatEntry,
 	ChatEvent,
 	ChatPart,
+	chooseArchipelago,
 	clickItem,
 	clickSection,
 	deleteRoom,
 	disconnectRoom,
 	getChat,
 	getHintNames,
+	getLogicSetup,
 	getNotifyTypes,
 	getOverview,
 	getPackState,
@@ -20,6 +22,8 @@ import {
 	HintError,
 	HintNames,
 	HintRow,
+	LogicSetup,
+	LogicSetupError,
 	listPacks,
 	listRooms,
 	NotifyTypes,
@@ -53,6 +57,7 @@ import {
 	setSlotGoal,
 	setSlotMuted,
 	setSlotPack,
+	setUpHelper,
 	type UpdateRoomInput,
 	updateRoom,
 	WebTrackerError,
@@ -1445,4 +1450,100 @@ test("mock pack commands fail like Rust", async () => {
 	await expect(
 		mock.handle("get_pack_state", { name: "Gravi_Emerald", since: null }),
 	).rejects.toBe("no active room");
+});
+
+test("logic setup schemas accept the Rust serde shapes, and nothing else", () => {
+	const setup = {
+		path: "/home/p/Archipelago.AppImage",
+		version: null,
+		chosen: false,
+		worlds: "/home/p/.local/share/Archipelago/worlds",
+		helper: "Missing",
+		tracker: false,
+	};
+	for (const helper of ["Missing", "Outdated", "Ready"])
+		expect(LogicSetup.parse({ ...setup, helper })).toEqual({
+			...setup,
+			helper,
+		});
+	expect(LogicSetup.safeParse({ ...setup, helper: "Bogus" }).success).toBe(
+		false,
+	);
+	// Same JSON as app.rs `setup_errors_serialise_as_tagged_kinds`.
+	for (const e of [
+		{ kind: "NotArchipelago" },
+		{ kind: "NotExecutable" },
+		{ kind: "Changed" },
+		{ kind: "WriteFailed", detail: "why" },
+		{ kind: "SaveFailed", detail: "why" },
+	])
+		expect(LogicSetupError.parse(e)).toEqual(e);
+	expect(LogicSetupError.safeParse({ kind: "WriteFailed" }).success).toBe(
+		false,
+	);
+});
+
+test("mock logic setup: ready unless asked, set up and chosen like Rust, kept over a reload", async () => {
+	const start = (query: string) => {
+		const state = seedMock(new URLSearchParams(query));
+		const mock = createMock(new URLSearchParams(), state);
+		mockIPC((cmd, args) => mock.handle(cmd, args));
+		return { state, mock };
+	};
+	const ready = { chosen: true, helper: "Ready", tracker: true };
+
+	start("");
+	expect(await getLogicSetup()).toMatchObject(ready);
+	// Cancelled, or the same file again: nothing changes.
+	expect(await chooseArchipelago()).toEqual({
+		ok: true,
+		value: await getLogicSetup(),
+	});
+
+	const { state, mock } = start("mockSetup=found");
+	const found = await getLogicSetup();
+	expect(found).toMatchObject({
+		chosen: false,
+		helper: "Missing",
+		tracker: false,
+	});
+	expect(await setUpHelper("/elsewhere")).toEqual({
+		ok: false,
+		error: { kind: "Changed" },
+	});
+	expect(await getLogicSetup()).toEqual(found);
+	const setUp = { ...found, chosen: true, helper: "Ready" };
+	expect(await setUpHelper(found?.path ?? "")).toEqual({
+		ok: true,
+		value: setUp,
+	});
+	const reloaded = createMock(
+		new URLSearchParams(),
+		JSON.parse(JSON.stringify(state)),
+	);
+	expect(await reloaded.handle("get_logic_setup", {})).toEqual(setUp);
+	mock.installTracker();
+	expect(await getLogicSetup()).toMatchObject(ready);
+
+	start("mockSetup=none");
+	expect(await getLogicSetup()).toBeNull();
+	expect(await chooseArchipelago()).toMatchObject({
+		ok: true,
+		value: { chosen: true, helper: "Missing" },
+	});
+});
+
+test("mockSetup=error refuses the chosen file and fails the set-up", async () => {
+	const mock = createMock(new URLSearchParams("mockSetup=error"));
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	const before = await getLogicSetup();
+	expect(await chooseArchipelago()).toEqual({
+		ok: false,
+		error: { kind: "NotArchipelago" },
+	});
+	expect(await setUpHelper(before?.path ?? "")).toMatchObject({
+		ok: false,
+		error: { kind: "WriteFailed" },
+	});
+	expect(await getLogicSetup()).toEqual(before);
 });

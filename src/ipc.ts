@@ -52,6 +52,30 @@ export const SaveError = z.discriminatedUnion("kind", [
 ]);
 export type SaveError = z.infer<typeof SaveError>;
 
+/** The user's Archipelago and what it still needs for logic (archipelago.rs `Setup`). */
+export const LogicSetup = z.object({
+	path: z.string(),
+	version: z.string().nullable(),
+	/** False: it was only found. Nothing runs it before `setUpHelper` or `chooseArchipelago`. */
+	chosen: z.boolean(),
+	/** Its folder for added apworlds, where `setUpHelper` writes. */
+	worlds: z.string(),
+	helper: z.enum(["Missing", "Outdated", "Ready"]),
+	/** Universal Tracker is installed. */
+	tracker: z.boolean(),
+});
+export type LogicSetup = z.infer<typeof LogicSetup>;
+
+export const LogicSetupError = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("NotArchipelago") }),
+	z.object({ kind: z.literal("NotExecutable") }),
+	/** The Archipelago to set up is no longer the one shown. */
+	z.object({ kind: z.literal("Changed") }),
+	z.object({ kind: z.literal("WriteFailed"), detail: z.string() }),
+	z.object({ kind: z.literal("SaveFailed"), detail: z.string() }),
+]);
+export type LogicSetupError = z.infer<typeof LogicSetupError>;
+
 export const ConnState = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("Connecting") }),
 	z.object({ kind: z.literal("Connected") }),
@@ -601,6 +625,30 @@ export function resolveRoomPage(
 	url: string,
 ): Promise<Result<RoomPage, WebTrackerError>> {
 	return call("resolve_room_page", { url }, RoomPage, WebTrackerError);
+}
+
+/** Null: no Archipelago was found. */
+export async function getLogicSetup(): Promise<LogicSetup | null> {
+	return LogicSetup.nullable().parse(await invoke("get_logic_setup"));
+}
+
+/** Opens a file dialog; a cancelled one gives the current setup. */
+export function chooseArchipelago(): Promise<
+	Result<LogicSetup | null, LogicSetupError>
+> {
+	return call("choose_archipelago", {}, LogicSetup.nullable(), LogicSetupError);
+}
+
+/** Installs the helper file in `worlds`. `path`: the Archipelago shown to the user. */
+export function setUpHelper(
+	path: string,
+): Promise<Result<LogicSetup | null, LogicSetupError>> {
+	return call(
+		"set_up_helper",
+		{ path },
+		LogicSetup.nullable(),
+		LogicSetupError,
+	);
 }
 
 /** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */

@@ -10,6 +10,7 @@ import type {
 	HintNames,
 	HintRow,
 	ItemButton,
+	LogicSetup,
 	NotifyTypes,
 	Overview,
 	PackChoice,
@@ -109,6 +110,34 @@ export type MockState = {
 	hints?: HintRow[];
 	/** Your slots' hint points by name. */
 	hintPoints?: Record<string, number>;
+	/** The user's Archipelago, null when none is found; absent in state saved before it existed. */
+	setup?: LogicSetup | null;
+	/** `mockSetup=error`: choose_archipelago and set_up_helper fail. */
+	setupError?: boolean;
+};
+
+const READY_SETUP: LogicSetup = {
+	path: "/home/player/Applications/Archipelago_0.6.8_linux-x86_64.AppImage",
+	version: "0.6.8",
+	chosen: true,
+	worlds: "/home/player/.local/share/Archipelago/worlds",
+	helper: "Ready",
+	tracker: true,
+};
+const FOUND_SETUP: LogicSetup = {
+	...READY_SETUP,
+	chosen: false,
+	helper: "Missing",
+	tracker: false,
+};
+/** By `mockSetup`. */
+const SETUPS: Record<string, LogicSetup | null> = {
+	none: null,
+	found: FOUND_SETUP,
+	outdated: { ...READY_SETUP, helper: "Outdated" },
+	no_tracker: { ...READY_SETUP, tracker: false },
+	ready: READY_SETUP,
+	error: FOUND_SETUP,
 };
 
 const BANNERS: Overview["banner"][] = [
@@ -402,6 +431,10 @@ const SEED_CHAT: ChatLine[] = [
  * set_notify_types saves which types of notification are on (all at first) and fails with
  * `mockSetPrefsError=1` too; `mockGetPrefsError=1` makes get_notify_types fail.
  * `mockLocaleError=1` makes set_locale fail.
+ * `mockSetup=none|found|outdated|no_tracker|ready|error` (ready by default): the user's Archipelago.
+ * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
+ * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
+ * set_up_helper can't write.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -466,6 +499,8 @@ export function seedMock(params: URLSearchParams): MockState {
 		hints:
 			params.get("mockHints") === "0" ? [] : SEED_HINTS.map((h) => ({ ...h })),
 		hintPoints: { ...HINT_POINTS },
+		setup: SETUPS[params.get("mockSetup") ?? "ready"],
+		setupError: params.get("mockSetup") === "error",
 	};
 }
 
@@ -480,6 +515,7 @@ export function createMock(
 	/** Chat ids below this were already emitted (or loaded with get_chat). */
 	let emittedId = s.chatNextId;
 
+	const setup = () => (s.setup === undefined ? READY_SETUP : s.setup);
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
 
 	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0. */
@@ -929,6 +965,23 @@ export function createMock(
 			case "set_locale":
 				if (s.localeError) throw "mock: set_locale failed";
 				return null;
+			case "get_logic_setup":
+				return setup();
+			case "choose_archipelago":
+				if (s.setupError) throw { kind: "NotArchipelago" };
+				s.setup = { ...(setup() ?? FOUND_SETUP), chosen: true };
+				return s.setup;
+			case "set_up_helper": {
+				const shown = setup();
+				if (!shown || shown.path !== a.path) throw { kind: "Changed" };
+				if (s.setupError)
+					throw {
+						kind: "WriteFailed",
+						detail: "Permission denied (os error 13)",
+					};
+				s.setup = { ...shown, chosen: true, helper: "Ready" };
+				return s.setup;
+			}
 			case "get_notify_types":
 				if (s.getPrefsError) throw `mock: ${cmd} failed`;
 				return (
@@ -975,6 +1028,11 @@ export function createMock(
 			if (lines.length) await emit("chat", { runner: s.runner, lines });
 		},
 		restart,
+		/** The user installs Universal Tracker. */
+		installTracker() {
+			const now = setup();
+			if (now) s.setup = { ...now, tracker: true };
+		},
 		/** Like `Tracker:UiHint`: appends a hint to the pack state. */
 		hint(name: string, value: string) {
 			s.pack ??= seedPack();
@@ -1053,6 +1111,8 @@ export function installMockIpc() {
 		__mockIpcCalls: mock.calls,
 		/** Restarts the active room in place, like Rust's automatic port refresh. */
 		__mockRestart: mock.restart,
+		/** Universal Tracker appears in the worlds folder. */
+		__mockInstallTracker: mock.installTracker,
 		/** One tick now, without waiting for the 2 s interval: e2e tests use it. It also makes a
 		 * mock pack location reachable. */
 		__mockTick: () => {

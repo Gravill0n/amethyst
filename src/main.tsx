@@ -2,6 +2,7 @@ import {
 	createRootRoute,
 	createRoute,
 	createRouter,
+	Link,
 	Outlet,
 	RouterProvider,
 	redirect,
@@ -9,7 +10,7 @@ import {
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
-import { getRoom, listRooms, setLocale } from "./ipc.ts";
+import { getLogicSetup, getRoom, listRooms, setLocale } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { NotifySwitches } from "./NotifySwitches.tsx";
 import { m } from "./paraglide/messages.js";
@@ -19,6 +20,7 @@ import { loadOverview, RoomOverview } from "./routes/room.tsx";
 import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
+import { SettingsPage } from "./routes/settings.tsx";
 import { loadSlot, SlotPage, validateSlotSearch } from "./routes/slot.tsx";
 
 // Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
@@ -28,6 +30,12 @@ const rootRoute = createRootRoute({
 			<header className="flex items-center justify-between p-4">
 				<h1 className="text-2xl font-semibold">{m.app_title()}</h1>
 				<div className="flex items-center gap-4">
+					<Link
+						to="/settings"
+						className="rounded px-2 py-1 text-sm font-medium aria-[current=page]:underline"
+					>
+						{m.settings_heading()}
+					</Link>
 					<NotifySwitches />
 					<LanguageSwitch />
 				</div>
@@ -118,6 +126,20 @@ const hintsRoute = createRoute({
 	),
 });
 
+const settingsRoute = createRoute({
+	getParentRoute: () => rootRoute,
+	path: "/settings",
+	loader: getLogicSetup,
+	// The page keeps its own copy: never start it from a cached one.
+	gcTime: 0,
+	component: SettingsPage,
+	errorComponent: () => (
+		<p role="alert" className="p-4">
+			{m.settings_load_failed()}
+		</p>
+	),
+});
+
 const router = createRouter({
 	routeTree: rootRoute.addChildren([
 		roomsRoute,
@@ -126,6 +148,7 @@ const router = createRouter({
 		editRoute,
 		slotRoute,
 		hintsRoute,
+		settingsRoute,
 	]),
 });
 
