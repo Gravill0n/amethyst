@@ -254,6 +254,21 @@ fn recorded(game: &str, point: &str) -> (Value, Vec<Value>, Vec<Value>) {
     (connected.clone(), items, locations)
 }
 
+/// `each` times every item of a recorded game.
+fn every_item(game: &str, each: usize) -> Vec<Value> {
+    let path = format!(
+        "{}/tests/fixtures/{game}/datapackage.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let packages: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+    let name = &recorded(game, "start").0;
+    let name = &name["slot_info"][name["slot"].to_string()]["game"];
+    let ids = packages[name.as_str().unwrap()]["item_name_to_id"].as_object();
+    (ids.unwrap().values())
+        .flat_map(|id| std::iter::repeat_n(json!([id, -1, 1, 1]), each))
+        .collect()
+}
+
 /// The spec's nine counts, from one process, the games in turn.
 #[test]
 #[ignore = "needs AMETHYST_ARCHIPELAGO and the user's apworlds and Emerald YAML"]
@@ -319,6 +334,22 @@ fn recorded_slots_have_the_measured_logic() {
             assert_eq!(logic["goal"], false);
             assert_eq!(logic["rev"], rev);
         }
+    }
+    // With enough of every item, the goal is in logic. Some goals count an item, so one of each isn't
+    // enough.
+    for (game, each) in games.into_iter().zip([30, 30, 200]) {
+        let (_, _, locations) = recorded(game, "start");
+        let message = json!({
+            "op": "update", "slot": game, "rev": [2, 0], "items": every_item(game, each),
+            "locations": locations,
+        });
+        let started = Instant::now();
+        let logic = helper.ask(&message);
+        println!("{game} with {each} of every item: {:?}", started.elapsed());
+        assert_eq!(logic["op"], "logic", "{game}: {}", logic["why"]);
+        assert_eq!(logic["goal"], true, "{game}");
+        let in_logic = logic["in_logic"].as_array().unwrap().len();
+        println!("{game}: {in_logic} of {} in logic", locations.len());
     }
     helper.end(&dir);
 }
@@ -536,7 +567,7 @@ fn started_group() -> Option<u32> {
 async fn a_killed_helper_gives_its_logic_again() {
     let dir = Scratch::new("real-helper-killed", &[]);
     let vars = vars(&dir);
-    let helper = helper::Helper::new(move || archipelago::command(&launcher(), vars.clone()));
+    let helper = helper::Helper::new(move || Ok(archipelago::command(&launcher(), vars.clone())));
     let slot = helper.slot("Tester");
     slot.send(State {
         info: Arc::new(SlotInfo {

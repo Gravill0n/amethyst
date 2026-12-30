@@ -83,8 +83,9 @@ pub struct State {
 }
 
 /// A slot's logic, as last known.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub enum Report {
+    #[default]
     Loading,
     Ready {
         /// The [`State::epoch`] and the number of items this was computed from.
@@ -157,6 +158,8 @@ pub enum Why {
 /// A room's helper. It ends once this and every [`SlotHandle`] are dropped.
 pub struct Helper {
     tx: UnboundedSender<Msg>,
+    /// Each slot's first report.
+    first: Report,
 }
 
 /// One slot's side of the [`Helper`].
@@ -174,16 +177,25 @@ enum Msg {
 
 impl Helper {
     /// `command` starts the process, with pipes on stdin and stdout (see
-    /// [`crate::archipelago::command`]). It is first called when a slot has a state, then at each
-    /// restart.
-    pub fn new(command: impl Fn() -> Command + Send + 'static) -> Helper {
+    /// [`crate::archipelago::command`]), or says why it can't be: then no slot has logic until
+    /// [`Helper::retry`]. It is called here, so that every slot says so before it connects, then at
+    /// each start. The first start is when a slot has a state. Call this inside a tokio runtime.
+    pub fn new(command: impl Fn() -> Result<Command, Why> + Send + 'static) -> Helper {
         Helper::with_limits(command, LIMITS)
     }
 
-    fn with_limits(command: impl Fn() -> Command + Send + 'static, limits: Limits) -> Helper {
+    fn with_limits(
+        command: impl Fn() -> Result<Command, Why> + Send + 'static,
+        limits: Limits,
+    ) -> Helper {
         let (tx, rx) = mpsc::unbounded_channel();
-        tokio::spawn(run(command, rx, limits));
-        Helper { tx }
+        let mut slots = Slots::default();
+        if let Err(why) = command() {
+            slots.stop(why, None);
+        }
+        let first = slots.stopped.clone().unwrap_or_default();
+        tokio::spawn(run(command, rx, limits, slots));
+        Helper { tx, first }
     }
 
     /// Starts a new process, in place of any running one, and loads every slot again, whatever stopped
@@ -194,7 +206,7 @@ impl Helper {
 
     /// Adds the slot `name`. Once per slot.
     pub fn slot(&self, name: &str) -> SlotHandle {
-        let (reports_tx, reports) = watch::channel(Report::Loading);
+        let (reports_tx, reports) = watch::channel(self.first.clone());
         let _ = self.tx.send(Msg::Slot(name.into(), reports_tx));
         SlotHandle {
             name: name.into(),
@@ -522,19 +534,33 @@ impl Slots {
 }
 
 /// Ends when every handle is dropped, and the process with it.
-async fn run(command: impl Fn() -> Command, mut msgs: UnboundedReceiver<Msg>, limits: Limits) {
-    let mut slots = Slots::default();
+async fn run(
+    command: impl Fn() -> Result<Command, Why>,
+    mut msgs: UnboundedReceiver<Msg>,
+    limits: Limits,
+    mut slots: Slots,
+) {
     let mut restarts: Vec<Instant> = Vec::new();
     loop {
-        // No process before a slot has something to ask.
-        while slots.waiting.is_empty() {
+        while slots.waiting.is_empty() && !slots.retry {
             let Some(msg) = msgs.recv().await else { return };
             slots.take(msg);
         }
         if std::mem::take(&mut slots.retry) {
             restarts.clear();
         }
-        let mut process = match Process::start(command()) {
+        let command = match command() {
+            Ok(command) => command,
+            Err(why) => {
+                slots.stop(why, None);
+                continue;
+            }
+        };
+        // No process before a slot has something to ask.
+        if slots.waiting.is_empty() {
+            continue;
+        }
+        let mut process = match Process::start(command) {
             Ok(process) => process,
             Err(e) => {
                 slots.stop(Why::NoStart, Some(e.to_string()));
@@ -778,7 +804,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
@@ -794,7 +820,8 @@ mod tests {
         starts: Arc<AtomicUsize>,
     }
 
-    struct Log(PathBuf);
+    /// What the fake helper was asked, in a file removed at the end.
+    pub(crate) struct Log(pub PathBuf);
 
     impl Drop for Log {
         fn drop(&mut self) {
@@ -816,27 +843,33 @@ mod tests {
 
     /// `mode` is how the whole fake helper behaves.
     fn fake_with(test: &str, mode: &'static str, limits: Limits) -> Fake {
-        let path =
-            std::env::temp_dir().join(format!("amethyst-helper-{}-{test}", std::process::id()));
-        let _ = fs::remove_file(&path);
+        let log = Log::new(test);
         let starts = Arc::new(AtomicUsize::new(0));
-        let (log, count) = (Log(path.clone()), starts.clone());
+        let (path, count) = (log.0.clone(), starts.clone());
         let command = move || {
             count.fetch_add(1, Ordering::Relaxed);
-            let mut command = Command::new("python3");
-            command
-                .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_helper.py"))
-                .arg(&path)
-                .arg(mode)
-                .stdin(Stdio::piped())
-                .stdout(Stdio::piped());
-            command
+            Ok(command("python3", &path, mode))
         };
+        let helper = Helper::with_limits(command, limits);
+        // The first call only asks whether it can start.
+        starts.store(0, Ordering::Relaxed);
         Fake {
-            helper: Helper::with_limits(command, limits),
+            helper,
             log,
             starts,
         }
+    }
+
+    /// Starts the fake helper with `python`.
+    pub(crate) fn command(python: &str, log: &Path, mode: &str) -> Command {
+        let mut command = Command::new(python);
+        command
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_helper.py"))
+            .arg(log)
+            .arg(mode)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped());
+        command
     }
 
     impl Fake {
@@ -846,22 +879,29 @@ mod tests {
     }
 
     impl Log {
+        pub(crate) fn new(test: &str) -> Log {
+            let path =
+                std::env::temp_dir().join(format!("amethyst-helper-{}-{test}", std::process::id()));
+            let _ = fs::remove_file(&path);
+            Log(path)
+        }
+
         /// What it was asked, for `slot`.
-        fn asked(&self, slot: &str) -> Vec<Value> {
+        pub(crate) fn asked(&self, slot: &str) -> Vec<Value> {
             (fs::read_to_string(&self.0).unwrap().lines())
                 .map(|line| serde_json::from_str::<Value>(line).unwrap())
                 .filter(|m| m["slot"] == slot)
                 .collect()
         }
 
-        fn ops(&self, slot: &str) -> Vec<String> {
+        pub(crate) fn ops(&self, slot: &str) -> Vec<String> {
             (self.asked(slot).iter())
                 .map(|m| m["op"].as_str().unwrap().to_owned())
                 .collect()
         }
 
         /// The IDs of its living processes.
-        fn processes(&self) -> Vec<String> {
+        pub(crate) fn processes(&self) -> Vec<String> {
             let ps = Command::new("ps")
                 .args(["-eo", "stat=,pid=,args="])
                 .output()
@@ -1245,32 +1285,37 @@ mod tests {
 
     #[tokio::test]
     async fn retry_reads_the_command_again() {
-        let missing = Arc::new(AtomicUsize::new(1));
-        let fake = fake("unused");
-        let (path, first) = (fake.log.0.clone(), missing.clone());
-        let helper = Helper::with_limits(
-            move || {
-                let found = first.load(Ordering::Relaxed) == 0;
-                let mut command = Command::new(if found {
-                    "python3"
-                } else {
-                    "/no/such/launcher"
-                });
-                command
-                    .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fake_helper.py"))
-                    .arg(&path)
-                    .stdin(Stdio::piped())
-                    .stdout(Stdio::piped());
-                command
-            },
-            LONG,
-        );
+        let log = Log::new("retry");
+        let step = Arc::new(AtomicUsize::new(0));
+        let (path, now) = (log.0.clone(), step.clone());
+        let start = move || match now.load(Ordering::Relaxed) {
+            0 => Err(Why::NoArchipelago),
+            1 => Err(Why::NoTracker),
+            2 => Ok(command("/no/such/launcher", &path, "")),
+            _ => Ok(command("python3", &path, "")),
+        };
+        let helper = Helper::with_limits(start, LONG);
         let slot = helper.slot("Alice");
+        let known = slot.reports().borrow().clone();
+        let none = Report::Failed {
+            why: Why::NoArchipelago,
+            detail: None,
+        };
+        assert_eq!(known, none, "before anything is asked");
+        let retry = async |to: usize, why: Why| {
+            step.store(to, Ordering::Relaxed);
+            helper.retry();
+            let is_why = |r: &Report| matches!(r, Report::Failed { why: w, .. } if *w == why);
+            wait_for(&slot, is_why).await
+        };
+        retry(1, Why::NoTracker).await;
+        // Not started yet, and kept for when it is.
         slot.send(state(&info("Plain", json!({})), 1, 1));
-        let (why, detail) = failed(&slot).await;
-        assert_eq!(why, Why::NoStart);
+        let Report::Failed { detail, .. } = retry(2, Why::NoStart).await else {
+            unreachable!()
+        };
         assert!(detail.unwrap().contains("os error 2"));
-        missing.store(0, Ordering::Relaxed);
+        step.store(3, Ordering::Relaxed);
         helper.retry();
         logic(&slot, 1, 1).await;
     }

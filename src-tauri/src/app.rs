@@ -1,9 +1,10 @@
 //! Tauri glue: builds the app, holds its state and exposes the IPC commands (see `src/ipc.ts`).
 //! Command logic lives in plain functions so it is testable without Tauri.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -14,11 +15,11 @@ use tauri_plugin_notification::NotificationExt;
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
-use crate::archipelago::{self, Places, Setup, SetupError};
+use crate::archipelago::{self, HelperState, Places, Setup, SetupError};
+use crate::helper::Why;
 use crate::last_seen;
+use crate::logic;
 use crate::notify::{Locale, Note, Notifier, RoomBaseline};
-use crate::pack::Pack;
-use crate::pack::catalog::{self, PackInfo};
 use crate::room::{
     self, HintError, HintKind, HintNames, HintRequest, Overview, ProbeError, RoomBanner,
     RoomNotice, RoomProbe, RoomRunner, SayError, SlotDetail,
@@ -501,8 +502,26 @@ pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
 
 /// The user's Archipelago, or the one proposed, and what it still needs. `None`: none was found.
 pub fn logic_setup(state: &AppState) -> Option<Setup> {
-    let saved = settings::archipelago(&state.config_dir);
-    archipelago::setup(saved.as_deref(), &state.places)
+    saved_setup(&state.config_dir, &state.places)
+}
+
+fn saved_setup(config_dir: &Path, places: &Places) -> Option<Setup> {
+    let saved = settings::archipelago(config_dir);
+    archipelago::setup(saved.as_deref(), places)
+}
+
+/// The command that starts the helper, or what the user must do first. Only an Archipelago they
+/// chose is started, and only with our own helper file in it: else it might open its window.
+fn helper_command(config_dir: &Path, places: &Places) -> Result<Command, Why> {
+    let setup = saved_setup(config_dir, places).ok_or(Why::NoArchipelago)?;
+    if !setup.chosen || setup.helper != HelperState::Ready {
+        return Err(Why::NotSetUp);
+    }
+    // Without it, every slot would fail to load.
+    if !setup.tracker {
+        return Err(Why::NoTracker);
+    }
+    Ok(archipelago::command(&setup.path, std::env::vars_os()))
 }
 
 /// Makes the file `path` the user's Archipelago: saved, nothing else. A refused file changes nothing.
@@ -524,13 +543,13 @@ pub fn set_up(state: &AppState, shown: &Path) -> Result<Option<Setup>, SetupErro
 }
 
 /// A new runner of `room`, with the saved mute of your slots.
-fn start_runner(
-    state: &AppState,
-    room: &Room,
-    password: &str,
-    packs: BTreeMap<String, Pack>,
-) -> RoomRunner {
-    let runner = RoomRunner::start(room, password, &state.cache_dir, packs);
+fn start_runner(state: &AppState, room: &Room, password: &str) -> RoomRunner {
+    let (config_dir, places) = (state.config_dir.clone(), state.places.clone());
+    let logic = logic::Source {
+        config_dir: config_dir.clone(),
+        command: Box::new(move || helper_command(&config_dir, &places)),
+    };
+    let runner = RoomRunner::start(room, password, &state.cache_dir, logic);
     for name in &room.my_slots {
         let muted = slots::load_muted(&state.config_dir, &room.seed_name, name);
         runner.set_muted(name, muted);
@@ -751,45 +770,10 @@ async fn save_room(app: AppHandle, input: SaveRoomInput) -> Result<RoomId, SaveE
     .await
 }
 
-/// Your slots of `room` and their pack, by slot name: the first of `catalog` matching the slot's
-/// game. Slots left out (no match, or it doesn't open) have no logic. Logs each of your slots'
-/// outcome. Opens pack manifests (zips): call on the blocking pool only.
-pub fn slot_packs(room: &Room, catalog: &[PackInfo]) -> BTreeMap<String, Pack> {
-    let mut packs = BTreeMap::new();
-    for s in room
-        .slots
-        .iter()
-        .filter(|s| room.my_slots.contains(&s.name))
-    {
-        let pack = catalog::for_game(catalog, &s.game).and_then(|info| {
-            Pack::open(&info.path)
-                .map_err(|e| eprintln!("slot {}: pack {}: {e}", s.name, info.path.display()))
-                .ok()
-        });
-        match pack {
-            Some(p) => {
-                eprintln!(
-                    "slot {} ({}): pack {} {} ({})",
-                    s.name, s.game, p.manifest.name, p.manifest.version, p.variant
-                );
-                packs.insert(s.name.clone(), p);
-            }
-            None => eprintln!("slot {} ({}): no pack", s.name, s.game),
-        }
-    }
-    packs
-}
-
-/// Scans the packs folders and resolves your slots' packs (`slot_packs`), then starts the room
-/// with your slots' saved mute.
-/// Called on a blocking-pool thread (like the keyring work around it), so neither the scan nor the
-/// pack opening blocks the UI or the reactor. `RoomRunner::start` spawns tokio tasks, so it needs
-/// the runtime's context.
-fn spawn_runner(app: &AppHandle, state: &AppState, room: &Room, password: &str) -> RoomRunner {
-    // ponytail: rescans on every (re)start; cache the catalog if large folders make starts slow.
-    let catalog = catalog::scan(&slots::pack_dirs(app.path().document_dir().ok()));
-    let packs = slot_packs(room, &catalog);
-    tauri::async_runtime::block_on(async { start_runner(state, room, password, packs) })
+/// Starts the room with your slots' saved mute. `RoomRunner::start` spawns tokio tasks, so it needs
+/// the runtime's context. Called on a blocking-pool thread, like the keyring work around it.
+fn spawn_runner(state: &AppState, room: &Room, password: &str) -> RoomRunner {
+    tauri::async_runtime::block_on(async { start_runner(state, room, password) })
 }
 
 /// Activates room `id` and streams its overview, replacing the current runner only once
@@ -803,7 +787,7 @@ fn start_room(
     id: &str,
 ) -> Result<(), String> {
     let next = activate(&state.config_dir, file, &state.secrets, id, |room, pw| {
-        spawn_runner(app, state, room, pw)
+        spawn_runner(state, room, pw)
     })?;
     install_runner(app, state, file, id, next);
     Ok(())
@@ -813,7 +797,7 @@ fn start_room(
 /// (an unknown room) are only logged.
 fn run_room(app: &AppHandle, state: &AppState, file: &RoomsFile, id: &str) {
     match connect(file, &state.secrets, id, |room, pw| {
-        spawn_runner(app, state, room, pw)
+        spawn_runner(state, room, pw)
     }) {
         Ok(next) => install_runner(app, state, file, id, next),
         Err(e) => eprintln!("could not start room {id}: {e}"),
@@ -1328,8 +1312,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::archipelago::HelperState;
     use crate::archipelago::tests::{Computer, nowhere};
+    use crate::room::SlotLogic;
     use crate::room::tests::{set_goal_status, set_hints};
     use crate::rooms::{ProbeSlot, Room};
     use crate::secrets::MemoryStore;
@@ -1638,7 +1622,7 @@ mod tests {
         let dir = temp_dir("notes");
         let room = Arc::new(room("ws://127.0.0.1:1", &["P1"]));
         let start = |goals: [i64; 2]| {
-            let r = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+            let r = RoomRunner::start(&room, "", &dir, Default::default());
             set_goal_status(&r, "P2", Some(goals[0]));
             set_goal_status(&r, "P3", Some(goals[1]));
             r
@@ -1701,7 +1685,7 @@ mod tests {
         use crate::room::tests::{room, set_goal_status};
         let dir = temp_dir("notes-pending");
         let room = room("ws://127.0.0.1:1", &["P1"]);
-        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        let runner = RoomRunner::start(&room, "", &dir, Default::default());
         runner.stop(); // so that only this test changes it
         set_goal_status(&runner, "P2", Some(20));
         let changed = runner.subscribe();
@@ -1731,7 +1715,7 @@ mod tests {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let dir = temp_dir("notes-sleep");
         let room = room("ws://127.0.0.1:1", &["P1"]);
-        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        let runner = RoomRunner::start(&room, "", &dir, Default::default());
         runner.stop(); // so that only this test changes it
         let changed = runner.subscribe();
         let state = Arc::new(app_state(&dir));
@@ -1784,7 +1768,7 @@ mod tests {
         use crate::room::tests::{room, set_goal_status, wait_until};
         let dir = temp_dir("locale");
         let room = room("ws://127.0.0.1:1", &["P1"]);
-        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        let runner = RoomRunner::start(&room, "", &dir, Default::default());
         set_goal_status(&runner, "P2", Some(20));
         set_goal_status(&runner, "P3", Some(20));
         let changed = runner.subscribe();
@@ -1828,7 +1812,7 @@ mod tests {
         use crate::room::tests::{room, set_goal_status, wait_until};
         let dir = temp_dir("types");
         let room = room("ws://127.0.0.1:1", &["P1"]);
-        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        let runner = RoomRunner::start(&room, "", &dir, Default::default());
         runner.stop(); // so that only this test changes it
         for player in ["P2", "P3", "P4"] {
             set_goal_status(&runner, player, Some(20));
@@ -1902,7 +1886,7 @@ mod tests {
             goals: &[(&str, i64)],
             hints: &[&str],
         ) -> tokio::task::JoinHandle<()> {
-            let runner = RoomRunner::start(room, "", &self.state.cache_dir, BTreeMap::new());
+            let runner = RoomRunner::start(room, "", &self.state.cache_dir, Default::default());
             runner.stop();
             let changed = runner.subscribe();
             for (player, status) in goals {
@@ -3049,45 +3033,10 @@ mod tests {
         assert_eq!(file, two_rooms());
     }
 
-    #[test]
-    fn your_slots_get_the_pack_matched_to_their_game() {
-        use crate::pack::tests::{minipack_entries, temp_zip};
-        let packs_dir = temp_dir("packs");
-        std::fs::create_dir_all(&packs_dir).unwrap();
-        let zip = temp_zip("slot-packs", &minipack_entries("Minipack-v1"));
-        std::fs::rename(&zip, packs_dir.join("minipack.zip")).unwrap();
-        let catalog = crate::pack::catalog::scan(std::slice::from_ref(&packs_dir));
-        let slot = |n: i64, name: &str, game: &str| ProbeSlot {
-            slot: n,
-            name: name.into(),
-            game: game.into(),
-        };
-        let r = Room {
-            my_slots: vec!["Alice".into(), "Bob".into()],
-            // "Pokemon Minipack" matches the pack's "Pokémon Minipack".
-            slots: vec![
-                slot(1, "Alice", "Pokemon Minipack"),
-                slot(2, "Bob", "Other Game"),
-                slot(3, "Carol", "Pokemon Minipack"),
-            ],
-            ..room("a", false)
-        };
-        // Your matching slot gets the default variant; Bob (no match) and Carol (not yours) get none.
-        let packs = slot_packs(&r, &catalog);
-        let got: Vec<_> = packs
-            .iter()
-            .map(|(n, p)| (&n[..], &p.variant[..]))
-            .collect();
-        assert_eq!(got, [("Alice", "standard")]);
-        // A pack that no longer opens is no pack.
-        std::fs::remove_dir_all(&packs_dir).unwrap();
-        assert!(slot_packs(&r, &catalog).is_empty());
-    }
-
     /// [`app_state`] with `room` active, on a runner started as `spawn_runner` does.
     fn running(dir: &Path, room: Room) -> AppState {
         let state = app_state(dir);
-        let runner = start_runner(&state, &room, "", BTreeMap::new());
+        let runner = start_runner(&state, &room, "");
         *state.runner.lock().unwrap() = Some(runner);
         *state.rooms.lock().unwrap() = RoomsFile {
             active: Some(room.id.clone()),
@@ -3201,6 +3150,47 @@ mod tests {
         assert_eq!(settings::load(&config), NO_GOALS);
         let restarted = AppState::load(config.clone(), config, pc.places());
         assert_eq!(logic_setup(&restarted).unwrap().path, other);
+    }
+
+    #[tokio::test]
+    #[cfg(target_os = "linux")]
+    async fn a_room_starts_the_helper_only_once_all_is_set_up() {
+        use crate::room::tests::{mock, room, wait_until};
+        let pc = Computer::new();
+        let config = temp_dir("logic-start");
+        let state = AppState::load(config.clone(), config, pc.places());
+        let (server, _) = mock(Duration::ZERO, |_| None).await;
+        let room = room(&server, &["P1", "P2"]);
+        let logic = async || {
+            let runner = start_runner(&state, &room, "");
+            let slots = || ["P1", "P2"].map(|name| runner.slot_detail(name).unwrap());
+            wait_until("connected and settled", || {
+                (slots().iter()).all(|s| s.items.len() == 2 && s.logic != SlotLogic::Loading)
+            })
+            .await;
+            slots().map(|slot| match slot.logic {
+                SlotLogic::Unavailable { why, .. } => why,
+                other => panic!("{other:?}"),
+            })
+        };
+        assert_eq!(logic().await, [Why::NoArchipelago; 2]);
+        let found = pc.appimage("home/Applications/Archipelago_0.6.8.AppImage");
+        let worlds = "home/.local/share/Archipelago/worlds";
+        assert_eq!(logic().await, [Why::NotSetUp; 2], "only found");
+        pc.file(&format!("{worlds}/tracker.apworld"), b"");
+        archipelago::install(&pc.0.join(worlds)).unwrap();
+        assert_eq!(logic().await, [Why::NotSetUp; 2], "ready, but not chosen");
+        pc.file(&format!("{worlds}/{}", archipelago::HELPER_FILE), b"older");
+        choose(&state, &found).unwrap();
+        assert_eq!(logic().await, [Why::NotSetUp; 2], "outdated");
+        std::fs::remove_file(pc.0.join(worlds).join(archipelago::HELPER_FILE)).unwrap();
+        assert_eq!(logic().await, [Why::NotSetUp; 2], "missing");
+        std::fs::remove_file(pc.0.join(worlds).join("tracker.apworld")).unwrap();
+        set_up(&state, &found).unwrap();
+        assert_eq!(logic().await, [Why::NoTracker; 2]);
+        // This file can't run: only now is it tried.
+        pc.file(&format!("{worlds}/tracker.apworld"), b"");
+        assert_eq!(logic().await, [Why::NoStart; 2]);
     }
 
     #[test]

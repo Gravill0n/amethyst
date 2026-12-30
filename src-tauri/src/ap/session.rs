@@ -28,13 +28,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use serde_json::Value;
 
 use super::datapackage::{DataPackageCache, GameNames};
 use super::print::{self, ChatLine};
 use super::protocol::{
-    ClientMessage, Connect, GameData, Get, GetDataPackage, NetworkPlayer, NetworkSlot,
+    ClientMessage, Connect, GameData, Get, GetDataPackage, NetworkItem, NetworkPlayer, NetworkSlot,
     ServerMessage, SetNotify,
 };
 
@@ -94,7 +95,8 @@ pub struct Session {
     /// `DataPackage` answer may store.
     requested: BTreeMap<String, String>,
     slot: Option<SlotState>,
-    next_item: i64,
+    /// Every item of this connection, in order: the next one's index is its length.
+    items: Arc<Vec<NetworkItem>>,
     seed_name: String,
     /// `RoomInfo.hint_cost`: a hint's price, in percent of the slot's locations.
     hint_cost: i64,
@@ -115,7 +117,7 @@ impl Session {
             awaiting_datapackage: false,
             requested: BTreeMap::new(),
             slot: None,
-            next_item: 0,
+            items: Arc::default(),
             seed_name: String::new(),
             hint_cost: 0,
             expected_seed: None,
@@ -168,6 +170,11 @@ impl Session {
 
     pub fn slot(&self) -> Option<&SlotState> {
         self.slot.as_ref()
+    }
+
+    /// Every item received on this connection, in order.
+    pub fn items(&self) -> &Arc<Vec<NetworkItem>> {
+        &self.items
     }
 
     /// The room's seed, from the last `RoomInfo` (empty before it).
@@ -272,7 +279,7 @@ impl Session {
                 }))
             }
             ServerMessage::Connected(c) => {
-                self.next_item = 0;
+                self.items = Arc::default();
                 let game = c
                     .slot_info
                     .get(&c.slot)
@@ -312,15 +319,18 @@ impl Session {
                 }
             }
             ServerMessage::ReceivedItems(r) => {
-                if r.index > self.next_item {
+                let game = self.game();
+                // Copied once per packet at most, if someone still holds it.
+                let items = Arc::make_mut(&mut self.items);
+                if r.index > items.len() as i64 {
                     eprintln!(
                         "ReceivedItems starts at index {}, expected {}: skipped (resync not implemented)",
-                        r.index, self.next_item
+                        r.index,
+                        items.len()
                     );
                 }
-                let game = self.game();
                 for (index, it) in (r.index..).zip(&r.items) {
-                    if index != self.next_item {
+                    if index != items.len() as i64 {
                         continue;
                     }
                     ev.push(HandlerEvent::Item {
@@ -329,7 +339,7 @@ impl Session {
                         name: self.names.item_name(&game, it.item),
                         player: it.player,
                     });
-                    self.next_item += 1;
+                    items.push(it.clone());
                 }
             }
             ServerMessage::RoomUpdate(u) => {
@@ -634,6 +644,19 @@ mod tests {
                 ),
             ]
         );
+        // The items as sent: none twice, and none after the gap.
+        let received = |item, location, player, flags| NetworkItem {
+            item,
+            location,
+            player,
+            flags,
+        };
+        let items = [
+            received(13, 1, 1, 0),
+            received(20, 101, 4, 1),
+            received(-1, -1, 0, 0),
+        ];
+        assert_eq!(**s.items(), items);
         let slot = s.slot().unwrap();
         assert_eq!((slot.team, slot.slot), (0, 4));
         assert_eq!(slot.game, "Pokemon Emerald");

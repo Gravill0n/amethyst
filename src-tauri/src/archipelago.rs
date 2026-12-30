@@ -27,6 +27,7 @@ const LAUNCHER: &str = "ArchipelagoLauncher.exe";
 const CONSOLE_LAUNCHER: &str = "ArchipelagoLauncherDebug.exe";
 
 /// The folders of this computer that matter here.
+#[derive(Clone)]
 pub struct Places {
     home: PathBuf,
     /// Holds Archipelago's user data folder (`$XDG_DATA_HOME`).

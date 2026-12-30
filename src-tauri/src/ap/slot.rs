@@ -33,10 +33,10 @@ use tokio::task::JoinHandle;
 use super::datapackage::GameNames;
 use super::net::{self, NetError};
 use super::print::ChatLine;
-use super::protocol::Hint;
+use super::protocol::{ClientMessage, Hint};
 use super::session::{HandlerEvent, Session, hints_key};
-use crate::logic::{EngineHandle, LogicReport, Msg, Outgoing};
-use crate::lua::archipelago::SessionInfo;
+use crate::helper::Report;
+use crate::logic::LogicHandle;
 
 /// Connection state of one slot. Serialised as `{"kind": "Connecting"}`,
 /// `{"kind": "Reconnecting", "detail": {"attempt", "retry_at"}}`,
@@ -80,8 +80,8 @@ pub struct SlotStatus {
     pub items: Arc<Vec<i64>>,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
-    /// The engine's latest report, or why the slot has no engine; None until the first one.
-    pub logic: Option<LogicReport>,
+    /// The slot's latest logic (full slots); `Loading` for the others.
+    pub logic: Report,
     /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
     /// packets for it are tagged with.
     pub epoch: u64,
@@ -165,6 +165,9 @@ pub struct TextLink {
     pub chat: watch::Sender<ChatBuffer>,
 }
 
+/// A packet to send, with the epoch of the connection it is for ([`SlotStatus::epoch`]).
+pub type Outgoing = (u64, ClientMessage);
+
 pub struct SlotConfig {
     pub server: String,
     pub name: String,
@@ -179,12 +182,10 @@ pub struct SlotConfig {
     pub retry_invalid_slot: bool,
     /// Some: the text connection (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
-    /// Packets to send (`Say`, the pack's `Get`/`SetNotify`), tagged with the epoch of the
-    /// connection they are for ([`SlotStatus::epoch`]); others are dropped. Full slots only.
+    /// Packets to send (`Say`); those for another connection are dropped. Full slots only.
     pub outbound: Option<mpsc::UnboundedReceiver<Outgoing>>,
-    /// The slot's pack engine: fed every event, `SessionInfo` at each `Connected`; its
-    /// reports land in [`SlotStatus::logic`]. Full slots only.
-    pub engine: Option<EngineHandle>,
+    /// Fed what each connection knows; its reports land in [`SlotStatus::logic`]. Full slots only.
+    pub logic: Option<LogicHandle>,
 }
 
 /// No password in debug output.
@@ -271,14 +272,13 @@ async fn run_slot(
         }
         None => None,
     };
-    // Status-only connections send nothing after Connect and run no pack.
+    // Status-only connections send nothing after Connect and have no logic.
     let mut outbound = cfg.outbound.filter(|_| cfg.full);
-    let engine = cfg.engine.filter(|_| cfg.full);
-    // Ends with this function (returned or aborted), not with the engine thread, which a
-    // hung pack may keep alive.
-    let _copier = engine.as_ref().map(|e| {
+    let mut logic = cfg.logic.filter(|_| cfg.full);
+    // Ends with this function (returned or aborted), not with the helper, which others may keep.
+    let _copier = logic.as_ref().map(|l| {
         AbortOnDrop(tokio::spawn(copy_reports(
-            e.reports(),
+            l.reports(),
             shared.clone(),
             cfg.name.clone(),
             changed.clone(),
@@ -315,8 +315,8 @@ async fn run_slot(
                 if let (HandlerEvent::Print(line), Some(chat)) = (ev, &chat) {
                     chat.send_modify(|c| c.push(line.clone(), now));
                 }
-                if let Some(e) = &engine {
-                    feed(e, epoch, s, ev);
+                if let Some(l) = &mut logic {
+                    l.feed(epoch, s, ev);
                 }
                 let mut map = shared.lock().unwrap();
                 tracker.apply(&mut map, &cfg.name, s, ev, now);
@@ -372,21 +372,6 @@ async fn run_slot(
     }
 }
 
-/// Hands `ev` to the pack (chat lines, errors and hint points have no pack handler), with the session's
-/// info first at `Connected`.
-fn feed(engine: &EngineHandle, epoch: u64, s: &Session, ev: &HandlerEvent) {
-    match ev {
-        HandlerEvent::Print(_) | HandlerEvent::Error(_) | HandlerEvent::HintPoints(_) => return,
-        HandlerEvent::Clear(_) => {
-            if let Some(info) = SessionInfo::of(s) {
-                engine.send(Msg::Session { epoch, info });
-            }
-        }
-        _ => {}
-    }
-    engine.send(Msg::Event(ev.clone()));
-}
-
 /// Aborts its task when dropped.
 struct AbortOnDrop(JoinHandle<()>);
 
@@ -396,10 +381,9 @@ impl Drop for AbortOnDrop {
     }
 }
 
-/// Copies every engine report into `name`'s status until the engine ends (or the slot task
-/// aborts it).
+/// Copies every report into `name`'s status until the helper ends (or the slot task aborts it).
 async fn copy_reports(
-    mut reports: watch::Receiver<LogicReport>,
+    mut reports: watch::Receiver<Report>,
     shared: Shared,
     name: String,
     changed: watch::Sender<()>,
@@ -411,7 +395,7 @@ async fn copy_reports(
             .unwrap()
             .entry(name.clone())
             .or_default()
-            .logic = Some(r);
+            .logic = r;
         changed.send_replace(());
         if reports.changed().await.is_err() {
             return;
@@ -515,7 +499,8 @@ fn name_hint(s: &Session, h: &Hint) -> HintRow {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::ap::protocol::{ClientMessage, Get};
+    use crate::helper::tests::{Log, command};
+    use crate::helper::{Helper, Why};
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use tokio::net::TcpListener;
@@ -615,7 +600,7 @@ pub(crate) mod tests {
             retry_invalid_slot: false,
             text: None,
             outbound: None,
-            engine: None,
+            logic: None,
         }
     }
 
@@ -909,46 +894,44 @@ pub(crate) mod tests {
         task.abort();
     }
 
-    /// Minipack plus: missing locations 3 and 4 need `sword`, which Potion (13) gives; a `Get`
-    /// queued at load (before any connection) and one per `Clear`.
-    const PACK: &str = r#"
-        LOCATION_MAPPING = { [3] = "@Forms/Str/S", [4] = "@Forms/Arr/S" }
-        Archipelago:Get({ "init" })
-        Archipelago:AddClearHandler("t", function()
-            Tracker:FindObjectForCode("sword").Active = false
-            Archipelago:Get({ "pack" })
-        end)
-        Archipelago:AddItemHandler("t", function(_, id)
-            if id == 13 then Tracker:FindObjectForCode("sword").Active = true end
-        end)"#;
-
+    /// How many missing locations are in logic, for the latest state of the slot.
     fn in_logic(s: &SlotStatus) -> Option<usize> {
-        let r = s.logic.as_ref()?;
-        (r.state == crate::logic::LogicState::Ready)
-            .then(|| s.missing.intersection(&r.in_logic).count())
+        match &s.logic {
+            Report::Ready {
+                epoch,
+                items,
+                in_logic,
+                ..
+            } if (*epoch, *items) == (s.epoch, s.items.len()) => {
+                Some(s.missing.intersection(in_logic).count())
+            }
+            _ => None,
+        }
     }
 
     #[tokio::test]
-    async fn full_slot_feeds_its_pack_and_drops_packets_of_an_older_connection() {
-        // `Say` drives the server: "item" sends a Potion, "drop" closes the connection.
+    async fn full_slot_feeds_the_helper_and_drops_packets_of_an_older_connection() {
+        // `Say` drives the server: "items" sends three Potions, "check" checks location 3, "drop"
+        // closes the connection.
         let (addr, seen) = mock(|_, p| match p["cmd"].as_str().unwrap() {
             "GetDataPackage" => Some(vec![data_package()]),
             "Connect" => Some(vec![connected(1)]),
             "Get" => Some(vec![json!({"cmd": "Retrieved", "keys": {}})]),
-            "Say" if p["text"] == "item" => Some(vec![items(0, &[(13, 2)])]),
+            "Say" if p["text"] == "items" => Some(vec![items(0, &[(13, 2), (13, 2), (13, 1)])]),
+            "Say" if p["text"] == "check" => {
+                Some(vec![json!({"cmd": "RoomUpdate", "checked_locations": [3]})])
+            }
             "Say" if p["text"] == "drop" => None,
             _ => Some(vec![]),
         })
         .await;
         let (tx, outbound) = mpsc::unbounded_channel();
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
-        let engine =
-            crate::logic::spawn_with(crate::pack::Pack::open(&dir).unwrap(), tx.clone(), |e| {
-                e.lua().load(PACK).exec().unwrap()
-            });
+        let log = Log::new("slot");
+        let path = log.0.clone();
+        let helper = Helper::new(move || Ok(command("python3", &path, "")));
         let mut cfg = cfg(&addr, "Alice", true);
         cfg.outbound = Some(outbound);
-        cfg.engine = Some(engine);
+        cfg.logic = Some(LogicHandle::new(&helper, "Alice", "/yamls/alice".into()));
         let shared = shared(&["Alice", "Bob"]);
         let task = tokio::spawn(run_slot(
             cfg,
@@ -959,35 +942,34 @@ pub(crate) mod tests {
             |_| Duration::from_millis(1),
         ));
         let say = |text: &str| ClientMessage::Say { text: text.into() };
-        let pack_get_on = |conn: usize| {
-            let seen = seen.clone();
-            move |_: &SlotStatus| {
-                (seen.lock().unwrap().iter()).any(|(c, p)| *c == conn && p["keys"][0] == "pack")
-            }
-        };
 
-        let s = wait_for(&shared, "Alice", |s| {
-            s.state == ConnState::Connected && s.missing.len() == 2
-        })
-        .await;
-        assert_eq!(s.epoch, 1);
+        // The first locations are in logic, one per item: 1 and 2 are checked, 3 is not.
         let s = wait_for(&shared, "Alice", |s| in_logic(s).is_some()).await;
-        assert_eq!(in_logic(&s), Some(0), "no sword yet");
-        wait_for(&shared, "Alice", pack_get_on(0)).await;
-        tx.send((1, say("item"))).unwrap();
-        wait_for(&shared, "Alice", |s| in_logic(s) == Some(2)).await;
+        assert_eq!((s.epoch, in_logic(&s)), (1, Some(0)));
+        tx.send((1, say("items"))).unwrap();
+        wait_for(&shared, "Alice", |s| in_logic(s) == Some(1)).await;
+        let asked = log.asked("Alice");
+        assert_eq!(
+            asked[0],
+            json!({"op": "load", "slot": "Alice", "game": "Pokemon Emerald", "number": 1,
+                "name": "Alice", "team": 0, "slot_data": null, "yaml_dir": "/yamls/alice"})
+        );
+        assert_eq!(
+            asked[asked.len() - 1],
+            json!({"op": "update", "slot": "Alice", "rev": [1, 3], "locations": [1, 2, 3, 4],
+                "items": [[13, 9, 2, 0], [13, 9, 2, 0], [13, 9, 1, 0]]})
+        );
+
+        // A checked location leaves the count at once: the helper isn't asked.
+        tx.send((1, say("check"))).unwrap();
+        let s = wait_for(&shared, "Alice", |s| s.missing.len() == 1).await;
+        assert_eq!(in_logic(&s), Some(0));
 
         // Forced reconnect: what was queued for connection 1 never reaches connection 2.
         tx.send((1, say("drop"))).unwrap();
-        wait_for(&shared, "Alice", |s| {
-            s.epoch == 2 && s.state == ConnState::Connected
-        })
-        .await;
-        wait_for(&shared, "Alice", pack_get_on(1)).await;
-        let stale = ClientMessage::Get(Get {
-            keys: vec!["stale".into()],
-        });
-        tx.send((1, stale)).unwrap();
+        let s = wait_for(&shared, "Alice", |s| s.epoch == 2 && in_logic(s).is_some()).await;
+        assert_eq!(s.state, ConnState::Connected);
+        tx.send((1, say("stale"))).unwrap();
         tx.send((2, say("fresh"))).unwrap();
         wait_for(&shared, "Alice", |_| {
             seen.lock()
@@ -997,12 +979,14 @@ pub(crate) mod tests {
         })
         .await;
         task.abort();
+        let ops = log.ops("Alice");
+        assert_eq!(ops, ["load", "update", "update", "update"], "loaded once");
 
+        // Nothing but our own reads and `Say` goes out.
         let log: Vec<(usize, String)> = seen
             .lock()
             .unwrap()
             .iter()
-            .filter(|(_, p)| p["cmd"] != "Get" || p["keys"][0] != "_read_client_status_0_1")
             .map(|(c, p)| {
                 let what = p["text"].as_str().or(p["keys"][0].as_str()).unwrap_or("");
                 (*c, format!("{} {what}", p["cmd"].as_str().unwrap()))
@@ -1012,12 +996,13 @@ pub(crate) mod tests {
             (0, "GetDataPackage "),
             (0, "Connect "),
             (0, "SetNotify _read_client_status_0_1"),
-            (0, "Get pack"),
-            (0, "Say item"),
+            (0, "Get _read_client_status_0_1"),
+            (0, "Say items"),
+            (0, "Say check"),
             (0, "Say drop"),
             (1, "Connect "),
             (1, "SetNotify _read_client_status_0_1"),
-            (1, "Get pack"),
+            (1, "Get _read_client_status_0_1"),
             (1, "Say fresh"),
         ]
         .iter()
@@ -1028,16 +1013,10 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn the_report_copier_ends_with_the_slot_task() {
-        // An engine whose thread never ends (its setup blocks), so its reports never close.
-        let (block, wait) = std::sync::mpsc::channel::<()>();
-        let (tx, _outbound) = mpsc::unbounded_channel();
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
-        let engine =
-            crate::logic::spawn_with(crate::pack::Pack::open(&dir).unwrap(), tx, move |_| {
-                let _ = wait.recv();
-            });
+        // The helper stays, so its reports never close.
+        let helper = Helper::new(|| Err(Why::NoTracker));
         let mut cfg = cfg("ws://127.0.0.1:1", "Alice", true);
-        cfg.engine = Some(engine);
+        cfg.logic = Some(LogicHandle::new(&helper, "Alice", PathBuf::new()));
         let shared = shared(&["Alice"]);
         let (changed, mut changes) = watch::channel(());
         let (stop, cancel) = tokio::sync::oneshot::channel::<()>();
@@ -1051,7 +1030,7 @@ pub(crate) mod tests {
             },
             |_| Duration::from_secs(60),
         ));
-        wait_for(&shared, "Alice", |s| s.logic.is_some()).await;
+        wait_for(&shared, "Alice", |s| s.logic != Report::Loading).await;
         stop.send(()).unwrap();
         task.await.unwrap();
         // Every `changed` sender is gone once the copier ended too.
@@ -1060,7 +1039,7 @@ pub(crate) mod tests {
         })
         .await
         .expect("the report copier outlived its slot");
-        drop(block);
+        drop(helper);
     }
 
     #[tokio::test]

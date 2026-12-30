@@ -1,6 +1,6 @@
 """Stands in for Archipelago in the tests of `helper.rs`. Every line it reads is added to the file in
 argv[1], and "end" when it ends by itself. A slot's game picks how it behaves:
-- "No World" fails to load.
+- "No World" and "No Yaml" fail to load.
 - "Fails Once" fails its update with one item.
 - "Noisy" says wrong things before each right answer.
 - "Hangs" gets no answer.
@@ -74,6 +74,8 @@ for line in sys.stdin.buffer:
             answer = {"op": "failed", "slot": slot, "why": "crash", "detail": "Traceback"}
     if game == "No World":
         answer = {"op": "failed", "slot": slot, "why": "no_apworld"}
+    if game == "No Yaml":
+        answer = {"op": "failed", "slot": slot, "why": "needs_yaml", "detail": "several"}
     if game == "Noisy":
         wrong = {"op": "logic", "slot": slot, "rev": message.get("rev"), "in_logic": [9], "goal": True}
         say({**wrong, "in_logic": "all"})

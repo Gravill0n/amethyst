@@ -1,9 +1,8 @@
 //! Per-slot files: `slots/<seed>/<slot>.json` (in the app config dir), holding whether you silenced
 //! the slot. Seed and slot names come from the AP server, so they are escaped before they touch a
 //! path.
-//! Also the packs folders searched before M6 (no settings UI yet).
+//! Also where a slot's YAML is kept.
 
-use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
 use std::io;
@@ -29,6 +28,13 @@ pub fn path(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
         .join("slots")
         .join(component(seed))
         .join(format!("{}.json", component(slot)))
+}
+
+/// `config_dir/yamls/<seed>/<slot>`: the folder where the helper keeps the slot's YAML.
+pub fn yaml_dir(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
+    (config_dir.join("yamls"))
+        .join(component(seed))
+        .join(component(slot))
 }
 
 /// An injective escape of `name` into one safe file name component: ASCII letters, digits, `-` and
@@ -97,55 +103,6 @@ pub fn save_muted(config_dir: &Path, seed: &str, slot: &str, muted: bool) -> io:
     };
     let text = serde_json::to_string_pretty(&file).expect("SlotFile always serialises");
     crate::write_atomic(&path(config_dir, seed, slot), text.as_bytes())
-}
-
-/// The packs folders to scan: `AMETHYST_PACKS_DIR` if set, else PopTracker's default user packs
-/// folders that exist. `windows_documents`: the Documents known folder (Tauri's `document_dir()`),
-/// used on Windows only.
-pub fn pack_dirs(windows_documents: Option<PathBuf>) -> Vec<PathBuf> {
-    // PopTracker reads XDG_DOCUMENTS_DIR on non-Windows only, and the Documents known folder
-    // (CSIDL_PERSONAL, so OneDrive-redirected too) on Windows (src/core/fs.h:230-251).
-    let documents = if cfg!(windows) {
-        windows_documents.map(PathBuf::into_os_string)
-    } else {
-        std::env::var_os("XDG_DOCUMENTS_DIR")
-    };
-    pack_dirs_from(
-        std::env::var_os("AMETHYST_PACKS_DIR"),
-        std::env::home_dir(),
-        documents,
-    )
-}
-
-/// PopTracker v0.35.4 `src/poptracker.cpp:339-377` searches, in order: `./packs` (its working
-/// dir), `<home>/PopTracker/packs`, `<documents>/PopTracker/packs`, `<documents>/EmoTracker/packs`
-/// (opt-in `add_emo_packs`) and `<app dir>/packs`. Only the two user folders apply to us: our
-/// working dir and app dir are not PopTracker's. `<documents>` (`src/core/fs.h:230-251`) is
-/// `documents` (XDG_DOCUMENTS_DIR, or the Windows known folder) if set and not home, else
-/// `<home>/Documents` if it is a folder, else home.
-fn pack_dirs_from(
-    env: Option<OsString>,
-    home: Option<PathBuf>,
-    documents: Option<OsString>,
-) -> Vec<PathBuf> {
-    if let Some(dir) = env.filter(|d| !d.is_empty()) {
-        return vec![PathBuf::from(dir)];
-    }
-    let Some(home) = home.filter(|h| !h.as_os_str().is_empty()) else {
-        return Vec::new();
-    };
-    let documents = match documents.map(PathBuf::from) {
-        Some(d) if !d.as_os_str().is_empty() && d != home => d,
-        _ if home.join("Documents").is_dir() => home.join("Documents"),
-        _ => home.clone(),
-    };
-    let mut dirs = vec![
-        home.join("PopTracker").join("packs"),
-        documents.join("PopTracker").join("packs"),
-    ];
-    dirs.dedup();
-    dirs.retain(|d| d.is_dir());
-    dirs
 }
 
 #[cfg(test)]
@@ -299,6 +256,9 @@ mod tests {
             save_muted(&dir, "123", name, true).unwrap();
             assert!(load_muted(&dir, "123", name), "{name:?}");
         }
+        // A YAML's folder has the same two levels.
+        let yamls = yaml_dir(&dir, "../1", "a/b");
+        assert_eq!(yamls, dir.join("yamls/%2E%2E%2F1/a%2Fb"));
         // Nothing was written outside `slots`.
         let mut top: Vec<_> = fs::read_dir(&dir)
             .unwrap()
@@ -314,44 +274,5 @@ mod tests {
         assert_eq!(component("com1"), "%63om1");
         assert_eq!(component("CONSOLE"), "CONSOLE");
         assert_eq!(component("Gravi_Emerald"), "Gravi_Emerald");
-    }
-
-    #[test]
-    fn pack_dirs_prefers_the_env_folder() {
-        let home = temp_dir("env");
-        fs::create_dir_all(home.join("PopTracker/packs")).unwrap();
-        let dirs = pack_dirs_from(Some("/elsewhere/packs".into()), Some(home), None);
-        assert_eq!(dirs, [PathBuf::from("/elsewhere/packs")]);
-    }
-
-    #[test]
-    fn pack_dirs_lists_existing_defaults_only() {
-        let home = temp_dir("defaults");
-        assert!(pack_dirs_from(None, Some(home.clone()), None).is_empty());
-
-        fs::create_dir_all(home.join("PopTracker/packs")).unwrap();
-        assert_eq!(
-            pack_dirs_from(Some("".into()), Some(home.clone()), None),
-            [home.join("PopTracker/packs")]
-        );
-
-        fs::create_dir_all(home.join("Documents/PopTracker/packs")).unwrap();
-        assert_eq!(
-            pack_dirs_from(None, Some(home.clone()), None),
-            [
-                home.join("PopTracker/packs"),
-                home.join("Documents/PopTracker/packs")
-            ]
-        );
-
-        // XDG_DOCUMENTS_DIR replaces <home>/Documents, as in PopTracker.
-        let docs = home.join("Dokumente");
-        fs::create_dir_all(docs.join("PopTracker/packs")).unwrap();
-        assert_eq!(
-            pack_dirs_from(None, Some(home.clone()), Some(docs.clone().into())),
-            [home.join("PopTracker/packs"), docs.join("PopTracker/packs")]
-        );
-
-        assert!(pack_dirs_from(None, None, None).is_empty());
     }
 }
