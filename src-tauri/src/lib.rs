@@ -10,6 +10,7 @@ pub mod packui;
 pub mod room;
 pub mod rooms;
 pub mod secrets;
+pub mod settings;
 pub mod slots;
 pub mod webtracker;
 

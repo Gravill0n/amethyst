@@ -24,6 +24,7 @@ use crate::room::{
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
+use crate::settings::{self, NotifyTypes};
 use crate::slots::{self, PackChoice, SlotPrefs};
 use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
 
@@ -43,6 +44,8 @@ pub struct AppState {
     pub port_checked: Mutex<HashMap<RoomId, Instant>>,
     /// The app's language, for notifications: the page sends it at every load (`set_locale`).
     pub locale: Mutex<Locale>,
+    /// Which types of notification are on, as in `settings.json`. Changing it wakes [`watch_notes`].
+    pub notify_types: watch::Sender<NotifyTypes>,
 }
 
 /// Least time between two port lookups of one room.
@@ -523,6 +526,21 @@ fn change_prefs(
     Ok(())
 }
 
+/// Turns each type of notification on or off, for every slot: saved, then applied from the next
+/// toast on. A failed save changes nothing.
+pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
+    // Held until applied, so that the file and the state end on the same change. The watcher reads
+    // the state from an async task, so it must not wait for the write.
+    static SAVE: Mutex<()> = Mutex::new(());
+    let _guard = SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    settings::save(&state.config_dir, types).map_err(|e| {
+        eprintln!("could not save the notification settings: {e}");
+        "could not save the notification settings".to_owned()
+    })?;
+    state.notify_types.send_replace(types);
+    Ok(())
+}
+
 /// Gives a new `runner` of `room` the saved prefs of your slots.
 fn restore_prefs(config_dir: &Path, room: &Room, runner: &RoomRunner) {
     for name in &room.my_slots {
@@ -973,13 +991,20 @@ fn show_notes(app: AppHandle, changed: watch::Receiver<()>) {
 /// How often [`watch_notes`] looks at pending notes when nothing else changes.
 const NOTES_EVERY: Duration = Duration::from_millis(500);
 
-/// Feeds a new [`Notifier`] at most 4 times a second and `show`s its notes. Wakes on a change, and
-/// every [`NOTES_EVERY`] only while a note is pending. Ends once the runner behind `changed` is
-/// gone or is no longer the current one, so its baseline is never compared with another room.
+/// Feeds a new [`Notifier`] at most 4 times a second and `show`s its notes. Wakes on a change, of
+/// the room or of the types that are on, and every [`NOTES_EVERY`] only while a note is pending.
+/// Ends once the runner behind `changed` is gone or is no longer the current one, so its baseline is
+/// never compared with another room.
 async fn watch_notes(state: &AppState, mut changed: watch::Receiver<()>, show: impl Fn(Note)) {
     let mut notifier = Notifier::default();
+    let mut types_changed = state.notify_types.subscribe();
     loop {
-        let change = changed.changed();
+        let change = async {
+            tokio::select! {
+                open = changed.changed() => open,
+                open = types_changed.changed() => open,
+            }
+        };
         let open = if notifier.is_pending() {
             let woken = tokio::time::timeout(NOTES_EVERY, change).await;
             woken.unwrap_or(Ok(()))
@@ -993,10 +1018,11 @@ async fn watch_notes(state: &AppState, mut changed: watch::Receiver<()>, show: i
             return;
         };
         let locale = *state.locale.lock().unwrap();
+        let types = *types_changed.borrow_and_update();
         // tokio's clock, which the tests pause.
         let now = tokio::time::Instant::now().into_std();
         notifier
-            .update(now, locale, &views)
+            .update(now, locale, types, &views)
             .into_iter()
             .for_each(&show);
         tokio::time::sleep(Duration::from_millis(250)).await;
@@ -1339,6 +1365,19 @@ async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
     webtracker::resolve_room_page(&url).await
 }
 
+/// Which types of notification are on. Sync: it only takes a short lock.
+#[tauri::command]
+fn get_notify_types(state: tauri::State<'_, AppState>) -> NotifyTypes {
+    *state.notify_types.borrow()
+}
+
+/// Replaces the types of notification that are on (all of them, not only what changed), without a
+/// restart.
+#[tauri::command]
+async fn set_notify_types(app: AppHandle, types: NotifyTypes) -> Result<(), String> {
+    blocking(app, move |_, state| set_types(state, types)).await
+}
+
 /// The language of the next notifications. Sync: it only takes the short `locale` lock.
 #[tauri::command]
 fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
@@ -1352,6 +1391,7 @@ pub fn run() {
             let path = app.path();
             let config_dir = path.app_config_dir()?;
             let rooms = Mutex::new(rooms::load(&rooms_path(&config_dir)));
+            let notify_types = watch::Sender::new(settings::load(&config_dir));
             app.manage(AppState {
                 config_dir,
                 cache_dir: path.app_cache_dir()?,
@@ -1360,6 +1400,7 @@ pub fn run() {
                 runner: Mutex::new(None),
                 port_checked: Mutex::default(),
                 locale: Mutex::default(),
+                notify_types,
             });
             // Auto-connect the persisted active room, off the main thread (keyring, fsync).
             tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
@@ -1406,7 +1447,9 @@ pub fn run() {
             click_section,
             reset_overrides,
             resolve_room_page,
-            set_locale
+            set_locale,
+            get_notify_types,
+            set_notify_types
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -1721,6 +1764,7 @@ mod tests {
             runner: Mutex::new(None),
             port_checked: Mutex::default(),
             locale: Mutex::default(),
+            notify_types: watch::Sender::new(settings::load(dir)),
         }
     }
 
@@ -1910,6 +1954,108 @@ mod tests {
                 panic!("the watcher ended")
             }
             () = switch => {}
+        }
+    }
+
+    const NO_GOALS: NotifyTypes = NotifyTypes {
+        unlocked: true,
+        unstuck: true,
+        hint: true,
+        goal_achievable: true,
+        goal_reached: false,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_type_switch_applies_to_the_next_toast() {
+        use crate::room::tests::{room, set_goal_status, wait_until};
+        let dir = temp_dir("types");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        runner.stop(); // so that only this test changes it
+        for player in ["P2", "P3", "P4"] {
+            set_goal_status(&runner, player, Some(20));
+        }
+        let changed = runner.subscribe();
+        let state = app_state(&dir);
+        set_types(&state, NO_GOALS).unwrap();
+        *state.runner.lock().unwrap() = Some(runner);
+        let reach_goal = |player| {
+            let runner = state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), player, Some(30));
+        };
+        let shown = Mutex::new(Vec::<String>::new());
+        let switch = async {
+            let a_minute = || tokio::time::sleep(Duration::from_secs(60));
+            state
+                .runner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .set_slot_prefs("P1", Default::default());
+            a_minute().await;
+            reach_goal("P2");
+            a_minute().await;
+            set_types(&state, NotifyTypes::default()).unwrap();
+            // Nothing else changes in between: the switch itself must wake the watcher, or it
+            // would take P3's goal for one from before.
+            a_minute().await;
+            assert!(
+                shown.lock().unwrap().is_empty(),
+                "P2's goal is not replayed"
+            );
+            reach_goal("P3");
+            wait_until("P3's toast", || *shown.lock().unwrap() == ["P3"]).await;
+            set_types(&state, NO_GOALS).unwrap();
+            reach_goal("P4");
+            a_minute().await;
+            assert_eq!(*shown.lock().unwrap(), ["P3"]);
+        };
+        tokio::select! {
+            () = watch_notes(&state, changed, |n| shown.lock().unwrap().push(n.body)) => {
+                panic!("the watcher ended")
+            }
+            () = switch => {}
+        }
+    }
+
+    #[test]
+    fn a_failed_types_write_changes_neither_the_file_nor_the_state() {
+        let dir = temp_dir("types-failed");
+        let state = app_state(&dir);
+        set_types(&state, NO_GOALS).unwrap();
+        assert_eq!(
+            *app_state(&dir).notify_types.borrow(),
+            NO_GOALS,
+            "restarted"
+        );
+
+        std::fs::rename(dir.join("settings.json"), dir.join("kept")).unwrap();
+        std::fs::create_dir(dir.join("settings.json")).unwrap(); // so that no file can replace it
+        assert_eq!(
+            set_types(&state, NotifyTypes::default()),
+            Err("could not save the notification settings".to_owned())
+        );
+        assert_eq!(*state.notify_types.borrow(), NO_GOALS);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "no temp file is left: {names:?}");
+    }
+
+    #[test]
+    fn concurrent_type_changes_leave_the_file_and_the_state_equal() {
+        let dir = temp_dir("types-concurrent");
+        let state = app_state(&dir);
+        for _ in 0..20 {
+            std::thread::scope(|s| {
+                for types in [NO_GOALS, NotifyTypes::default()] {
+                    let state = &state;
+                    s.spawn(move || set_types(state, types).unwrap());
+                }
+            });
+            assert_eq!(*state.notify_types.borrow(), settings::load(&dir));
         }
     }
 

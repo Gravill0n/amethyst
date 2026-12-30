@@ -1885,7 +1885,7 @@ pub(crate) mod tests {
         let mut bodies = Vec::new();
         for ms in [1, 2000] {
             *now += Duration::from_millis(ms);
-            let notes = notifier.update(*now, Locale::En, &runner.views());
+            let notes = notifier.update(*now, Locale::En, Default::default(), &runner.views());
             bodies.extend(notes.into_iter().map(|n| n.body));
         }
         bodies

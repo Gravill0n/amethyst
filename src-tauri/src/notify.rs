@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::ap::slot::HintRow;
 use crate::room::{CLIENT_GOAL, CaughtUp, LogicView, SlotView, hint_key};
+use crate::settings::NotifyTypes;
 
 /// A remote name longer than this is cut.
 const VALUE_MAX_CHARS: usize = 80;
@@ -93,8 +94,13 @@ struct Slot {
     /// The last caught-up logic seen: what is pending, while the slot is behind or once a click
     /// has mixed with it.
     last: Option<CaughtUp>,
+    /// The types whose baseline can be compared. One that was off waits for a state of the
+    /// baseline's connection, or for the next baseline, to be adopted from.
+    comparable: NotifyTypes,
     /// The last view, to tell when anything about the slot changed.
     seen: SlotView,
+    hints_at: Instant,
+    /// When anything but its hints changed.
     changed_at: Instant,
     /// Since when a hint line is pending.
     hint_since: Option<Instant>,
@@ -130,20 +136,29 @@ pub struct Notifier {
     /// Players whose goal is not reported yet, in the order they reached it. No muted slot.
     reached: Vec<String>,
     goal_window: Window,
+    /// Whether [`NotifyTypes::goal_reached`] was on at the last update.
+    goals_on: bool,
     /// Your slots, by name.
     slots: HashMap<String, Slot>,
 }
 
 impl Notifier {
     /// Takes `views` in and returns the notes due at `now`: one per slot of yours, and one shared
-    /// by the players who reached their goal, yours or not. While [`Self::is_pending`], call it
+    /// by the players who reached their goal, yours or not. A type that is off in `types` has no
+    /// line, nor has what changed before it was turned on. While [`Self::is_pending`], call it
     /// again even if nothing changes.
-    pub fn update(&mut self, now: Instant, locale: Locale, views: &[SlotView]) -> Vec<Note> {
+    pub fn update(
+        &mut self,
+        now: Instant,
+        locale: Locale,
+        types: NotifyTypes,
+        views: &[SlotView],
+    ) -> Vec<Note> {
         let mut notes = Vec::new();
         for v in views.iter().filter(|v| v.mine) {
-            notes.extend(self.slot_note(now, locale, v));
+            notes.extend(self.slot_note(now, locale, types, v));
         }
-        notes.extend(self.goal_note(now, locale, views));
+        notes.extend(self.goal_note(now, locale, types.goal_reached, views));
         notes
     }
 
@@ -161,22 +176,45 @@ impl Notifier {
     ///
     /// A muted slot follows the same rules without its note. Unmuting it adopts at once what is
     /// pending, or the next quiet logic while there is none to compare.
-    fn slot_note(&mut self, now: Instant, locale: Locale, v: &SlotView) -> Option<Note> {
+    ///
+    /// A type that is off adopts its own part of each state at once instead, so the other lines
+    /// stay pending. They don't wait for the hints, or for the logic, once no type looks at them.
+    fn slot_note(
+        &mut self,
+        now: Instant,
+        locale: Locale,
+        types: NotifyTypes,
+        v: &SlotView,
+    ) -> Option<Note> {
         let slot = self.slots.entry(v.name.clone()).or_insert_with(|| Slot {
             hints: None,
             logic: None,
             last: None,
+            comparable: types,
             seen: v.clone(),
+            hints_at: now,
             changed_at: now,
             hint_since: None,
             logic_since: None,
         });
-        let unmuted = slot.seen.muted && !v.muted;
-        if slot.seen != *v {
-            slot.seen = v.clone();
+        let on = &mut slot.comparable;
+        on.unlocked &= types.unlocked;
+        on.unstuck &= types.unstuck;
+        on.goal_achievable &= types.goal_achievable;
+        on.hint &= types.hint;
+        let on = *on;
+        let mut seen = std::mem::replace(&mut slot.seen, v.clone());
+        let unmuted = seen.muted && !v.muted;
+        if seen.hints != v.hints {
+            seen.hints = v.hints.clone();
+            slot.hints_at = now;
+        }
+        if seen != *v {
             slot.changed_at = now;
         }
-        let quiet = now >= slot.changed_at + QUIET;
+        let logic_on = types.unlocked || types.unstuck || types.goal_achievable;
+        let logic_quiet = now >= slot.changed_at + QUIET;
+        let quiet = (logic_quiet || !logic_on) && (now >= slot.hints_at + QUIET || !types.hint);
         let current = match &v.logic {
             LogicView::CaughtUp(l) => Some(l),
             LogicView::Unavailable | LogicView::Behind => None,
@@ -195,27 +233,46 @@ impl Notifier {
         let same_connection = current.is_some_and(|l| base.is_some_and(|b| b.epoch == l.epoch));
         let pending = current.filter(|_| !clicked).or(slot.last.as_ref());
         let logic_lines = match (base, pending) {
-            (Some(base), Some(pending)) => logic_lines(locale, v, base, pending),
+            (Some(base), Some(pending)) => logic_lines(locale, on, v, base, pending),
             _ => Vec::new(),
         };
-        let hint_line = hint_line(locale, slot.hints.as_deref(), v.hints.as_deref());
+        let hint_line =
+            hint_line(locale, slot.hints.as_deref(), v.hints.as_deref()).filter(|_| on.hint);
 
         let hint_overdue = overdue(&mut slot.hint_since, now, hint_line.is_some());
         let logic_overdue = overdue(&mut slot.logic_since, now, !logic_lines.is_empty());
-        let behind = v.logic == LogicView::Behind;
+        let behind = logic_on && v.logic == LogicView::Behind;
         let due = unmuted
             || (quiet && !behind)
             || hint_overdue
             || (logic_overdue && same_connection)
             || (clicked && !logic_lines.is_empty());
+        let settled = quiet && logic_quiet;
         let logic_due =
-            unmuted || (current.is_some() && (quiet || clicked || (due && same_connection)));
+            unmuted || (current.is_some() && (settled || clicked || (due && same_connection)));
 
         let mut lines = Vec::new();
         if logic_due {
             lines.extend(logic_lines);
-            slot.logic = current.filter(|_| quiet || same_connection).cloned();
+            slot.logic = current.filter(|_| settled || same_connection).cloned();
             slot.logic_since = None;
+        }
+        match (&mut slot.logic, current) {
+            (Some(base), Some(l)) if base.epoch == l.epoch => {
+                if !on.unlocked {
+                    base.in_logic = l.in_logic.clone();
+                    base.items = l.items.clone();
+                }
+                if !on.unstuck {
+                    base.stuck = l.stuck;
+                }
+                if !on.goal_achievable {
+                    base.goal = l.goal;
+                }
+                slot.comparable = types;
+            }
+            _ if v.logic == LogicView::Unavailable => slot.comparable.hint = types.hint,
+            _ => {}
         }
         if (due || hint_line.is_none()) && v.hints.is_some() {
             slot.hints = v.hints.clone();
@@ -233,8 +290,16 @@ impl Notifier {
         })
     }
 
-    fn goal_note(&mut self, now: Instant, locale: Locale, views: &[SlotView]) -> Option<Note> {
-        for v in views.iter().filter(|v| v.muted) {
+    /// `on`: whether its type is. Like a muted slot, one that was off reports nothing from before.
+    fn goal_note(
+        &mut self,
+        now: Instant,
+        locale: Locale,
+        on: bool,
+        views: &[SlotView],
+    ) -> Option<Note> {
+        let on = std::mem::replace(&mut self.goals_on, on) && on;
+        for v in views.iter().filter(|v| v.muted || !on) {
             if let Some(i) = self.reached.iter().position(|n| *n == v.name) {
                 self.goals.insert(self.reached.remove(i), CLIENT_GOAL);
             }
@@ -248,7 +313,7 @@ impl Notifier {
                 continue;
             }
             let known = self.goals.get(&v.name);
-            if status == CLIENT_GOAL && known.is_some_and(|k| *k != CLIENT_GOAL) && !v.muted {
+            if status == CLIENT_GOAL && known.is_some_and(|k| *k != CLIENT_GOAL) && !v.muted && on {
                 self.reached.push(v.name.clone());
             } else {
                 self.goals.insert(v.name.clone(), status);
@@ -273,9 +338,15 @@ impl Notifier {
     }
 }
 
-/// The lines about what `now` has that `before` had not: "No longer stuck", then the goal, then the
-/// new checks. None when the server lost progress in between.
-fn logic_lines(locale: Locale, view: &SlotView, before: &CaughtUp, now: &CaughtUp) -> Vec<String> {
+/// The lines of the types `on` about what `now` has that `before` had not: "No longer stuck", then
+/// the goal, then the new checks. None when the server lost progress in between.
+fn logic_lines(
+    locale: Locale,
+    on: NotifyTypes,
+    view: &SlotView,
+    before: &CaughtUp,
+    now: &CaughtUp,
+) -> Vec<String> {
     let mut lines = Vec::new();
     let Some(items) = now.items.get(before.items.len()..) else {
         return lines;
@@ -283,11 +354,12 @@ fn logic_lines(locale: Locale, view: &SlotView, before: &CaughtUp, now: &CaughtU
     if now.checked < before.checked {
         return lines;
     }
-    if before.stuck && !now.in_logic.is_empty() {
+    if on.unstuck && before.stuck && !now.in_logic.is_empty() {
         lines.push(text(locale, "notify_unstuck", &[]));
     }
     // Another goal than before is not news.
     if let (Some(was), Some(goal)) = (before.goal, now.goal)
+        && on.goal_achievable
         && was.location == goal.location
         && !was.in_logic
         && goal.in_logic
@@ -295,6 +367,9 @@ fn logic_lines(locale: Locale, view: &SlotView, before: &CaughtUp, now: &CaughtU
     {
         let name = view.names.location_name(goal.location);
         lines.push(text(locale, "notify_goal_in_logic", &[("goal", &name)]));
+    }
+    if !on.unlocked {
+        return lines;
     }
     let checks = match now.in_logic.difference(&before.in_logic).count() {
         0 => return lines,
@@ -501,6 +576,7 @@ mod tests {
         notifier: Notifier,
         now: Instant,
         locale: Locale,
+        types: NotifyTypes,
     }
 
     impl Run {
@@ -509,13 +585,15 @@ mod tests {
                 notifier: Notifier::default(),
                 now: Instant::now(),
                 locale,
+                types: NotifyTypes::default(),
             }
         }
 
         /// The notes for `views`, seen `ms` after the last ones.
         fn after(&mut self, ms: u64, views: &[SlotView]) -> Vec<Note> {
             self.now += Duration::from_millis(ms);
-            self.notifier.update(self.now, self.locale, views)
+            self.notifier
+                .update(self.now, self.locale, self.types, views)
         }
 
         /// The notes for `views` once they stayed the same for 2 s. None come before that.
@@ -1423,6 +1501,254 @@ mod tests {
         assert_eq!(run.settle(&goals(20, 20)), []);
         assert_eq!(run.after(0, &mute("Alice", goals(30, 20))), []);
         assert_eq!(run.settle(&goals(30, 20)), []);
+    }
+
+    /// Every type but these is on.
+    fn without(off: &[&str]) -> NotifyTypes {
+        let mut types = serde_json::to_value(NotifyTypes::default()).unwrap();
+        for name in off {
+            assert_eq!(types[*name], true, "{name}");
+            types[*name] = false.into();
+        }
+        serde_json::from_value(types).unwrap()
+    }
+
+    const TYPES: [&str; 4] = ["unstuck", "goal_achievable", "unlocked", "hint"];
+
+    /// A stuck slot, then all that can be said about it at once: a line for each of [`TYPES`].
+    fn every_line(epoch: u64) -> (CaughtUp, [SlotView; 1]) {
+        let after = CaughtUp {
+            epoch,
+            ..with_goal(true, logic([1], &[SURF]))
+        };
+        let after = alice(LogicView::CaughtUp(after), &[hint("Cave")]);
+        (with_goal(false, logic([], &[])), after)
+    }
+
+    /// Which of [`TYPES`] the lines of `notes` are about.
+    fn types_of(notes: &[Note]) -> Vec<&'static str> {
+        let lines = notes.iter().flat_map(|n| n.body.lines());
+        let starts = ["No longer stuck", "Goal in logic", "Surf", "New hint"];
+        lines
+            .map(|line| TYPES[starts.iter().position(|s| line.starts_with(s)).unwrap()])
+            .collect()
+    }
+
+    fn all_but(off: &str) -> Vec<&'static str> {
+        TYPES.into_iter().filter(|t| *t != off).collect()
+    }
+
+    #[test]
+    fn a_type_that_is_off_loses_only_its_line_and_is_not_replayed() {
+        let (before, after) = every_line(1);
+        for off in TYPES {
+            let mut run = run_from(&before);
+            run.types = without(&[off]);
+            assert_eq!(types_of(&run.settle(&after)), all_but(off));
+            run.types = without(&[]);
+            assert_eq!(run.settle(&after), [], "{off} on again");
+        }
+    }
+
+    #[test]
+    fn a_note_without_a_line_left_is_not_shown() {
+        let mut run = run_from(&logic([1], &[]));
+        run.types = without(&["unlocked"]);
+        let surf = at(&logic([1, 2], &[SURF]));
+        assert_eq!(run.settle(&surf), []);
+        run.types = without(&[]);
+        assert_eq!(run.after(0, &surf), []);
+        // The next change is counted from the last state, not from when the type went off.
+        assert_eq!(
+            run.settle(&at(&logic([1, 2, 3], &[SURF, CUT]))),
+            [alices("Cut → 1 new check")]
+        );
+    }
+
+    #[test]
+    fn a_line_needs_both_its_type_and_its_slot() {
+        let (before, after) = every_line(1);
+        for t in TYPES {
+            for (on, muted) in [(true, false), (true, true), (false, false), (false, true)] {
+                let mut run = run_from(&before);
+                if !on {
+                    run.types = without(&[t]);
+                }
+                let v = if muted {
+                    mute("Alice", after.clone())
+                } else {
+                    after.clone()
+                };
+                let shown = types_of(&run.settle(&v)).contains(&t);
+                assert_eq!(shown, on && !muted, "{t}: on {on}, muted {muted}");
+            }
+        }
+    }
+
+    /// Alice is yours, Bob is not.
+    #[test]
+    fn goal_reached_needs_its_type_and_for_your_slot_the_slot_too() {
+        let goals = |status, muted| {
+            let mut v = views(&[("Alice", Some(status)), ("Bob", Some(status))]);
+            v[0].muted = muted;
+            v
+        };
+        for (on, muted, want) in [
+            (true, false, Some("Alice, Bob")),
+            (true, true, Some("Bob")),
+            (false, false, None),
+            (false, true, None),
+        ] {
+            let mut run = Run::new(Locale::En);
+            if !on {
+                run.types = without(&["goal_reached"]);
+            }
+            assert_eq!(run.settle(&goals(20, muted)), []);
+            let want: Vec<_> = want.into_iter().map(goal_note).collect();
+            assert_eq!(run.settle(&goals(30, muted)), want);
+            run.types = without(&[]);
+            assert_eq!(run.settle(&goals(30, muted)), [], "nothing replayed");
+        }
+    }
+
+    #[test]
+    fn turning_goal_reached_off_drops_the_goals_that_are_pending() {
+        let goals = |bob, cleo| views(&[("Alice", None), ("Bob", Some(bob)), ("Cleo", Some(cleo))]);
+        let mut run = Run::new(Locale::En);
+        run.settle(&goals(20, 20));
+        assert_eq!(run.after(0, &goals(30, 20)), []);
+        run.types = without(&["goal_reached"]);
+        assert_eq!(run.after(500, &goals(30, 20)), []);
+        assert!(!run.notifier.is_pending());
+        run.types = without(&[]);
+        assert_eq!(run.after(500, &goals(30, 20)), []);
+        assert_eq!(run.settle(&goals(30, 30)), [goal_note("Cleo")]);
+    }
+
+    #[test]
+    fn a_type_turned_on_in_a_quiet_window_keeps_the_other_lines_only() {
+        let (before, after) = every_line(1);
+        for off in TYPES {
+            let mut run = run_from(&before);
+            run.types = without(&[off]);
+            assert_eq!(run.after(0, &after), []);
+            run.types = without(&[]);
+            assert_eq!(run.after(500, &after), []);
+            assert_eq!(types_of(&run.after(1500, &after)), all_but(off));
+            assert_eq!(run.settle(&after), []);
+        }
+    }
+
+    #[test]
+    fn what_comes_right_after_a_type_is_turned_on_is_news() {
+        let mut run = run_from(&logic([1], &[]));
+        run.types = without(&["unlocked"]);
+        let surf = at(&logic([1, 2], &[SURF]));
+        assert_eq!(run.after(0, &surf), []);
+        run.types = without(&[]);
+        assert_eq!(run.after(500, &surf), []);
+        assert_eq!(
+            run.settle(&at(&logic([1, 2, 3], &[SURF, CUT]))),
+            [alices("Cut → 1 new check")]
+        );
+    }
+
+    #[test]
+    fn a_type_turned_on_while_the_slot_is_behind_replays_nothing() {
+        for off in TYPES {
+            // On the same connection, or on the next one.
+            for epoch in [1, 2] {
+                let (before, after) = every_line(epoch);
+                let mut run = run_from(&before);
+                run.types = without(&[off]);
+                assert_eq!(run.after(0, &behind()), []);
+                run.types = without(&[]);
+                assert_eq!(run.after(500, &behind()), []);
+                let shown = types_of(&run.settle(&after));
+                assert_eq!(shown, all_but(off), "connection {epoch}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_type_turned_on_during_a_replay_replays_nothing() {
+        let (before, after) = every_line(2);
+        let halfway = CaughtUp {
+            epoch: 2,
+            ..before.clone()
+        };
+        for off in TYPES {
+            let mut run = run_from(&before);
+            run.types = without(&[off]);
+            assert_eq!(run.after(0, &behind()), []);
+            assert_eq!(run.after(5000, &at(&halfway)), []);
+            run.types = without(&[]);
+            assert_eq!(run.after(250, &at(&halfway)), []);
+            assert_eq!(types_of(&run.settle(&after)), all_but(off));
+            assert_eq!(run.settle(&after), []);
+        }
+    }
+
+    /// The replay is long enough to look quiet to the hints.
+    #[test]
+    fn a_replay_with_the_logic_types_off_is_not_adopted_halfway() {
+        let mut run = run_from(&logic([1, 2, 3], &[POTION, SURF]));
+        run.types = without(&["unlocked", "unstuck", "goal_achievable"]);
+        assert_eq!(run.after(0, &behind()), []);
+        let replay = |n: i64| {
+            let l = logic(1..=n, &vec![POTION; n as usize]);
+            at(&CaughtUp { epoch: 2, ..l })
+        };
+        for n in 0..5 {
+            assert_eq!(run.after(1000, &replay(n)), []);
+        }
+        run.types = without(&[]);
+        assert_eq!(run.after(250, &replay(5)), []);
+        assert_eq!(run.settle(&replay(8)), []);
+    }
+
+    #[test]
+    fn a_type_that_is_off_does_not_delay_the_others() {
+        // Hints keep coming while new checks wait to be shown.
+        let mut run = run_from(&logic([1], &[]));
+        run.types = without(&["hint"]);
+        let rows: Vec<_> = (0..3).map(|i| hint(&format!("Spot {i}"))).collect();
+        let v = |n: usize| alice(LogicView::CaughtUp(logic([1, 2], &[SURF])), &rows[..n]);
+        assert_eq!(run.after(0, &v(0)), []);
+        assert_eq!(run.after(1000, &v(1)), []);
+        assert_eq!(run.after(1000, &v(2)), [alices("Surf → 1 new check")]);
+
+        // The logic keeps moving, or is behind, while a hint waits to be shown.
+        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let cave = [hint("Cave")];
+        let moved = |n: i64| alice(LogicView::CaughtUp(logic(1..n, &[])), &cave);
+        let late = alice(LogicView::Behind, &cave);
+        for [a, b, c] in [
+            [moved(2), moved(3), moved(4)],
+            [(); 3].map(|()| late.clone()),
+        ] {
+            let mut run = run_from(&logic([], &[]));
+            run.types = without(&["unlocked", "unstuck", "goal_achievable"]);
+            assert_eq!(run.after(0, &a), []);
+            assert_eq!(run.after(1000, &b), []);
+            assert_eq!(run.after(1000, &c), [alices(body)]);
+        }
+    }
+
+    #[test]
+    fn a_click_right_after_a_type_is_turned_on_keeps_the_other_lines_only() {
+        let (before, after) = every_line(1);
+        let mut run = run_from(&before);
+        run.types = without(&["unlocked"]);
+        assert_eq!(run.after(0, &after), []);
+        run.types = without(&[]);
+        let mut clicked = after.clone();
+        if let LogicView::CaughtUp(l) = &mut clicked[0].logic {
+            l.manual = 1;
+            l.in_logic.insert(2);
+        }
+        assert_eq!(types_of(&run.after(500, &clicked)), all_but("unlocked"));
+        assert_eq!(run.settle(&clicked), []);
     }
 
     #[test]

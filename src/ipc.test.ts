@@ -11,6 +11,7 @@ import {
 	disconnectRoom,
 	getChat,
 	getHintNames,
+	getNotifyTypes,
 	getOverview,
 	getPackState,
 	getPackUi,
@@ -21,6 +22,7 @@ import {
 	HintRow,
 	listPacks,
 	listRooms,
+	NotifyTypes,
 	Overview,
 	onChat,
 	onOverview,
@@ -47,6 +49,7 @@ import {
 	saveRoom,
 	sendChat,
 	setLocale,
+	setNotifyTypes,
 	setSlotGoal,
 	setSlotMuted,
 	setSlotPack,
@@ -889,6 +892,75 @@ test("setLocale sends the locale and rejects when the command fails", async () =
 	const failing = createMock(new URLSearchParams("mockLocaleError=1"));
 	mockIPC((cmd, args) => failing.handle(cmd, args));
 	await expect(setLocale("en")).rejects.toBe("mock: set_locale failed");
+});
+
+const ALL_ON: NotifyTypes = {
+	unlocked: true,
+	unstuck: true,
+	hint: true,
+	goal_achievable: true,
+	goal_reached: true,
+};
+
+test("notification types are all on, then as last saved, even after a reload", async () => {
+	const calls: [string, unknown][] = [];
+	const params = new URLSearchParams();
+	const state = seedMock(params);
+	const mock = createMock(params, state);
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	expect(await getNotifyTypes()).toEqual(ALL_ON);
+	const types = { ...ALL_ON, hint: false };
+	await setNotifyTypes(types);
+	expect(await getNotifyTypes()).toEqual(types);
+	expect(calls[1]).toEqual(["set_notify_types", { types }]);
+
+	const reloaded = createMock(params, JSON.parse(JSON.stringify(state)));
+	mockIPC((cmd, args) => reloaded.handle(cmd, args));
+	expect(await getNotifyTypes()).toEqual(types);
+	expect(NotifyTypes.safeParse({ ...ALL_ON, hint: undefined }).success).toBe(
+		false,
+	);
+});
+
+test("getNotifyTypes and setNotifyTypes reject when their command fails", async () => {
+	const failing = createMock(new URLSearchParams("mockSetPrefsError=1"));
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	await expect(setNotifyTypes({ ...ALL_ON, hint: false })).rejects.toBe(
+		"mock: set_notify_types failed",
+	);
+	expect(await getNotifyTypes()).toEqual(ALL_ON);
+
+	const unread = createMock(new URLSearchParams("mockGetPrefsError=1"));
+	mockIPC((cmd, args) => unread.handle(cmd, args));
+	await expect(getNotifyTypes()).rejects.toBe("mock: get_notify_types failed");
+});
+
+test("setNotifyTypes calls are sent one at a time, in order, past a failed one", async () => {
+	const sent: { types: unknown; end: (error?: string) => void }[] = [];
+	mockIPC(
+		(_, args) =>
+			new Promise<void>((resolve, reject) => {
+				const { types } = args as { types: unknown };
+				sent.push({ types, end: (e) => (e ? reject(e) : resolve()) });
+			}),
+	);
+	const first = { ...ALL_ON, hint: false };
+	const second = { ...first, unlocked: false };
+	const a = setNotifyTypes(first);
+	const b = setNotifyTypes(second);
+	await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+	await new Promise((r) => setTimeout(r));
+	expect(sent.map((c) => c.types)).toEqual([first]);
+	sent[0].end("disk full");
+	await expect(a).rejects.toBe("disk full");
+	await vi.waitFor(() =>
+		expect(sent.map((c) => c.types)).toEqual([first, second]),
+	);
+	sent[1].end();
+	await b;
 });
 
 test("sendChat resolves null when sent", async () => {

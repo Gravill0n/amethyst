@@ -401,6 +401,20 @@ export const PackState = z.object({
 });
 export type PackState = z.infer<typeof PackState>;
 
+/** settings.rs `NotifyTypes`: which types of notification are on, for every slot. */
+export const NotifyTypes = z.object({
+	/** New checks in logic. */
+	unlocked: z.boolean(),
+	/** A slot no longer stuck. */
+	unstuck: z.boolean(),
+	hint: z.boolean(),
+	/** A slot's goal comes into logic. */
+	goal_achievable: z.boolean(),
+	/** Any player's goal. */
+	goal_reached: z.boolean(),
+});
+export type NotifyTypes = z.infer<typeof NotifyTypes>;
+
 export type ItemButton = "Left" | "Right" | "Middle" | "Back" | "Forward";
 
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
@@ -591,6 +605,23 @@ export function resolveRoomPage(
 /** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */
 export async function setLocale(locale: "en" | "fr"): Promise<void> {
 	await invoke("set_locale", { locale });
+}
+
+export async function getNotifyTypes(): Promise<NotifyTypes> {
+	return NotifyTypes.parse(await invoke("get_notify_types"));
+}
+
+/** The last `setNotifyTypes` call, settled once it is over. */
+let typesSaved: Promise<unknown> = Promise.resolve();
+
+/** Saves which types are on: all of them, not only what changed. Calls are sent one at a time, so
+ * the last one wins. Rejects with a message and changes nothing when the save fails. */
+export function setNotifyTypes(types: NotifyTypes): Promise<void> {
+	const save = typesSaved.then(() =>
+		invoke<void>("set_notify_types", { types }),
+	);
+	typesSaved = save.catch(() => {});
+	return save;
 }
 
 /**

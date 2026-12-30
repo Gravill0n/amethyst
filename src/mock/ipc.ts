@@ -10,6 +10,7 @@ import type {
 	HintNames,
 	HintRow,
 	ItemButton,
+	NotifyTypes,
 	Overview,
 	PackChoice,
 	PackInfo,
@@ -88,8 +89,10 @@ export type MockState = {
 	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | "Stuck" | null;
 	/** `mockSetPackError`: set_slot_pack fails. */
 	setPackError?: boolean;
-	/** `mockSetPrefsError`: set_slot_muted and set_slot_goal fail. */
+	/** `mockSetPrefsError`: set_slot_muted, set_slot_goal and set_notify_types fail. */
 	setPrefsError?: boolean;
+	/** `mockGetPrefsError`: get_notify_types fails. */
+	getPrefsError?: boolean;
 	/** `mockLocaleError`: set_locale fails. */
 	localeError?: boolean;
 	/** `mockHintError`: request_hint fails with this HintError, or throws (`throw`). */
@@ -98,6 +101,8 @@ export type MockState = {
 	choices: Record<string, PackChoice>;
 	/** Silenced slots and picked goals by slot name; absent in state saved before they existed. */
 	prefs?: Record<string, { muted?: boolean; goal?: string | null }>;
+	/** Which types of notification are on; absent means all. */
+	notifyTypes?: NotifyTypes;
 	/** The invented pack's state (src/mock/pack.ts); absent in state saved before it existed. */
 	pack?: MockPackState;
 	/** Hints about your slots, unsorted; absent in state saved before they existed. */
@@ -394,6 +399,8 @@ const SEED_CHAT: ChatLine[] = [
  * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
  * set_slot_muted and set_slot_goal save without a restart; `mockSetPrefsError=1` makes both fail once
  * their checks pass. Gravi_Emerald's goal is known (out of logic), Gravi_Zelda's is not.
+ * set_notify_types saves which types of notification are on (all at first) and fails with
+ * `mockSetPrefsError=1` too; `mockGetPrefsError=1` makes get_notify_types fail.
  * `mockLocaleError=1` makes set_locale fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -451,6 +458,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			: null,
 		setPackError: params.get("mockSetPackError") === "1",
 		setPrefsError: params.get("mockSetPrefsError") === "1",
+		getPrefsError: params.get("mockGetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
 		choices: {},
@@ -920,6 +928,21 @@ export function createMock(
 			}
 			case "set_locale":
 				if (s.localeError) throw "mock: set_locale failed";
+				return null;
+			case "get_notify_types":
+				if (s.getPrefsError) throw `mock: ${cmd} failed`;
+				return (
+					s.notifyTypes ?? {
+						unlocked: true,
+						unstuck: true,
+						hint: true,
+						goal_achievable: true,
+						goal_reached: true,
+					}
+				);
+			case "set_notify_types":
+				if (s.setPrefsError) throw `mock: ${cmd} failed`;
+				s.notifyTypes = a.types as NotifyTypes;
 				return null;
 			default:
 				throw new Error(`mock ipc: unknown command ${cmd}`);
