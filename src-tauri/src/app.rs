@@ -9,10 +9,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
+use crate::archipelago::{self, Places, Setup, SetupError};
 use crate::last_seen;
 use crate::logic::SlotPack;
 use crate::notify::{Locale, Note, Notifier, RoomBaseline};
@@ -36,6 +38,8 @@ pub struct AppState {
     pub config_dir: PathBuf,
     /// Holds the data package cache.
     pub cache_dir: PathBuf,
+    /// Where Archipelago and its data may be.
+    pub places: Places,
     pub secrets: KeyringStore,
     /// `rooms.json` as last loaded or saved.
     pub rooms: Mutex<RoomsFile>,
@@ -53,9 +57,10 @@ pub struct AppState {
 
 impl AppState {
     /// As the app starts: what is saved in `config_dir`, and nothing connected.
-    fn load(config_dir: PathBuf, cache_dir: PathBuf) -> AppState {
+    fn load(config_dir: PathBuf, cache_dir: PathBuf, places: Places) -> AppState {
         AppState {
             cache_dir,
+            places,
             secrets: KeyringStore,
             rooms: Mutex::new(rooms::load(&rooms_path(&config_dir))),
             runner: Mutex::new(None),
@@ -559,6 +564,30 @@ pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
     })?;
     state.notify_types.send_replace(types);
     Ok(())
+}
+
+/// The user's Archipelago, or the one proposed, and what it still needs. `None`: none was found.
+pub fn logic_setup(state: &AppState) -> Option<Setup> {
+    let saved = settings::archipelago(&state.config_dir);
+    archipelago::setup(saved.as_deref(), &state.places)
+}
+
+/// Makes the file `path` the user's Archipelago: saved, nothing else. A refused file changes nothing.
+pub fn choose(state: &AppState, path: &Path) -> Result<Option<Setup>, SetupError> {
+    archipelago::check(path)?;
+    settings::save_archipelago(&state.config_dir, path)
+        .map_err(|e| SetupError::SaveFailed(e.to_string()))?;
+    Ok(logic_setup(state))
+}
+
+/// Installs the helper file for the Archipelago at `shown`, then makes it the user's. `shown` must
+/// still be what [`logic_setup`] says: a program that appeared since was never agreed to, and the
+/// page can't name one of its own.
+pub fn set_up(state: &AppState, shown: &Path) -> Result<Option<Setup>, SetupError> {
+    let setup = logic_setup(state).filter(|s| s.path == shown);
+    let setup = setup.ok_or(SetupError::Changed)?;
+    archipelago::install(&setup.worlds).map_err(|e| SetupError::WriteFailed(e.to_string()))?;
+    choose(state, &setup.path)
 }
 
 /// A new runner of `room`, with the saved prefs of your slots.
@@ -1504,6 +1533,34 @@ async fn set_notify_types(app: AppHandle, types: NotifyTypes) -> Result<(), Stri
     blocking(app, move |_, state| set_types(state, types)).await
 }
 
+/// See [`logic_setup`].
+#[tauri::command]
+async fn get_logic_setup(app: AppHandle) -> Option<Setup> {
+    blocking(app, |_, state| logic_setup(state)).await
+}
+
+/// Asks for the user's Archipelago with a native dialog, then [`choose`]s it. Cancelled: nothing
+/// changes. Opened from here, so the page needs no permission for dialogs or files.
+#[tauri::command]
+async fn choose_archipelago(window: tauri::WebviewWindow) -> Result<Option<Setup>, SetupError> {
+    blocking(window.app_handle().clone(), move |app, state| {
+        // Waits for the user with no lock held.
+        let picked = app.dialog().file().set_parent(&window).blocking_pick_file();
+        let Some(picked) = picked else {
+            return Ok(logic_setup(state));
+        };
+        let path = picked.into_path().map_err(|_| SetupError::NotArchipelago)?;
+        choose(state, &path)
+    })
+    .await
+}
+
+/// See [`set_up`]. `path`: the Archipelago the page shows.
+#[tauri::command]
+async fn set_up_helper(app: AppHandle, path: PathBuf) -> Result<Option<Setup>, SetupError> {
+    blocking(app, move |_, state| set_up(state, &path)).await
+}
+
 /// The language of the next notifications. Sync: it only takes the short `locale` lock.
 #[tauri::command]
 fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
@@ -1512,12 +1569,14 @@ fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
 
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let path = app.path();
             app.manage(AppState::load(
                 path.app_config_dir()?,
                 path.app_cache_dir()?,
+                Places::new(path.home_dir()?, path.data_dir()?, path.download_dir().ok()),
             ));
             // Auto-connect the persisted active room, off the main thread (keyring, fsync).
             tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
@@ -1566,7 +1625,10 @@ pub fn run() {
             resolve_room_page,
             set_locale,
             get_notify_types,
-            set_notify_types
+            set_notify_types,
+            get_logic_setup,
+            choose_archipelago,
+            set_up_helper
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -1575,6 +1637,8 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archipelago::HelperState;
+    use crate::archipelago::tests::{Computer, nowhere};
     use crate::room::tests::{set_goal_status, set_hints};
     use crate::rooms::{ProbeSlot, Room};
     use crate::secrets::MemoryStore;
@@ -1874,7 +1938,7 @@ mod tests {
     }
 
     fn app_state(dir: &Path) -> AppState {
-        AppState::load(dir.into(), dir.into())
+        AppState::load(dir.into(), dir.into(), nowhere())
     }
 
     #[tokio::test(start_paused = true)]
@@ -3795,5 +3859,85 @@ mod tests {
         assert_eq!(gone.status(), StatusCode::NOT_FOUND);
         assert_eq!(gone.body(), b"Not Found");
         assert_eq!(gone.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn choosing_saves_and_only_set_up_writes_for_archipelago() {
+        let pc = Computer::new();
+        let config = temp_dir("logic-setup");
+        let state = AppState::load(config.clone(), config.clone(), pc.places());
+        let found = pc.appimage("home/Applications/Archipelago_0.6.8_linux-x86_64.AppImage");
+        let other = pc.appimage("elsewhere/Archipelago_0.6.7.AppImage");
+        let worlds = pc.0.join("home/.local/share/Archipelago/worlds");
+        set_types(&state, NO_GOALS).unwrap();
+        let before = pc.snapshot();
+
+        // The page can't have another file set up than the one proposed.
+        assert_eq!(set_up(&state, &other), Err(SetupError::Changed));
+        let refused = choose(&state, &pc.0.join("home"));
+        assert_eq!(refused, Err(SetupError::NotArchipelago));
+        assert_eq!(settings::archipelago(&config), None);
+        let chosen = choose(&state, &other).unwrap().unwrap();
+        assert_eq!((&chosen.path, chosen.chosen), (&other, true));
+        assert_eq!(chosen.helper, HelperState::Missing);
+        assert_eq!(set_up(&state, &found), Err(SetupError::Changed));
+        assert_eq!(pc.snapshot(), before);
+
+        for older in [false, true] {
+            if older {
+                std::fs::write(worlds.join(archipelago::HELPER_FILE), "older").unwrap();
+                assert_eq!(logic_setup(&state).unwrap().helper, HelperState::Outdated);
+            }
+            let ready = set_up(&state, &other).unwrap().unwrap();
+            assert_eq!((ready.helper, &ready.worlds), (HelperState::Ready, &worlds));
+            let new = pc
+                .snapshot()
+                .into_iter()
+                .filter(|(path, ..)| path.is_file() && !before.iter().any(|(old, ..)| old == path));
+            let new: Vec<_> = new.map(|(path, ..)| path).collect();
+            assert_eq!(new, [worlds.join(archipelago::HELPER_FILE)]);
+        }
+        assert_eq!(settings::load(&config), NO_GOALS);
+        let restarted = AppState::load(config.clone(), config, pc.places());
+        assert_eq!(logic_setup(&restarted).unwrap().path, other);
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_failed_set_up_leaves_the_archipelago_only_proposed() {
+        let pc = Computer::new();
+        let config = temp_dir("logic-setup-failed");
+        let state = AppState::load(config.clone(), config.clone(), pc.places());
+        assert_eq!(logic_setup(&state), None);
+        let found = pc.appimage("home/Applications/Archipelago_0.6.8.AppImage");
+        pc.file("home/.local/share/Archipelago", b"a file in the way");
+        let error = set_up(&state, &found).unwrap_err();
+        assert!(matches!(&error, SetupError::WriteFailed(why) if !why.is_empty()));
+        assert_eq!(settings::archipelago(&config), None);
+        assert!(!logic_setup(&state).unwrap().chosen);
+    }
+
+    #[test]
+    fn setup_errors_serialise_as_tagged_kinds() {
+        use serde_json::json;
+        for (error, want) in [
+            (
+                SetupError::NotArchipelago,
+                json!({"kind": "NotArchipelago"}),
+            ),
+            (SetupError::NotExecutable, json!({"kind": "NotExecutable"})),
+            (SetupError::Changed, json!({"kind": "Changed"})),
+            (
+                SetupError::WriteFailed("why".into()),
+                json!({"kind": "WriteFailed", "detail": "why"}),
+            ),
+            (
+                SetupError::SaveFailed("why".into()),
+                json!({"kind": "SaveFailed", "detail": "why"}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&error).unwrap(), want);
+        }
     }
 }
