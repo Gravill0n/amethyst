@@ -205,7 +205,7 @@
 	"notify_hint_one": "Nouvel indice : {item} pour {receiving}, chez {finding} (lieu : {location})",
 	"notify_hint_many": "{count} nouveaux indices",
 	"notify_unstuck": "N'est plus bloqué",
-	"notify_goal_in_logic": "Objectif en logique : {goal}",
+	"notify_goal_in_logic": "Objectif en logique",
 	"notify_checks_one": "1 nouvelle vérification",
 	"notify_checks_many": "{count} nouvelles vérifications",
 	"notify_items": "{count} objets",

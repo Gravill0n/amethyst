@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc::UnboundedSender, watch};
 
 use crate::ap::protocol::ClientMessage;
@@ -52,42 +53,67 @@ pub struct Seen {
     pub waiting: usize,
 }
 
+/// What gave a slot's logic. Two logics compare only if it is the same. Saved (see
+/// `notify::RoomBaseline`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct LogicId {
+    /// The versions of Archipelago, of Universal Tracker and of the slot's apworld.
+    pub archipelago: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tracker: Option<String>,
+    pub world: String,
+    /// The digest of the YAML the world was built from, if it needs one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub yaml: Option<String>,
+}
+
+impl LogicId {
+    /// A pack's own identity, until the helper gives the logic: no Archipelago has a pack's uid as
+    /// its version, so nothing saved from a pack is compared with an apworld's logic.
+    fn of(pack: &Pack) -> LogicId {
+        LogicId {
+            archipelago: pack.manifest.package_uid.clone(),
+            tracker: Some(pack.variant.clone()),
+            world: pack.manifest.version.clone(),
+            yaml: None,
+        }
+    }
+}
+
 /// Levels by AP location id.
 pub type Levels = BTreeMap<i64, AccessibilityLevel>;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogicReport {
+    /// The rest means something only once it is `Ready`.
     pub state: LogicState,
+    /// The locations in logic. Checked ones, or some the slot doesn't have, may be among them.
+    pub in_logic: Arc<BTreeSet<i64>>,
+    /// Whether the slot's goal is in logic. A pack can't tell: always false.
+    pub goal: bool,
+    pub seen: Seen,
+    pub id: LogicId,
     /// AP location id → best level among its `LOCATION_MAPPING` sections (ids whose codes
-    /// resolve no section are left out).
+    /// resolve no section are left out). Like the errors, only for the pages.
     pub location_levels: Arc<Levels>,
-    /// See [`Self::rule_level`]: of the locations at `Cleared` only, since it is the level above
-    /// for the others.
-    pub cleared_rule_levels: Arc<Levels>,
     /// The first [`crate::lua::MAX_ERRORS`] distinct pack errors.
     pub errors: Arc<[String]>,
     /// How many pack errors were reported in all, repeats included.
     pub error_total: usize,
-    pub seen: Seen,
 }
 
 impl LogicReport {
-    fn state(state: LogicState) -> LogicReport {
+    pub(crate) fn state(state: LogicState) -> LogicReport {
         LogicReport {
             state,
+            in_logic: Arc::default(),
+            goal: false,
+            seen: Seen::default(),
+            id: LogicId::default(),
             location_levels: Arc::default(),
-            cleared_rule_levels: Arc::default(),
             errors: Arc::default(),
             error_total: 0,
-            seen: Seen::default(),
         }
-    }
-
-    /// The best level the access rules give location `id`'s sections, checked or not: never
-    /// `Cleared`. None where `location_levels` has none.
-    pub fn rule_level(&self, id: i64) -> Option<AccessibilityLevel> {
-        let levels = [&self.cleared_rule_levels, &self.location_levels];
-        levels.iter().find_map(|l| l.get(&id)).copied()
     }
 }
 
@@ -139,6 +165,7 @@ pub(crate) fn spawn_with(
     let (report_tx, reports) = watch::channel(LogicReport::state(LogicState::Loading));
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
+    let id = LogicId::of(&pack);
     std::thread::Builder::new()
         .name(format!("pack {}", pack.manifest.package_uid))
         .spawn(move || {
@@ -149,6 +176,7 @@ pub(crate) fn spawn_with(
                         setup(&engine);
                         let mut w = Worker {
                             engine,
+                            id,
                             seen: Seen::default(),
                             asked: BTreeMap::new(),
                         };
@@ -175,6 +203,7 @@ pub(crate) fn spawn_with(
 
 struct Worker {
     engine: PackEngine,
+    id: LogicId,
     /// The next report's; `waiting` is set as it goes out.
     seen: Seen,
     /// The keys the pack asked the current connection for, each with how many of its `Get`s are
@@ -228,6 +257,7 @@ impl Worker {
             if let Some(mut report) = report {
                 self.seen.waiting = self.asked.len();
                 report.seen = self.seen.clone();
+                report.id = self.id.clone();
                 reports.send_replace(report);
             }
             for m in packets {
@@ -273,40 +303,36 @@ impl Worker {
 }
 
 fn report(engine: &PackEngine) -> LogicReport {
-    let (state, (levels, cleared_rules)) = match location_levels(engine) {
-        Ok(levels) if levels.0.is_empty() => (LogicState::NoPack, levels),
+    let (state, levels) = match location_levels(engine) {
+        Ok(levels) if levels.is_empty() => (LogicState::NoPack, levels),
         Ok(levels) => (LogicState::Ready, levels),
         Err(e) => (
             LogicState::Failed(format!("reading LOCATION_MAPPING: {e}")),
             Default::default(),
         ),
     };
+    let normal = levels
+        .iter()
+        .filter(|(_, level)| **level == AccessibilityLevel::Normal);
     LogicReport {
-        state,
+        in_logic: Arc::new(normal.map(|(id, _)| *id).collect()),
         location_levels: Arc::new(levels),
-        cleared_rule_levels: Arc::new(cleared_rules),
         errors: engine.errors().into(),
         error_total: engine.error_count(),
-        seen: Seen::default(),
+        ..LogicReport::state(state)
     }
 }
 
-/// Each `LOCATION_MAPPING` id's best section level, as of the last evaluation, and the best rule
-/// level of those at `Cleared` (see [`LogicReport`]).
-pub fn location_levels(engine: &PackEngine) -> mlua::Result<(Levels, Levels)> {
-    let (mut levels, mut cleared_rules) = (Levels::new(), Levels::new());
+/// Each `LOCATION_MAPPING` id's best section level, as of the last evaluation.
+pub fn location_levels(engine: &PackEngine) -> mlua::Result<Levels> {
+    let mut levels = Levels::new();
     for (id, codes) in engine.location_mapping()?.unwrap_or_default() {
         let sections = codes.iter().filter_map(|c| engine.section_for_code(c));
-        let best = sections
-            .map(|s| (s.level, s.reach))
-            .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
-        let Some((level, reach)) = best else { continue };
-        levels.insert(id, level);
-        if level == AccessibilityLevel::Cleared {
-            cleared_rules.insert(id, reach);
+        if let Some(level) = sections.map(|s| s.level).max() {
+            levels.insert(id, level);
         }
     }
-    Ok((levels, cleared_rules))
+    Ok(levels)
 }
 
 #[cfg(test)]
@@ -501,41 +527,42 @@ mod tests {
         assert_eq!(r.error_total, 2);
     }
 
-    /// A location checked for you (`collect`) can still be out of reach.
     #[test]
-    fn a_checked_location_keeps_the_level_its_rules_give() {
+    fn a_report_has_the_packs_normal_locations_in_logic_and_names_the_pack() {
         use AccessibilityLevel::{Cleared, None as Out, Normal};
-        let engine = PackEngine::load(minipack()).unwrap();
-        let run = |lua: &str| {
-            engine.lua().load(lua).exec().unwrap();
-            engine.settle();
-            report(&engine)
-        };
-        // Str and Arr need `sword`, Pot nothing. 3 is half checked; 4 has no section.
-        let r = run(r#"
-            LOCATION_MAPPING = {
-                [1] = "@Forms/Str/S",
-                [2] = "@Forms/Arr/S",
-                [3] = { "@Forms/Str/S", "@Map/Hut/Pot" },
-                [4] = "@Nowhere/Chest",
-            }
-            Tracker:FindObjectForCode("sword").Active = false
-            Tracker:FindObjectForCode("@Forms/Str/S").AvailableChestCount = 0"#);
-        let levels = [(1, Cleared), (2, Out), (3, Cleared)];
-        assert_eq!(*r.location_levels, levels.into());
-        let rules = |r: &LogicReport| [1, 2, 3, 4].map(|id| r.rule_level(id));
-        assert_eq!(rules(&r), [Some(Out), Some(Out), Some(Normal), None]);
-        assert_eq!(
-            r.cleared_rule_levels.keys().collect::<Vec<_>>(),
-            [&1, &3],
-            "only where it differs"
+        let (tx, _rx) = unbounded_channel();
+        let pack = minipack();
+        let (uid, version) = (
+            pack.manifest.package_uid.clone(),
+            pack.manifest.version.clone(),
         );
-
-        let r = run(r#"Tracker:FindObjectForCode("sword").Active = true"#);
-        let levels = [(1, Cleared), (2, Normal), (3, Cleared)];
+        let variant = pack.variant.clone();
+        // Str and Arr need `sword`, Pot nothing. 3 is half checked; 5 has no section.
+        let h = spawn_with(pack, tx, |e| {
+            let lua = r#"
+                LOCATION_MAPPING = {
+                    [1] = "@Forms/Str/S",
+                    [2] = "@Forms/Arr/S",
+                    [3] = { "@Forms/Str/S", "@Map/Hut/Pot" },
+                    [4] = "@Map/Hut/Pot",
+                    [5] = "@Nowhere/Chest",
+                }
+                Tracker:FindObjectForCode("sword").Active = false
+                Tracker:FindObjectForCode("@Forms/Str/S").AvailableChestCount = 0"#;
+            e.lua().load(lua).exec().unwrap();
+        });
+        let r = wait_report(&h, |r| r.state != LogicState::Loading);
+        let levels = [(1, Cleared), (2, Out), (3, Cleared), (4, Normal)];
         assert_eq!(*r.location_levels, levels.into());
-        let normal = Some(Normal);
-        assert_eq!(rules(&r), [normal, normal, normal, None]);
+        assert_eq!(*r.in_logic, [4].into());
+        assert!(!r.goal);
+        let id = LogicId {
+            archipelago: uid,
+            tracker: Some(variant),
+            world: version,
+            yaml: None,
+        };
+        assert_eq!(r.id, id);
     }
 
     /// Drops `h` on another thread; panics unless that returns within a second.
@@ -715,7 +742,7 @@ mod tests {
         let reference = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
         crate::dump::replay(&reference, &frames, &dp, &cache).unwrap();
         reference.settle();
-        let (want, _) = location_levels(&reference).unwrap();
+        let want = location_levels(&reference).unwrap();
         assert!(!want.is_empty());
 
         let (tx, mut rx) = unbounded_channel();

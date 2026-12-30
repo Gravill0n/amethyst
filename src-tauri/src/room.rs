@@ -20,7 +20,7 @@ use crate::ap::slot::{
     ChatBuffer, ChatEntry, ConnState, HintRow, Shared, SlotConfig, SlotStatus, TextLink, hint_cost,
     jittered, now_ms, spawn_slot,
 };
-use crate::logic::{self, LogicState, Outgoing};
+use crate::logic::{self, LogicId, LogicState, Outgoing};
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
 use crate::rooms::{ProbeSlot, Room, RoomId};
@@ -183,8 +183,8 @@ pub struct SlotView {
     pub goal_status: Option<i64>,
     /// Your slot's hints; None until its first list is read, and for the others'.
     pub hints: Option<Arc<Vec<HintRow>>>,
-    /// Names the ids of [`CaughtUp::items`] and [`CaughtUp::goal`]. Empty until your slot first
-    /// connects, and for the others'.
+    /// Names the ids of [`CaughtUp::items`]. Empty until your slot first connects, and for the
+    /// others'.
     pub names: GameNames,
     pub logic: LogicView,
 }
@@ -213,36 +213,10 @@ pub struct CaughtUp {
     pub checked: usize,
     /// See [`is_stuck`].
     pub stuck: bool,
-    /// None when the slot's goal is not known.
-    pub goal: Option<Goal>,
-    /// The pack that gave the levels.
-    pub pack: PackId,
-}
-
-/// What makes two packs give the same logic. Saved (see `notify::RoomBaseline`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackId {
-    pub uid: String,
-    pub variant: String,
-    /// Empty when the manifest gives none.
-    pub version: String,
-}
-
-/// The location of a slot's goal, as the notifications compare it. Saved, like [`PackId`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Goal {
-    pub location: i64,
-    /// Whether the pack's rules put it at `Normal` ([`logic::LogicReport::rule_level`]), even when
-    /// it is checked or the slot doesn't contain it. False without a level.
-    pub in_logic: bool,
-}
-
-/// The locations of `missing` whose best section level is `Normal`.
-fn in_logic(
-    missing: &BTreeSet<i64>,
-    levels: &BTreeMap<i64, AccessibilityLevel>,
-) -> impl Iterator<Item = i64> {
-    (missing.iter().copied()).filter(|id| levels.get(id) == Some(&AccessibilityLevel::Normal))
+    /// Whether the slot's goal is in logic.
+    pub goal: bool,
+    /// What gave the logic.
+    pub id: LogicId,
 }
 
 /// What makes two hint rows the same hint, in display order (receiver, then item).
@@ -831,7 +805,7 @@ impl RoomRunner {
             },
             LogicState::Failed(e) => SlotLogic::Failed(e.clone()),
             LogicState::Ready => SlotLogic::Ready {
-                in_logic: in_logic(&st.missing, &report.location_levels).count(),
+                in_logic: st.missing.intersection(&report.in_logic).count(),
                 pack: pack.name.clone(),
                 errors: report.error_total,
             },
@@ -841,9 +815,9 @@ impl RoomRunner {
     /// Your slot `name`'s logic for [`Self::views`].
     fn logic_view(&self, name: &str, st: &SlotStatus) -> LogicView {
         let logic = self.logic(name, st);
-        let (report, pack) = match (&logic, &st.logic, self.packs.get(name)) {
-            (SlotLogic::NoPack { .. } | SlotLogic::Failed(_), ..) => return LogicView::Unavailable,
-            (SlotLogic::Ready { .. }, Some(report), Some(pack)) => (report, pack),
+        let report = match (&logic, &st.logic) {
+            (SlotLogic::NoPack { .. } | SlotLogic::Failed(_), _) => return LogicView::Unavailable,
+            (SlotLogic::Ready { .. }, Some(report)) => report,
             _ => return LogicView::Behind,
         };
         let seen = &report.seen;
@@ -856,19 +830,12 @@ impl RoomRunner {
         }
         LogicView::CaughtUp(CaughtUp {
             epoch: st.epoch,
-            in_logic: in_logic(&st.missing, &report.location_levels).collect(),
+            in_logic: st.missing.intersection(&report.in_logic).copied().collect(),
             items: st.items.clone(),
             checked: st.checked,
             stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
-            goal: st.goal.map(|location| Goal {
-                location,
-                in_logic: report.rule_level(location) == Some(AccessibilityLevel::Normal),
-            }),
-            pack: PackId {
-                uid: pack.uid.clone(),
-                variant: pack.variant.clone(),
-                version: pack.version.clone(),
-            },
+            goal: report.goal,
+            id: report.id.clone(),
         })
     }
 
@@ -1423,7 +1390,6 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn views_carry_logic_only_when_it_is_caught_up() {
-        use AccessibilityLevel::*;
         let mut runner = RoomRunner::start(
             &room("ws://127.0.0.1:1", &["P1", "P2"]),
             "",
@@ -1446,21 +1412,19 @@ pub(crate) mod tests {
         };
         let report = logic::LogicReport {
             state: LogicState::Ready,
-            location_levels: Arc::new(
-                [
-                    (3, Normal),
-                    (4, SequenceBreak),
-                    (5, Normal),
-                    (7, Normal),
-                    (8, Cleared),
-                    (10, Cleared),
-                ]
-                .into(),
-            ),
-            cleared_rule_levels: Arc::new([(8, Normal), (10, None)].into()),
+            // 7 isn't in the slot, 8 is checked.
+            in_logic: Arc::new([3, 5, 7, 8].into()),
+            goal: false,
+            seen: seen.clone(),
+            id: LogicId {
+                archipelago: "0.6.8".into(),
+                tracker: Some("0.3.9".into()),
+                world: "1".into(),
+                yaml: None,
+            },
+            location_levels: Arc::default(),
             errors: Arc::default(),
             error_total: 0,
-            seen: seen.clone(),
         };
         let caught_up = SlotStatus {
             state: ConnState::Connected,
@@ -1492,12 +1456,8 @@ pub(crate) mod tests {
             items: Arc::new(vec![13, 20]),
             checked: 1,
             stuck: false,
-            goal: Option::None,
-            pack: PackId {
-                uid: "mini".into(),
-                variant: "v".into(),
-                version: "1".into(),
-            },
+            goal: false,
+            id: report.id.clone(),
         });
         assert_eq!(view(&caught_up), ready);
         let Some(SlotLogic::Ready { in_logic, .. }) = runner.snapshot().slots[0].logic else {
@@ -1511,54 +1471,28 @@ pub(crate) mod tests {
         };
         assert!(matches!(view(&stuck), LogicView::CaughtUp(l) if l.stuck && l.in_logic.is_empty()));
 
-        // 3 is missing and in logic, 7 is in logic but not in the slot, 8 is checked and in logic,
-        // 10 is checked but out of logic, 9 has no level.
-        for (location, in_logic) in [
-            (3, true),
-            (7, true),
-            (4, false),
-            (8, true),
-            (10, false),
-            (9, false),
-        ] {
-            let st = SlotStatus {
-                goal: Some(location),
-                ..caught_up.clone()
-            };
-            let LogicView::CaughtUp(l) = view(&st) else {
-                panic!("not caught up");
-            };
-            assert_eq!(l.goal, Some(Goal { location, in_logic }));
-            assert_eq!(l.in_logic, [3, 5].into(), "the goal changes nothing else");
-        }
-
-        // A goal that another player's `collect` checked comes into logic later: one line, once.
-        // Getting checked when it was in logic already is not news.
-        let checked_goal = |level| SlotStatus {
-            goal: Some(8),
+        // The goal comes into logic: one line, once.
+        let with_goal = |goal| SlotStatus {
             logic: Some(logic::LogicReport {
-                cleared_rule_levels: Arc::new([(8, level)].into()),
+                goal,
                 ..report.clone()
             }),
             ..caught_up.clone()
         };
-        let mut open = checked_goal(Normal);
-        let levels = &mut open.logic.as_mut().unwrap().location_levels;
-        Arc::make_mut(levels).insert(8, Normal);
-        for (before, body) in [
-            (checked_goal(None), &["Goal in logic: Unknown"][..]),
-            (open, &[]),
-        ] {
-            let (mut notifier, mut now) = (Notifier::default(), Instant::now());
-            let mut notes = |st: &SlotStatus| {
-                view(st);
-                notes(&mut notifier, &mut now, &runner)
-            };
-            let nothing: [&str; 0] = [];
-            assert_eq!(notes(&before), nothing);
-            assert_eq!(notes(&checked_goal(Normal)), body);
-            assert_eq!(notes(&checked_goal(Normal)), nothing, "reported once");
-        }
+        let LogicView::CaughtUp(l) = view(&with_goal(true)) else {
+            panic!("not caught up");
+        };
+        assert!(l.goal);
+        assert_eq!(l.in_logic, [3, 5].into(), "the goal changes nothing else");
+        let (mut notifier, mut now) = (Notifier::default(), Instant::now());
+        let mut notes = |goal| {
+            view(&with_goal(goal));
+            notes(&mut notifier, &mut now, &runner)
+        };
+        let nothing: [&str; 0] = [];
+        assert_eq!(notes(false), nothing);
+        assert_eq!(notes(true), ["Goal in logic"]);
+        assert_eq!(notes(true), nothing, "reported once");
 
         let reconnecting = ConnState::Reconnecting {
             attempt: 0,
@@ -1575,7 +1509,7 @@ pub(crate) mod tests {
             (
                 "no report yet",
                 SlotStatus {
-                    logic: Option::None,
+                    logic: None,
                     ..caught_up.clone()
                 },
             ),
@@ -1678,7 +1612,7 @@ pub(crate) mod tests {
         let LogicView::CaughtUp(got) = logic() else {
             panic!("not caught up");
         };
-        let pack = got.pack.clone();
+        let id = got.id.clone();
         assert_eq!(
             LogicView::CaughtUp(got),
             LogicView::CaughtUp(CaughtUp {
@@ -1687,8 +1621,8 @@ pub(crate) mod tests {
                 items: Arc::new(vec![13, 13, 20]),
                 checked: 2,
                 stuck: false,
-                goal: None,
-                pack,
+                goal: false,
+                id,
             })
         );
         runner.stop();
@@ -1884,7 +1818,7 @@ pub(crate) mod tests {
         let no = |errors| Some(SlotLogic::NoPack { errors });
         assert_eq!(logic(&runner), [no(2), None, no(0), None, None]);
 
-        // in_logic: missing ids whose level is Normal (SequenceBreak, Inspect don't count).
+        // in_logic: the missing ones among the report's.
         runner.stop();
         tokio::time::sleep(Duration::from_millis(50)).await;
         runner.packs.insert(
@@ -1900,21 +1834,9 @@ pub(crate) mod tests {
             let mut map = runner.shared.lock().unwrap();
             let p3 = map.get_mut("P3").unwrap();
             p3.missing = Arc::new([3, 4, 5, 6].into());
-            use AccessibilityLevel::*;
-            let levels = [
-                (3, Normal),
-                (4, SequenceBreak),
-                (5, Inspect),
-                (6, Normal),
-                (7, Normal),
-            ];
             p3.logic = Some(logic::LogicReport {
-                state: LogicState::Ready,
-                location_levels: Arc::new(levels.into()),
-                cleared_rule_levels: Arc::default(),
-                errors: Arc::default(),
-                error_total: 0,
-                seen: Default::default(),
+                in_logic: Arc::new([3, 6, 7].into()),
+                ..logic::LogicReport::state(LogicState::Ready)
             });
         }
         let ready = SlotLogic::Ready {
@@ -2012,7 +1934,7 @@ pub(crate) mod tests {
             let mut map = runner.shared.lock().unwrap();
             let p1 = map.get_mut("P1").unwrap();
             p1.logic = Some(logic::LogicReport {
-                state: LogicState::Ready,
+                in_logic: Arc::new([3].into()),
                 location_levels: Arc::new(
                     [
                         (3, AccessibilityLevel::Normal),
@@ -2020,10 +1942,9 @@ pub(crate) mod tests {
                     ]
                     .into(),
                 ),
-                cleared_rule_levels: Arc::new([(4, AccessibilityLevel::SequenceBreak)].into()),
                 errors: (0..25).map(|n| n.to_string()).collect(),
                 error_total: 1000,
-                seen: Default::default(),
+                ..logic::LogicReport::state(LogicState::Ready)
             });
         }
         let d = detail(&runner).unwrap();

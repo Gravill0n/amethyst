@@ -196,7 +196,7 @@
 	"notify_hint_one": "New hint: {receiving}'s {item} is at {location} in {finding}'s world",
 	"notify_hint_many": "{count} new hints",
 	"notify_unstuck": "No longer stuck",
-	"notify_goal_in_logic": "Goal in logic: {goal}",
+	"notify_goal_in_logic": "Goal in logic",
 	"notify_checks_one": "1 new check",
 	"notify_checks_many": "{count} new checks",
 	"notify_items": "{count} items",

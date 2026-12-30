@@ -37,7 +37,6 @@ use super::protocol::Hint;
 use super::session::{HandlerEvent, Session, hints_key};
 use crate::logic::{EngineHandle, LogicReport, Msg, Outgoing};
 use crate::lua::archipelago::SessionInfo;
-use crate::notify::known_goal;
 
 /// Connection state of one slot. Serialised as `{"kind": "Connecting"}`,
 /// `{"kind": "Reconnecting", "detail": {"attempt", "retry_at"}}`,
@@ -81,8 +80,6 @@ pub struct SlotStatus {
     pub items: Arc<Vec<i64>>,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
-    /// The location of the slot's goal, set at each `Connected` (full slots); see [`known_goal`].
-    pub goal: Option<i64>,
     /// The pack engine's latest report; None without an engine.
     pub logic: Option<LogicReport>,
     /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
@@ -447,8 +444,6 @@ impl Tracker {
                 // `Connected` replays every item from index 0.
                 status.items = Arc::default();
                 status.names = s.names(&slot.game);
-                status.goal = known_goal(&slot.game, &slot.slot_data)
-                    .and_then(|name| status.names.location_id(name));
                 status.hint_cost_pct = s.hint_cost();
             }
             HandlerEvent::HintPoints(n) => {
@@ -652,39 +647,6 @@ pub(crate) mod tests {
             .iter()
             .map(|(c, p)| (*c, p["cmd"].as_str().unwrap().to_owned()))
             .collect()
-    }
-
-    /// The recorded slot's status after `tests/fixtures/<pack>/<point>.jsonl`.
-    pub(crate) fn recorded(pack: &str, point: &str) -> SlotStatus {
-        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
-        let read = |file: String| std::fs::read_to_string(dir.join(pack).join(file)).unwrap();
-        let games: BTreeMap<String, crate::ap::protocol::GameData> =
-            serde_json::from_str(&read("datapackage.json".into())).unwrap();
-        // `preload_datapackage` keeps the package in memory: no cache directory is used.
-        let mut session = Session::new("", "", "", "");
-        for (game, data) in &games {
-            session.preload_datapackage(game, data);
-        }
-        let (mut tracker, mut map) = (Tracker::default(), BTreeMap::new());
-        for line in read(format!("{point}.jsonl")).lines() {
-            session
-                .handle_frame(line, |s, ev| tracker.apply(&mut map, "me", s, ev, 0))
-                .unwrap();
-        }
-        map.remove("me").unwrap()
-    }
-
-    #[test]
-    fn a_recorded_slots_goal_is_known() {
-        for (pack, goal) in [
-            ("emerald", "Ever Grande City - Champion Wallace"),
-            ("platinum", "Pokemon League - Champion Cynthia"),
-            ("celeste", "The Summit A - Level Clear"),
-        ] {
-            let st = recorded(pack, "start");
-            let name = st.goal.map(|id| st.names.location_name(id));
-            assert_eq!(name.as_deref(), Some(goal), "{pack}");
-        }
     }
 
     #[test]
@@ -962,15 +924,8 @@ pub(crate) mod tests {
 
     fn in_logic(s: &SlotStatus) -> Option<usize> {
         let r = s.logic.as_ref()?;
-        (r.state == crate::logic::LogicState::Ready).then(|| {
-            s.missing
-                .iter()
-                .filter(|id| {
-                    r.location_levels.get(id)
-                        == Some(&crate::pack::rules::AccessibilityLevel::Normal)
-                })
-                .count()
-        })
+        (r.state == crate::logic::LogicState::Ready)
+            .then(|| s.missing.intersection(&r.in_logic).count())
     }
 
     #[tokio::test]
