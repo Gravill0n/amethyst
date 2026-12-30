@@ -1,5 +1,6 @@
 pub mod ap;
 pub mod app;
+pub mod archipelago;
 pub mod dump;
 pub mod engine;
 pub mod last_seen;
