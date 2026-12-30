@@ -252,5 +252,14 @@
 	"notify_goal_in_logic": "Goal in logic: {goal}",
 	"notify_checks_one": "1 new check",
 	"notify_checks_many": "{count} new checks",
-	"notify_items": "{count} items"
+	"notify_items": "{count} items",
+	"notify_types_legend": "Show a notification for:",
+	"notify_types_unlocked": "New checks in logic",
+	"notify_types_unstuck": "Slot no longer stuck",
+	"notify_types_hint": "New hints",
+	"notify_types_goal_achievable": "Goal in logic",
+	"notify_types_goal_reached": "Goal reached by any player",
+	"notify_types_help": "To silence a single slot, use the Details tab of its page.",
+	"notify_types_load_failed": "Could not load the notification settings: {error}",
+	"notify_types_save_failed": "Could not save the notification settings: {error}"
 }

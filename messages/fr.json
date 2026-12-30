@@ -261,5 +261,14 @@
 	"notify_goal_in_logic": "Objectif en logique : {goal}",
 	"notify_checks_one": "1 nouvelle vérification",
 	"notify_checks_many": "{count} nouvelles vérifications",
-	"notify_items": "{count} objets"
+	"notify_items": "{count} objets",
+	"notify_types_legend": "Afficher une notification pour :",
+	"notify_types_unlocked": "Nouvelles vérifications en logique",
+	"notify_types_unstuck": "Emplacement qui n'est plus bloqué",
+	"notify_types_hint": "Nouveaux indices",
+	"notify_types_goal_achievable": "Objectif en logique",
+	"notify_types_goal_reached": "Objectif atteint par un joueur",
+	"notify_types_help": "Pour mettre un seul emplacement en sourdine, utilisez l'onglet Détails de sa page.",
+	"notify_types_load_failed": "Impossible de charger les réglages des notifications : {error}",
+	"notify_types_save_failed": "Impossible d'enregistrer les réglages des notifications : {error}"
 }

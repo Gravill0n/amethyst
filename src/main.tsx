@@ -11,6 +11,7 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import { getRoom, listRooms, setLocale } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
+import { NotifySwitches } from "./NotifySwitches.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
@@ -26,7 +27,10 @@ const rootRoute = createRootRoute({
 		<>
 			<header className="flex items-center justify-between p-4">
 				<h1 className="text-2xl font-semibold">{m.app_title()}</h1>
-				<LanguageSwitch />
+				<div className="flex items-center gap-4">
+					<NotifySwitches />
+					<LanguageSwitch />
+				</div>
 			</header>
 			<Outlet />
 		</>
