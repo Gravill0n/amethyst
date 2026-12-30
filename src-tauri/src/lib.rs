@@ -3,6 +3,7 @@ pub mod app;
 pub mod archipelago;
 pub mod dump;
 pub mod engine;
+pub mod helper;
 pub mod last_seen;
 pub mod logic;
 pub mod lua;
