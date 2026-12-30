@@ -44,6 +44,10 @@ helper no longer stop the others; a replaced apworld without a version gives no 
 can't fill the memory (5.7 GB before, 75 MB now); a hostile YAML in `Players` is refused; Amethyst kills the helper when
 it exits; a slot page can't stay on "Loading the logic…" in a quiet room.
 
+The real app was checked again on the fixed code: the same counts for the 8 slots, one notification for each item that
+opened checks and none for the others, none after a restart, and a killed helper comes back. Closing the window ends the
+helper within 0.1 s, even one that is frozen.
+
 ## Known limits
 - **An apworld that Archipelago also bundles:** without your newer copy, the older bundled one is used. The slot then
   says that its world couldn't be rebuilt and that the apworld's version can be the cause, not that it is missing.
