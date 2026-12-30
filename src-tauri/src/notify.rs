@@ -165,6 +165,12 @@ impl Slot {
             || matches!(&self.seen.logic, LogicView::CaughtUp(l) if self.logic != Some(l.into()))
     }
 
+    /// Whether there are hints to compare with, and a logic, with whether it is this run's.
+    fn known(&self) -> (bool, Option<bool>) {
+        let logic = self.logic.as_ref().map(|base| base.epoch.is_some());
+        (self.hints.is_some(), logic)
+    }
+
     /// A slot first seen in `v`, with its baseline from an earlier run.
     fn new(now: Instant, v: &SlotView, saved: SlotBaseline) -> Slot {
         // Only what `hint_key` reads is saved.
@@ -309,8 +315,9 @@ impl Notifier {
         }
     }
 
-    /// Whether, since the last call, something was reported (even if muted) or a click, pin or reset
-    /// was adopted: [`Self::baseline`] is then worth saving at once.
+    /// Whether, since the last call, something was reported (even if muted), a click, pin or reset
+    /// was adopted, a slot was unmuted, or a slot's first state was adopted (or dropped):
+    /// [`Self::baseline`] is then worth saving at once.
     pub fn take_urgent(&mut self) -> bool {
         std::mem::take(&mut self.urgent)
     }
@@ -368,6 +375,7 @@ impl Notifier {
             let saved = self.slots_saved.remove(&v.name).unwrap_or_default();
             Slot::new(now, v, saved)
         });
+        let known_before = slot.known();
         let on = &mut slot.comparable;
         // The part of a type that just went off, or is on again without a state adopted since, is
         // from before: it must not be compared, not even by the next run.
@@ -494,7 +502,7 @@ impl Notifier {
             // The late part, if any, is not a second summary.
             (slot.hints_saved, slot.logic_saved) = (false, false);
         }
-        self.urgent |= !lines.is_empty() || clicked;
+        self.urgent |= !lines.is_empty() || clicked || unmuted || slot.known() != known_before;
         (!lines.is_empty() && !v.muted && !unmuted).then(|| Note {
             title: title(locale, &v.name, since),
             body: escape_body(&lines.join("\n")),
@@ -2456,7 +2464,7 @@ mod tests {
         let (before, after) = every_line(1);
         for muted in [false, true] {
             let mut run = run_from(&before);
-            assert!(!run.notifier.take_urgent(), "adopted silently");
+            assert!(run.notifier.take_urgent(), "its first state");
             let mut v = after.clone();
             v[0].muted = muted;
             assert_eq!(run.after(0, &v), []);
@@ -2466,6 +2474,7 @@ mod tests {
             assert!(!run.notifier.take_urgent(), "once");
         }
         let mut run = run_from(&before);
+        run.notifier.take_urgent();
         let clicked = CaughtUp {
             manual: 1,
             ..before.clone()
@@ -2481,6 +2490,43 @@ mod tests {
         assert!(!run.notifier.take_urgent());
         run.settle(&goals(30));
         assert!(run.notifier.take_urgent(), "a goal");
+    }
+
+    /// The app may close before a save that can wait: these would be lost for the next run, or would
+    /// make it report what was silenced.
+    #[test]
+    fn a_first_state_or_an_unmute_makes_the_baseline_urgent_to_save() {
+        let before = logic([1], &[]);
+        let mut run = Run::new(Locale::En);
+        run.settle(&offline());
+        assert!(!run.notifier.take_urgent(), "nothing is known");
+        run.settle(&alice(LogicView::Behind, &[]));
+        assert!(run.notifier.take_urgent(), "the first hints");
+        run.settle(&at(&before));
+        assert!(run.notifier.take_urgent(), "the first logic");
+        run.settle(&at(&logic([1], &[SURF])));
+        assert!(!run.notifier.take_urgent(), "an item that opens nothing");
+
+        // Another pack than the last run's is adopted silently.
+        let mut run = run.restart();
+        let mut other = before.clone();
+        other.pack.variant = "other".into();
+        assert_eq!(run.settle(&at(&other)), []);
+        assert!(run.notifier.take_urgent(), "the first logic of a run");
+
+        // The goal of a muted slot is adopted silently too.
+        let goals = |muted, status| {
+            let mut v = at(&other);
+            v[0].muted = muted;
+            v[0].goal_status = Some(status);
+            v
+        };
+        run.settle(&goals(true, 20));
+        run.settle(&goals(true, 30));
+        run.notifier.take_urgent();
+        run.after(0, &goals(false, 30));
+        assert!(run.notifier.take_urgent(), "an unmute");
+        assert_eq!(run.restart().settle(&goals(false, 30)), []);
     }
 
     /// A file format: a change here needs a new version of the file.

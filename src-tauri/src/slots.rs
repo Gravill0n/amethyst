@@ -88,7 +88,7 @@ pub fn path(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
 /// `_` stay, every other byte becomes `%XX` (so no `/`, `\`, `.`, `..`, `:` or trailing space).
 /// Windows device names (`CON`, `NUL`, `COM1`, …, reserved even with an extension) get their first
 /// letter escaped, and the empty name becomes a lone `%`, which no other name produces.
-fn component(name: &str) -> String {
+pub(crate) fn component(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {

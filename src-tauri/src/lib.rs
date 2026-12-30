@@ -2,6 +2,7 @@ pub mod ap;
 pub mod app;
 pub mod dump;
 pub mod engine;
+pub mod last_seen;
 pub mod logic;
 pub mod lua;
 pub mod notify;

@@ -1353,6 +1353,19 @@ pub(crate) mod tests {
         runner.ping.send_replace(());
     }
 
+    /// Gives your slot `name` one unfound hint per location, as a data storage read does.
+    pub(crate) fn set_hints(runner: &RoomRunner, name: &str, locations: &[&str]) {
+        let hints = locations.iter().map(|location| HintRow {
+            location: (*location).to_owned(),
+            ..hint_row(name, "P5", "Potion", false)
+        });
+        let mut map = runner.shared.lock().unwrap();
+        let st = map.get_mut(name).unwrap();
+        (st.hints, st.hints_read) = (Arc::new(hints.collect()), true);
+        drop(map);
+        runner.ping.send_replace(());
+    }
+
     const STATIC: &str = "/api/static_tracker/FakeTracker";
     const LIVE: &str = "/api/tracker/FakeTracker";
 
