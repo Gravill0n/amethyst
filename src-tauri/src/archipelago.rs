@@ -607,6 +607,15 @@ pub(crate) mod tests {
             .unwrap();
         // The launcher finds the helper by this name.
         assert!(source.contains(&format!("Component(\"{COMPONENT}\"")));
+        let mut python = Command::new("python3")
+            .args(["-c", "import ast, sys; ast.parse(sys.stdin.buffer.read())"])
+            .stdin(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = python.stdin.take().unwrap();
+        stdin.write_all(source.as_bytes()).unwrap();
+        drop(stdin);
+        assert!(python.wait().unwrap().success(), "not Python");
         let manifest = zip.by_name("amethyst_helper/archipelago.json").unwrap();
         assert!(serde_json::from_reader::<_, serde_json::Value>(manifest).is_ok());
     }

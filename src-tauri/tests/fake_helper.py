@@ -15,6 +15,7 @@ argv[2], if any, picks how the whole helper behaves:
 - "silent" never says hello.
 - "deaf" never reads.
 - "stubborn" stays after the end of stdin, with a child that has its pipes too.
+- "0.6.9" says that this is Archipelago's version.
 """
 import json
 import os
@@ -62,7 +63,7 @@ if mode == "stubborn" and os.fork() == 0:
     time.sleep(60)
     os._exit(0)
 sys.stdout.buffer.write(b'Loading worlds...\n\xff\xfe\n[]\n{"op": "hello"}\n')
-say({"op": "hello", "versions": {"archipelago": "0.6.8", "tracker": "0.3.9"}})
+say({"op": "hello", "versions": {"archipelago": mode if mode == "0.6.9" else "0.6.8", "tracker": "0.3.9"}})
 if mode == "deaf":
     time.sleep(60)
 

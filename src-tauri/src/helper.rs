@@ -973,6 +973,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::room::tests::wait_until;
 
     /// A helper on the fake one in `tests/`, which logs what it is asked.
     struct Fake {
@@ -1702,7 +1703,8 @@ pub(crate) mod tests {
             0 => Err(Why::NoArchipelago),
             1 => Err(Why::NoTracker),
             2 => Ok(command("/no/such/launcher", &path, "")),
-            _ => Ok(command("python3", &path, "")),
+            3 => Ok(command("python3", &path, "")),
+            _ => Ok(command("python3", &path, "0.6.9")),
         };
         let helper = Helper::with_limits(start, LONG);
         let slot = helper.slot("Alice");
@@ -1725,9 +1727,93 @@ pub(crate) mod tests {
             unreachable!()
         };
         assert!(detail.unwrap().contains("os error 2"));
-        step.store(3, Ordering::Relaxed);
-        helper.retry();
-        logic(&slot, 1, 1).await;
+        for (to, version) in [(3, "0.6.8"), (4, "0.6.9")] {
+            step.store(to, Ordering::Relaxed);
+            helper.retry();
+            let has = |r: &Report| matches!(r, Report::Ready { world, .. } if world.archipelago == version);
+            wait_for(&slot, has).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_does_not_wait_for_an_answer() {
+        let limits = Limits {
+            close: Duration::from_millis(200),
+            ..LONG
+        };
+        let fake = fake_with("busy", "", limits);
+        let slot = fake.helper.slot("Alice");
+        slot.send(state(&info("Hangs", json!({})), 1, 1));
+        let loads = |n| fake.log.0.exists() && fake.log.ops("Alice").len() == n;
+        wait_until("asked", || loads(1)).await;
+        fake.helper.retry();
+        wait_until("asked again", || loads(2)).await;
+    }
+
+    /// The slot Alice, whose first load is asked, without a process.
+    fn loading() -> (Slots, watch::Receiver<Report>) {
+        let mut slots = Slots::default();
+        let (reports_tx, reports) = watch::channel(Report::Loading);
+        let newest = Newest::default();
+        *newest.lock().unwrap() = Some(state(&info("Plain", json!({})), 1, 1));
+        slots.take(Msg::Slot("Alice".into(), reports_tx, newest));
+        slots.take(Msg::State("Alice".into()));
+        let versions = json!({"archipelago": "0.6.8", "tracker": null});
+        says(&mut slots, json!({"op": "hello", "versions": versions}));
+        assert_eq!(asks(&mut slots).get("yaml"), None);
+        (slots, reports)
+    }
+
+    fn says(slots: &mut Slots, answer: Value) {
+        slots.answer(serde_json::from_value(answer).unwrap());
+    }
+
+    /// The next question, a load.
+    fn asks(slots: &mut Slots) -> Value {
+        let line = slots.next().expect("nothing to ask");
+        let asked: Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(asked["op"], "load");
+        asked
+    }
+
+    #[test]
+    fn a_yaml_picked_during_a_load_waits_for_its_own() {
+        let loaded = json!({"op": "loaded", "slot": "Alice", "world_version": "1", "regions": {},
+            "yaml_digest": null, "restores_options": true});
+        let failed = json!({"op": "failed", "slot": "Alice", "why": "needs_yaml"});
+        for first in [Some(loaded), Some(failed), None] {
+            let (mut slots, _reports) = loading();
+            let (answer, mut answered) = oneshot::channel();
+            let pick = Pick {
+                file: "/a.yaml".into(),
+                answer,
+                asked: false,
+            };
+            slots.take(Msg::Yaml("Alice".into(), pick));
+            match first.clone() {
+                Some(answer) => says(&mut slots, answer),
+                None => {
+                    slots.take(Msg::Retry);
+                    // As for its new process.
+                    slots.asked = None;
+                }
+            }
+            let waits = Err(oneshot::error::TryRecvError::Empty);
+            assert_eq!(answered.try_recv(), waits, "{first:?}");
+            assert_eq!(asks(&mut slots)["yaml"], "/a.yaml", "{first:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_detail_is_cut() {
+        let (mut slots, reports) = loading();
+        let detail = "é".repeat(5 * MAX_DETAIL);
+        let failed = json!({"op": "failed", "slot": "Alice", "why": "crash", "detail": detail});
+        says(&mut slots, failed);
+        let Report::Failed { detail, .. } = &*reports.borrow() else {
+            unreachable!()
+        };
+        assert_eq!(detail.as_ref().unwrap().chars().count(), MAX_DETAIL);
     }
 
     #[tokio::test]

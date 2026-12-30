@@ -1881,6 +1881,20 @@ pub(crate) mod tests {
             goal: true,
         };
         assert_eq!(logic(&runner)[2], Some(ready));
+        assert!(!runner.snapshot().slots[2].stuck);
+        {
+            let mut map = runner.shared.lock().unwrap();
+            let p3 = map.get_mut("P3").unwrap();
+            (p3.checked, p3.total) = (3, 7);
+            p3.logic = Report::Ready {
+                epoch: 1,
+                items: 3,
+                in_logic: Default::default(),
+                goal: false,
+                world: world(&[]),
+            };
+        }
+        assert!(runner.snapshot().slots[2].stuck);
         runner.shared.lock().unwrap().get_mut("P3").unwrap().logic = Report::Loading;
         assert_eq!(logic(&runner)[2], Some(SlotLogic::Loading));
     }

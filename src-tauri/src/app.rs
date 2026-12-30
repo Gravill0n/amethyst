@@ -3303,10 +3303,15 @@ mod tests {
         shows("P1", Why::NoTracker).await;
         assert!(!log.0.exists(), "nothing ran yet");
         std::fs::write(setup.worlds.join("tracker.apworld"), "").unwrap();
+        let mut changes = (state.runner.lock().unwrap().as_ref().unwrap()).subscribe();
+        changes.borrow_and_update();
         // Pressed twice.
         restart_logic(&state);
         restart_logic(&state);
         let ready = |name| matches!(detail(name).logic, SlotLogic::Ready { .. });
+        // What makes the page read it.
+        let changed = tokio::time::timeout(Duration::from_secs(5), changes.changed()).await;
+        changed.expect("no change was told").unwrap();
         wait_until("P1's logic", || ready("P1")).await;
         shows("P4", Why::NoApworld).await;
 
@@ -3473,11 +3478,19 @@ mod tests {
         let state = AppState::load(config.clone(), config.clone(), pc.places());
         assert_eq!(logic_setup(&state), None);
         let found = pc.appimage("home/Applications/Archipelago_0.6.8.AppImage");
-        pc.file("home/.local/share/Archipelago", b"a file in the way");
+        let in_the_way = pc.file("home/.local/share/Archipelago", b"a file in the way");
         let error = set_up(&state, &found).unwrap_err();
         assert!(matches!(&error, SetupError::WriteFailed(why) if !why.is_empty()));
         assert_eq!(settings::archipelago(&config), None);
         assert!(!logic_setup(&state).unwrap().chosen);
+
+        // The helper can be installed, but the choice can't be saved.
+        std::fs::remove_file(in_the_way).unwrap();
+        std::fs::create_dir_all(config.join("settings.json")).unwrap();
+        for result in [choose(&state, &found), set_up(&state, &found)] {
+            assert!(matches!(&result, Err(SetupError::SaveFailed(why)) if !why.is_empty()));
+            assert!(!logic_setup(&state).unwrap().chosen);
+        }
     }
 
     #[test]
