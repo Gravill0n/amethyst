@@ -47,6 +47,8 @@ import {
 	saveRoom,
 	sendChat,
 	setLocale,
+	setSlotGoal,
+	setSlotMuted,
 	setSlotPack,
 	type UpdateRoomInput,
 	updateRoom,
@@ -179,6 +181,8 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		logic: { kind: "NoPack", detail: { errors: 1 } },
 		pack: { uid: "u", name: "Mini", version: "1.0", variant: "ap" },
 		choice: { kind: "Pack", detail: { uid: "u", variant: "ap" } },
+		muted: true,
+		goal: { location: "Cave", picked: true, level: null },
 		pack_dirs: ["/packs"],
 		errors: ["e"],
 		items: [{ name: "Potion", count: 2 }],
@@ -188,6 +192,7 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
+	expect(SlotDetail.parse({ ...detail, goal: null }).goal).toBeNull();
 	for (const choice of [{ kind: "Auto" }, { kind: "None" }])
 		expect(PackChoice.parse(choice)).toEqual(choice);
 	for (const level of [
@@ -348,6 +353,65 @@ test("mock set_slot_pack saves the choice and restarts the room", async () => {
 			.handle("set_slot_pack", { name: "Ash", choice: { kind: "Auto" } })
 			.catch((e) => e),
 	).toBeTypeOf("string");
+});
+
+test("mock set_slot_muted and set_slot_goal check like Rust and survive a reload", async () => {
+	const state = seedMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const mock = createMock(new URLSearchParams(), state);
+	const slot = async (name: string, m = mock) => {
+		const d = SlotDetail.parse(await m.handle("get_slot", { name }));
+		return { muted: d.muted, goal: d.goal };
+	};
+	const mute = (name: string, muted: boolean) =>
+		mock.handle("set_slot_muted", { name, muted }).catch((e) => e);
+	const pick = (name: string, location: string | null) =>
+		mock.handle("set_slot_goal", { name, location }).catch((e) => e);
+	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
+
+	const known = {
+		location: "Ever Grande City - Champion Wallace",
+		picked: false,
+		level: "None",
+	};
+	expect(await slot("Gravi_Emerald")).toEqual({ muted: false, goal: known });
+	expect(await slot("Gravi_Zelda")).toEqual({ muted: false, goal: null });
+
+	expect(await mute("Gravi_Emerald", true)).toBeNull();
+	expect(await pick("Gravi_Emerald", "Granite Cave - Item 1")).toBeNull();
+	// No level: the slot has no pack.
+	expect(await pick("Gravi_Zelda", "Sanctuary")).toBeNull();
+	const emerald = {
+		muted: true,
+		goal: { location: "Granite Cave - Item 1", picked: true, level: "Normal" },
+	};
+	const zelda = {
+		muted: false,
+		goal: { location: "Sanctuary", picked: true, level: null },
+	};
+	// No restart.
+	expect(Overview.parse(mock.tick()).runner).toBe(runner);
+
+	expect(await mute("Ash", true)).toBe("unknown slot Ash");
+	expect(await pick("Ash", null)).toBe("unknown slot Ash");
+	for (const location of ["Sanctuary", "granite cave - item 1", "Surf", ""])
+		expect(await pick("Gravi_Emerald", location)).toBe(
+			`unknown location ${location}`,
+		);
+	expect(await slot("Gravi_Emerald")).toEqual(emerald);
+	expect(await slot("Gravi_Zelda")).toEqual(zelda);
+
+	const reloaded = createMock(
+		new URLSearchParams(),
+		JSON.parse(JSON.stringify(state)),
+	);
+	expect(await slot("Gravi_Emerald", reloaded)).toEqual(emerald);
+	expect(await slot("Gravi_Zelda", reloaded)).toEqual(zelda);
+
+	expect(await pick("Gravi_Emerald", null)).toBeNull();
+	expect(await slot("Gravi_Emerald")).toEqual({ muted: true, goal: known });
+	await mock.handle("disconnect_room", {});
+	expect(await mute("Gravi_Emerald", false)).toBe("no active room");
+	expect(await pick("Gravi_Emerald", null)).toBe("no active room");
 });
 
 test("ChatPart rejects a part without text", () => {
@@ -775,6 +839,37 @@ test("slot and pack wrappers call get_slot, list_packs and set_slot_pack", async
 		["list_packs", {}],
 		["set_slot_pack", { name: "Gravi_Emerald", choice: { kind: "None" } }],
 	]);
+});
+
+test("setSlotMuted and setSlotGoal send their arguments and reject when the command fails", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	const name = "Gravi_Emerald";
+	await setSlotMuted(name, true);
+	await setSlotGoal(name, "Route 104 - Item 1");
+	await setSlotGoal(name, null);
+	expect(calls).toEqual([
+		["set_slot_muted", { name, muted: true }],
+		["set_slot_goal", { name, location: "Route 104 - Item 1" }],
+		["set_slot_goal", { name, location: null }],
+	]);
+
+	const failing = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockSetPrefsError=1"),
+	);
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	const before = await getSlot(name);
+	await expect(setSlotMuted(name, true)).rejects.toBe(
+		"mock: set_slot_muted failed",
+	);
+	await expect(setSlotGoal(name, "Route 104 - Item 1")).rejects.toBe(
+		"mock: set_slot_goal failed",
+	);
+	expect(await getSlot(name)).toEqual(before);
 });
 
 test("setLocale sends the locale and rejects when the command fails", async () => {

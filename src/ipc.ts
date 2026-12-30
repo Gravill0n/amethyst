@@ -182,6 +182,17 @@ export const SlotDetail = z.object({
 		})
 		.nullable(),
 	choice: PackChoice,
+	/** None of its changes gives a notification. */
+	muted: z.boolean(),
+	/** The location that is its goal: your pick, else the known one; null with neither. `location` is
+	 * "Unknown" for a pick until the slot connects; `level` is null without a pack level for it. */
+	goal: z
+		.object({
+			location: z.string(),
+			picked: z.boolean(),
+			level: AccessibilityLevel.nullable(),
+		})
+		.nullable(),
 	/** The folders searched for packs. */
 	pack_dirs: z.array(z.string()),
 	/** The pack's first errors (at most 20). */
@@ -523,6 +534,24 @@ export async function setSlotPack(
 	choice: PackChoice,
 ): Promise<void> {
 	await invoke("set_slot_pack", { name, choice });
+}
+
+/** Silences your slot's notifications, or not; no restart. Like `setSlotGoal`, rejects with a
+ * message and changes nothing for others' slots, no active room or a failed save. */
+export async function setSlotMuted(
+	name: string,
+	muted: boolean,
+): Promise<void> {
+	await invoke("set_slot_muted", { name, muted });
+}
+
+/** Picks your slot's goal: one of `getHintNames`' locations, exactly. Null goes back to the known
+ * goal. Also rejects an unknown location, or any before the slot first connects. */
+export async function setSlotGoal(
+	name: string,
+	location: string | null,
+): Promise<void> {
+	await invoke("set_slot_goal", { name, location });
 }
 
 export function onOverview(cb: (o: Overview) => void): Promise<UnlistenFn> {

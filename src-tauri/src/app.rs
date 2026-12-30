@@ -24,7 +24,7 @@ use crate::room::{
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
-use crate::slots::{self, PackChoice};
+use crate::slots::{self, PackChoice, SlotPrefs};
 use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
 
 /// Shared app state. `secrets` must only be used on tokio's blocking pool (`blocking` or
@@ -446,6 +446,19 @@ pub fn slot_detail(
     r.slot_detail(name, choice.into(), dirs)
 }
 
+/// The active room, refused if slot `name` isn't one of yours in it.
+fn active_room<'a>(file: &'a RoomsFile, name: &str) -> Result<&'a Room, String> {
+    let room = file
+        .active
+        .as_deref()
+        .and_then(|id| file.rooms.iter().find(|r| r.id == id))
+        .ok_or("no active room")?;
+    if !room.my_slots.iter().any(|s| s == name) {
+        return Err(format!("unknown slot {name}"));
+    }
+    Ok(room)
+}
+
 /// Saves `choice` for your slot `name` of the active room (`slots/<seed>/<slot>.json`); the caller
 /// then restarts the room so the choice applies. Refuses with no active room or a slot that isn't
 /// yours.
@@ -455,18 +468,66 @@ pub fn save_slot_pack(
     name: &str,
     choice: &PackChoice,
 ) -> Result<(), String> {
-    let room = file
-        .active
-        .as_deref()
-        .and_then(|id| file.rooms.iter().find(|r| r.id == id))
-        .ok_or("no active room")?;
-    if !room.my_slots.iter().any(|s| s == name) {
-        return Err(format!("unknown slot {name}"));
-    }
+    let room = active_room(file, name)?;
     slots::save(config_dir, &room.seed_name, name, choice).map_err(|e| {
         eprintln!("could not save the pack choice of {name}: {e}");
         "could not save the pack choice".to_owned()
     })
+}
+
+/// Silences your slot `name` of the active room, or not: saved, then applied to the running room.
+pub fn set_muted(state: &AppState, name: &str, muted: bool) -> Result<(), String> {
+    let file = state.rooms.lock().unwrap();
+    let room = active_room(&file, name)?;
+    change_prefs(state, room, name, |p| p.muted = muted)
+}
+
+/// Picks `location` as the goal of your slot `name` of the active room, or clears the pick: saved,
+/// then applied to the running room. Refuses anything but an exact location name of the slot's game,
+/// so any location before the slot first connects.
+pub fn set_goal(state: &AppState, name: &str, location: Option<&str>) -> Result<(), String> {
+    let file = state.rooms.lock().unwrap();
+    let room = active_room(&file, name)?;
+    let goal = match location {
+        None => None,
+        Some(location) => {
+            let runner = state.runner.lock().unwrap();
+            let names = runner.as_ref().and_then(|r| r.loaded_names(name));
+            let names =
+                names.ok_or_else(|| format!("the location names of {name} are not loaded yet"))?;
+            let id = names.location_id(location);
+            Some(id.ok_or_else(|| format!("unknown location {location}"))?)
+        }
+    };
+    change_prefs(state, room, name, |p| p.goal = goal)
+}
+
+/// Saves `change` to the prefs of slot `name` of the active `room`, then applies them to its
+/// runner, if any. `room` borrows the locked `state.rooms`, which every runner swap takes first, so
+/// the runner is still `room`'s after the write. Its own lock isn't held while writing: async tasks
+/// take it.
+fn change_prefs(
+    state: &AppState,
+    room: &Room,
+    name: &str,
+    change: impl FnOnce(&mut SlotPrefs),
+) -> Result<(), String> {
+    let prefs =
+        slots::save_prefs(&state.config_dir, &room.seed_name, name, change).map_err(|e| {
+            eprintln!("could not save the notification settings of {name}: {e}");
+            "could not save the notification settings".to_owned()
+        })?;
+    if let Some(r) = state.runner.lock().unwrap().as_ref() {
+        r.set_slot_prefs(name, prefs);
+    }
+    Ok(())
+}
+
+/// Gives a new `runner` of `room` the saved prefs of your slots.
+fn restore_prefs(config_dir: &Path, room: &Room, runner: &RoomRunner) {
+    for name in &room.my_slots {
+        runner.set_slot_prefs(name, slots::load_prefs(config_dir, &room.seed_name, name));
+    }
 }
 
 /// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
@@ -745,7 +806,8 @@ pub fn slot_packs(
     packs
 }
 
-/// Scans the packs folders and resolves your slots' packs (`slot_packs`), then starts the room.
+/// Scans the packs folders and resolves your slots' packs (`slot_packs`), then starts the room
+/// with your slots' saved prefs.
 /// Called on a blocking-pool thread (like the keyring work around it), so neither the scan nor the
 /// pack opening blocks the UI or the reactor. `RoomRunner::start` spawns tokio tasks, so it needs
 /// the runtime's context.
@@ -753,9 +815,11 @@ fn spawn_runner(app: &AppHandle, state: &AppState, room: &Room, password: &str) 
     // ponytail: rescans on every (re)start; cache the catalog if large folders make starts slow.
     let catalog = catalog::scan(&slots::pack_dirs(app.path().document_dir().ok()));
     let packs = slot_packs(&state.config_dir, room, &catalog);
-    tauri::async_runtime::block_on(async {
+    let runner = tauri::async_runtime::block_on(async {
         RoomRunner::start(room, password, &state.cache_dir, packs)
-    })
+    });
+    restore_prefs(&state.config_dir, room, &runner);
+    runner
 }
 
 /// Activates room `id` and streams its overview, replacing the current runner only once
@@ -1053,6 +1117,26 @@ async fn set_slot_pack(app: AppHandle, name: String, choice: SlotChoice) -> Resu
     .await
 }
 
+/// Silences your slot's notifications, or not, without a restart.
+#[tauri::command]
+async fn set_slot_muted(app: AppHandle, name: String, muted: bool) -> Result<(), String> {
+    blocking(app, move |_, state| set_muted(state, &name, muted)).await
+}
+
+/// Picks your slot's goal by its exact location name, without a restart; `null` goes back to the
+/// known goal.
+#[tauri::command]
+async fn set_slot_goal(
+    app: AppHandle,
+    name: String,
+    location: Option<String>,
+) -> Result<(), String> {
+    blocking(app, move |_, state| {
+        set_goal(state, &name, location.as_deref())
+    })
+    .await
+}
+
 /// The active room's chat buffer, oldest first; empty with no active room.
 #[tauri::command]
 async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
@@ -1310,6 +1394,8 @@ pub fn run() {
             get_slot,
             list_packs,
             set_slot_pack,
+            set_slot_muted,
+            set_slot_goal,
             get_chat,
             send_chat,
             get_hint_names,
@@ -2877,6 +2963,133 @@ mod tests {
             assert_eq!(PackChoice::from(got), want);
         }
         assert!(serde_json::from_value::<SlotChoice>(json!("auto")).is_err());
+    }
+
+    /// [`app_state`] with `room` active, on a runner started and given its saved prefs as
+    /// `spawn_runner` does.
+    fn running(dir: &Path, room: Room) -> AppState {
+        let state = app_state(dir);
+        let runner = RoomRunner::start(&room, "", dir, BTreeMap::new());
+        restore_prefs(dir, &room, &runner);
+        *state.runner.lock().unwrap() = Some(runner);
+        *state.rooms.lock().unwrap() = RoomsFile {
+            active: Some(room.id.clone()),
+            rooms: vec![room],
+            ..Default::default()
+        };
+        state
+    }
+
+    /// Slot `name`'s mute and goal (name, picked) in the running room.
+    fn live_prefs(state: &AppState, name: &str) -> (bool, Option<(String, bool)>) {
+        let runner = state.runner.lock().unwrap();
+        let d = slot_detail(&state.config_dir, runner.as_ref(), name, &[]).unwrap();
+        (d.muted, d.goal.map(|g| (g.location, g.picked)))
+    }
+
+    /// Waits until slot `name` has its game's names.
+    async fn names_loaded(state: &AppState, name: &str) {
+        crate::room::tests::wait_until("the location names", || {
+            let runner = state.runner.lock().unwrap();
+            let names = runner.as_ref().unwrap().hint_names(name).unwrap();
+            !names.locations.is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn slot_mute_and_goal_apply_live_and_at_the_next_start() {
+        use crate::room::tests::{mock, room};
+        let dir = temp_dir("prefs");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let room = room(&addr, &["P1", "P2"]);
+        let state = running(&dir, room.clone());
+        names_loaded(&state, "P1").await;
+        let runner_id = || state.runner.lock().unwrap().as_ref().unwrap().id();
+        let id = runner_id();
+        assert_eq!(live_prefs(&state, "P1"), (false, None));
+
+        set_muted(&state, "P1", true).unwrap();
+        set_goal(&state, "P1", Some("Cave")).unwrap();
+        let both = (true, Some(("Cave".to_owned(), true)));
+        assert_eq!(live_prefs(&state, "P1"), both);
+        assert_eq!(live_prefs(&state, "P2"), (false, None));
+        assert_eq!(runner_id(), id, "no restart");
+
+        let next = running(&dir, room);
+        assert!(live_prefs(&next, "P1").0, "before it connects");
+        names_loaded(&next, "P1").await;
+        assert_eq!(live_prefs(&next, "P1"), both);
+
+        // Clearing one keeps the other.
+        set_goal(&next, "P1", None).unwrap();
+        assert_eq!(live_prefs(&next, "P1"), (true, None));
+        set_muted(&next, "P1", false).unwrap();
+        assert_eq!(live_prefs(&next, "P1"), (false, None));
+        assert_eq!(slots::load_prefs(&dir, "1", "P1"), Default::default());
+    }
+
+    #[tokio::test]
+    async fn slot_mute_and_goal_refusals_save_nothing() {
+        use crate::room::tests::{mock, room};
+        let dir = temp_dir("prefs-refused");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let state = running(&dir, room(&addr, &["P1"]));
+        names_loaded(&state, "P1").await;
+
+        // Someone else's slot, and no slot at all.
+        for name in ["P2", "Nobody"] {
+            let unknown = Err(format!("unknown slot {name}"));
+            assert_eq!(set_muted(&state, name, true), unknown);
+            assert_eq!(set_goal(&state, name, Some("Cave")), unknown);
+            assert_eq!(set_goal(&state, name, None), unknown);
+        }
+        // Only an exact location name of the slot's game: no item, no case folding, no id.
+        for location in ["cave", "Cave ", "Potion", "4", "Unknown", ""] {
+            assert_eq!(
+                set_goal(&state, "P1", Some(location)),
+                Err(format!("unknown location {location}"))
+            );
+        }
+        assert_eq!(live_prefs(&state, "P1"), (false, None));
+
+        // Never connected: there is no name to check against.
+        let offline = running(&dir, room("ws://127.0.0.1:1", &["P1"]));
+        let not_loaded = Err("the location names of P1 are not loaded yet".to_owned());
+        assert_eq!(set_goal(&offline, "P1", Some("Cave")), not_loaded);
+        // No runner at all (the password can't be read).
+        drop(offline.runner.lock().unwrap().take());
+        assert_eq!(set_goal(&offline, "P1", Some("Cave")), not_loaded);
+
+        state.rooms.lock().unwrap().active = None;
+        let inactive = Err("no active room".to_owned());
+        assert_eq!(set_muted(&state, "P1", true), inactive);
+        assert_eq!(set_goal(&state, "P1", Some("Cave")), inactive);
+
+        assert!(!dir.join("slots").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_slot_prefs_write_changes_neither_the_file_nor_the_runner() {
+        use crate::room::tests::{mock, room};
+        let dir = temp_dir("prefs-failed");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let state = running(&dir, room(&addr, &["P1"]));
+        names_loaded(&state, "P1").await;
+        set_muted(&state, "P1", true).unwrap();
+        let saved = slots::load_prefs(&dir, "1", "P1");
+
+        // A file where the `slots` folder goes makes every write fail.
+        std::fs::rename(dir.join("slots"), dir.join("moved")).unwrap();
+        std::fs::write(dir.join("slots"), "").unwrap();
+        let failed = Err("could not save the notification settings".to_owned());
+        assert_eq!(set_muted(&state, "P1", false), failed);
+        assert_eq!(set_goal(&state, "P1", Some("Cave")), failed);
+        std::fs::remove_file(dir.join("slots")).unwrap();
+        std::fs::rename(dir.join("moved"), dir.join("slots")).unwrap();
+
+        assert_eq!(live_prefs(&state, "P1"), (true, None));
+        assert_eq!(slots::load_prefs(&dir, "1", "P1"), saved);
     }
 
     /// What `packImageUrl` + `convertFileSrc` build: the slot encoded, then the whole path

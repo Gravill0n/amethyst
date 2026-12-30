@@ -858,6 +858,12 @@ impl RoomRunner {
             locations: names.location_names(),
         })
     }
+
+    /// Your slot `slot`'s game's names; None until they are loaded (it never connected).
+    pub fn loaded_names(&self, slot: &str) -> Option<GameNames> {
+        let names = self.shared.lock().unwrap().get(slot)?.names.clone();
+        (!names.location_names().is_empty()).then_some(names)
+    }
 }
 
 impl RoomRunner {

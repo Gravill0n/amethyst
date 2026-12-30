@@ -88,12 +88,16 @@ export type MockState = {
 	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | "Stuck" | null;
 	/** `mockSetPackError`: set_slot_pack fails. */
 	setPackError?: boolean;
+	/** `mockSetPrefsError`: set_slot_muted and set_slot_goal fail. */
+	setPrefsError?: boolean;
 	/** `mockLocaleError`: set_locale fails. */
 	localeError?: boolean;
 	/** `mockHintError`: request_hint fails with this HintError, or throws (`throw`). */
 	hintError?: string | null;
 	/** Saved pack choices by slot name; absent means Auto. */
 	choices: Record<string, PackChoice>;
+	/** Silenced slots and picked goals by slot name; absent in state saved before they existed. */
+	prefs?: Record<string, { muted?: boolean; goal?: string | null }>;
 	/** The invented pack's state (src/mock/pack.ts); absent in state saved before it existed. */
 	pack?: MockPackState;
 	/** Hints about your slots, unsorted; absent in state saved before they existed. */
@@ -179,13 +183,17 @@ const ITEMS: Record<string, SlotDetail["items"]> = {
 		{ name: "Rupees (20)", count: 3 },
 	],
 };
+/** Each game's goal location known without a pick (Rust reads it from `slot_data`). */
+const KNOWN_GOAL: Record<string, string> = {
+	"Pokemon Emerald": "Ever Grande City - Champion Wallace",
+};
 /** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
 const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
 const HINT_POINTS: Record<string, number> = {
 	Gravi_Emerald: 12,
 	Gravi_Zelda: 2,
 };
-/** Hint autocomplete per game, sorted like Rust; your Emerald slot's locations are its MISSING. */
+/** Hint autocomplete per game, sorted like Rust; your Emerald slot's locations are its goal and its MISSING. */
 const HINT_NAMES: Record<string, HintNames> = {
 	"Pokemon Emerald": {
 		items: [
@@ -197,7 +205,7 @@ const HINT_NAMES: Record<string, HintNames> = {
 			"Super Potion",
 			"Surf",
 		],
-		locations: MISSING.map((x) => x.name),
+		locations: [KNOWN_GOAL["Pokemon Emerald"], ...MISSING.map((x) => x.name)],
 	},
 	"A Link to the Past": {
 		items: [
@@ -384,6 +392,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockHintError=<HintError>` makes request_hint fail with it once its checks pass (no hint, no
  * points spent); `mockHintError=throw` makes it throw instead.
  * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
+ * set_slot_muted and set_slot_goal save without a restart; `mockSetPrefsError=1` makes both fail once
+ * their checks pass. Gravi_Emerald's goal is known (out of logic), Gravi_Zelda's is not.
  * `mockLocaleError=1` makes set_locale fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -440,6 +450,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			? (params.get("mockLogic") as MockState["logic"])
 			: null,
 		setPackError: params.get("mockSetPackError") === "1",
+		setPrefsError: params.get("mockSetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
 		choices: {},
@@ -549,17 +560,53 @@ export function createMock(
 						? ("Normal" as const)
 						: NOT_NORMAL[(j - inLogic) % NOT_NORMAL.length],
 		}));
+		const prefs = s.prefs?.[name];
+		const goal = prefs?.goal ?? KNOWN_GOAL[game];
 		return {
 			name,
 			game,
 			logic,
 			pack,
 			choice,
+			muted: prefs?.muted ?? false,
+			goal: goal
+				? {
+						location: goal,
+						picked: !!prefs?.goal,
+						level:
+							logic.kind === "Ready" && goal === KNOWN_GOAL[game]
+								? "None"
+								: (missing.find((x) => x.name === goal)?.level ?? null),
+					}
+				: null,
 			pack_dirs: PACK_DIRS,
 			errors,
 			items: ITEMS[game] ?? [],
 			missing,
 		};
+	}
+
+	/** Like Rust's set_muted and set_goal: the same checks and messages, then the save. No restart. */
+	function setPrefs(
+		cmd: string,
+		name: string,
+		change: { muted: boolean } | { goal: string | null },
+	) {
+		const room = activeRoom();
+		if (!room) throw "no active room";
+		const slot = room.slots.find((x) => x.name === name);
+		if (!slot || !room.my_slots.includes(name)) throw `unknown slot ${name}`;
+		if ("goal" in change && change.goal !== null) {
+			// An unreadable password connects nothing, so no name is loaded.
+			const names = HINT_NAMES[slot.game];
+			if (!names || s.banner === "PasswordUnavailable")
+				throw `the location names of ${name} are not loaded yet`;
+			if (!names.locations.includes(change.goal))
+				throw `unknown location ${change.goal}`;
+		}
+		if (s.setPrefsError) throw `mock: ${cmd} failed`;
+		s.prefs = { ...s.prefs, [name]: { ...s.prefs?.[name], ...change } };
+		return null;
 	}
 
 	/** Like Rust's pack commands: null until the pack is Ready or NoPack (it has no report yet).
@@ -799,6 +846,12 @@ export function createMock(
 				restart();
 				return null;
 			}
+			case "set_slot_muted":
+				return setPrefs(cmd, String(a.name), { muted: a.muted === true });
+			case "set_slot_goal":
+				return setPrefs(cmd, String(a.name), {
+					goal: a.location as string | null,
+				});
 			case "get_pack_ui": {
 				const st = packStateOf(String(a.name));
 				return st && mockPackUi(st);
@@ -923,9 +976,17 @@ export function createMock(
 
 const STORAGE_KEY = "amethyst-mock-ipc";
 
-/** Fresh state when the URL has `mock*` params, else the state saved before a reload. */
+/** The state saved before a reload, or before opening a URL without `mock*` params; opening one with
+ * them starts fresh. A page opened directly keeps them in its URL, hence the reload check. */
 function loadState(params: URLSearchParams): MockState | undefined {
-	if ([...params.keys()].some((k) => k.startsWith("mock"))) return undefined;
+	const [nav] = performance.getEntriesByType(
+		"navigation",
+	) as PerformanceNavigationTiming[];
+	if (
+		nav?.type !== "reload" &&
+		[...params.keys()].some((k) => k.startsWith("mock"))
+	)
+		return undefined;
 	try {
 		return (
 			JSON.parse(sessionStorage.getItem(STORAGE_KEY) ?? "null") ?? undefined
