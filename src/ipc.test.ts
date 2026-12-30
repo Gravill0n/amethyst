@@ -11,6 +11,7 @@ import {
 	disconnectRoom,
 	getChat,
 	getHintNames,
+	getNotifyTypes,
 	getOverview,
 	getPackState,
 	getPackUi,
@@ -21,6 +22,7 @@ import {
 	HintRow,
 	listPacks,
 	listRooms,
+	NotifyTypes,
 	Overview,
 	onChat,
 	onOverview,
@@ -46,6 +48,10 @@ import {
 	SlotRow,
 	saveRoom,
 	sendChat,
+	setLocale,
+	setNotifyTypes,
+	setSlotGoal,
+	setSlotMuted,
 	setSlotPack,
 	type UpdateRoomInput,
 	updateRoom,
@@ -178,6 +184,8 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		logic: { kind: "NoPack", detail: { errors: 1 } },
 		pack: { uid: "u", name: "Mini", version: "1.0", variant: "ap" },
 		choice: { kind: "Pack", detail: { uid: "u", variant: "ap" } },
+		muted: true,
+		goal: { location: "Cave", picked: true, level: null },
 		pack_dirs: ["/packs"],
 		errors: ["e"],
 		items: [{ name: "Potion", count: 2 }],
@@ -187,6 +195,7 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
+	expect(SlotDetail.parse({ ...detail, goal: null }).goal).toBeNull();
 	for (const choice of [{ kind: "Auto" }, { kind: "None" }])
 		expect(PackChoice.parse(choice)).toEqual(choice);
 	for (const level of [
@@ -347,6 +356,65 @@ test("mock set_slot_pack saves the choice and restarts the room", async () => {
 			.handle("set_slot_pack", { name: "Ash", choice: { kind: "Auto" } })
 			.catch((e) => e),
 	).toBeTypeOf("string");
+});
+
+test("mock set_slot_muted and set_slot_goal check like Rust and survive a reload", async () => {
+	const state = seedMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const mock = createMock(new URLSearchParams(), state);
+	const slot = async (name: string, m = mock) => {
+		const d = SlotDetail.parse(await m.handle("get_slot", { name }));
+		return { muted: d.muted, goal: d.goal };
+	};
+	const mute = (name: string, muted: boolean) =>
+		mock.handle("set_slot_muted", { name, muted }).catch((e) => e);
+	const pick = (name: string, location: string | null) =>
+		mock.handle("set_slot_goal", { name, location }).catch((e) => e);
+	const runner = Overview.parse(await mock.handle("get_overview", {})).runner;
+
+	const known = {
+		location: "Ever Grande City - Champion Wallace",
+		picked: false,
+		level: "None",
+	};
+	expect(await slot("Gravi_Emerald")).toEqual({ muted: false, goal: known });
+	expect(await slot("Gravi_Zelda")).toEqual({ muted: false, goal: null });
+
+	expect(await mute("Gravi_Emerald", true)).toBeNull();
+	expect(await pick("Gravi_Emerald", "Granite Cave - Item 1")).toBeNull();
+	// No level: the slot has no pack.
+	expect(await pick("Gravi_Zelda", "Sanctuary")).toBeNull();
+	const emerald = {
+		muted: true,
+		goal: { location: "Granite Cave - Item 1", picked: true, level: "Normal" },
+	};
+	const zelda = {
+		muted: false,
+		goal: { location: "Sanctuary", picked: true, level: null },
+	};
+	// No restart.
+	expect(Overview.parse(mock.tick()).runner).toBe(runner);
+
+	expect(await mute("Ash", true)).toBe("unknown slot Ash");
+	expect(await pick("Ash", null)).toBe("unknown slot Ash");
+	for (const location of ["Sanctuary", "granite cave - item 1", "Surf", ""])
+		expect(await pick("Gravi_Emerald", location)).toBe(
+			`unknown location ${location}`,
+		);
+	expect(await slot("Gravi_Emerald")).toEqual(emerald);
+	expect(await slot("Gravi_Zelda")).toEqual(zelda);
+
+	const reloaded = createMock(
+		new URLSearchParams(),
+		JSON.parse(JSON.stringify(state)),
+	);
+	expect(await slot("Gravi_Emerald", reloaded)).toEqual(emerald);
+	expect(await slot("Gravi_Zelda", reloaded)).toEqual(zelda);
+
+	expect(await pick("Gravi_Emerald", null)).toBeNull();
+	expect(await slot("Gravi_Emerald")).toEqual({ muted: true, goal: known });
+	await mock.handle("disconnect_room", {});
+	expect(await mute("Gravi_Emerald", false)).toBe("no active room");
+	expect(await pick("Gravi_Emerald", null)).toBe("no active room");
 });
 
 test("ChatPart rejects a part without text", () => {
@@ -774,6 +842,125 @@ test("slot and pack wrappers call get_slot, list_packs and set_slot_pack", async
 		["list_packs", {}],
 		["set_slot_pack", { name: "Gravi_Emerald", choice: { kind: "None" } }],
 	]);
+});
+
+test("setSlotMuted and setSlotGoal send their arguments and reject when the command fails", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	const name = "Gravi_Emerald";
+	await setSlotMuted(name, true);
+	await setSlotGoal(name, "Route 104 - Item 1");
+	await setSlotGoal(name, null);
+	expect(calls).toEqual([
+		["set_slot_muted", { name, muted: true }],
+		["set_slot_goal", { name, location: "Route 104 - Item 1" }],
+		["set_slot_goal", { name, location: null }],
+	]);
+
+	const failing = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockSetPrefsError=1"),
+	);
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	const before = await getSlot(name);
+	await expect(setSlotMuted(name, true)).rejects.toBe(
+		"mock: set_slot_muted failed",
+	);
+	await expect(setSlotGoal(name, "Route 104 - Item 1")).rejects.toBe(
+		"mock: set_slot_goal failed",
+	);
+	expect(await getSlot(name)).toEqual(before);
+});
+
+test("setLocale sends the locale and rejects when the command fails", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams());
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	await setLocale("en");
+	await setLocale("fr");
+	expect(calls).toEqual([
+		["set_locale", { locale: "en" }],
+		["set_locale", { locale: "fr" }],
+	]);
+
+	const failing = createMock(new URLSearchParams("mockLocaleError=1"));
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	await expect(setLocale("en")).rejects.toBe("mock: set_locale failed");
+});
+
+const ALL_ON: NotifyTypes = {
+	unlocked: true,
+	unstuck: true,
+	hint: true,
+	goal_achievable: true,
+	goal_reached: true,
+};
+
+test("notification types are all on, then as last saved, even after a reload", async () => {
+	const calls: [string, unknown][] = [];
+	const params = new URLSearchParams();
+	const state = seedMock(params);
+	const mock = createMock(params, state);
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	expect(await getNotifyTypes()).toEqual(ALL_ON);
+	const types = { ...ALL_ON, hint: false };
+	await setNotifyTypes(types);
+	expect(await getNotifyTypes()).toEqual(types);
+	expect(calls[1]).toEqual(["set_notify_types", { types }]);
+
+	const reloaded = createMock(params, JSON.parse(JSON.stringify(state)));
+	mockIPC((cmd, args) => reloaded.handle(cmd, args));
+	expect(await getNotifyTypes()).toEqual(types);
+	expect(NotifyTypes.safeParse({ ...ALL_ON, hint: undefined }).success).toBe(
+		false,
+	);
+});
+
+test("getNotifyTypes and setNotifyTypes reject when their command fails", async () => {
+	const failing = createMock(new URLSearchParams("mockSetPrefsError=1"));
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	await expect(setNotifyTypes({ ...ALL_ON, hint: false })).rejects.toBe(
+		"mock: set_notify_types failed",
+	);
+	expect(await getNotifyTypes()).toEqual(ALL_ON);
+
+	const unread = createMock(new URLSearchParams("mockGetPrefsError=1"));
+	mockIPC((cmd, args) => unread.handle(cmd, args));
+	await expect(getNotifyTypes()).rejects.toBe("mock: get_notify_types failed");
+});
+
+test("setNotifyTypes calls are sent one at a time, in order, past a failed one", async () => {
+	const sent: { types: unknown; end: (error?: string) => void }[] = [];
+	mockIPC(
+		(_, args) =>
+			new Promise<void>((resolve, reject) => {
+				const { types } = args as { types: unknown };
+				sent.push({ types, end: (e) => (e ? reject(e) : resolve()) });
+			}),
+	);
+	const first = { ...ALL_ON, hint: false };
+	const second = { ...first, unlocked: false };
+	const a = setNotifyTypes(first);
+	const b = setNotifyTypes(second);
+	await vi.waitFor(() => expect(sent.length).toBeGreaterThan(0));
+	await new Promise((r) => setTimeout(r));
+	expect(sent.map((c) => c.types)).toEqual([first]);
+	sent[0].end("disk full");
+	await expect(a).rejects.toBe("disk full");
+	await vi.waitFor(() =>
+		expect(sent.map((c) => c.types)).toEqual([first, second]),
+	);
+	sent[1].end();
+	await b;
 });
 
 test("sendChat resolves null when sent", async () => {

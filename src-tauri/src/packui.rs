@@ -297,10 +297,10 @@ pub fn build_state(engine: &PackEngine, ui: &PackUi, overrides: &Overrides) -> P
             Some((code.clone(), item))
         })
         .collect();
-    let sections = (tracker::section_views(lua).into_iter().enumerate())
-        .map(|(i, (s, visible, highlight))| {
-            let reach = tracker::section_reach(lua, i) as i64;
-            (s.available, s.level as i64, visible, highlight, reach)
+    let sections = (tracker::section_views(lua).into_iter())
+        .map(|(s, visible, highlight)| {
+            let (level, reach) = (s.level as i64, s.reach as i64);
+            (s.available, level, visible, highlight, reach)
         })
         .collect();
     let pins = (ui.pins.iter())

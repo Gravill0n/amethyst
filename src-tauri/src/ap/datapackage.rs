@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use super::protocol::GameData;
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 struct Names {
     items: HashMap<i64, String>,
     locations: HashMap<i64, String>,
@@ -32,6 +32,12 @@ impl GameNames {
 
     pub fn location_name(&self, id: i64) -> String {
         self.lookup(|n| n.locations.get(&id))
+    }
+
+    /// The id of the game's own location `name` (no "Archipelago" fallback).
+    pub fn location_id(&self, name: &str) -> Option<i64> {
+        let own = &self.game.as_deref()?.locations;
+        own.iter().find_map(|(id, n)| (n == name).then_some(*id))
     }
 
     /// The game's own item names (no "Archipelago" fallback), sorted and deduped.
@@ -269,6 +275,9 @@ mod tests {
         assert_eq!(names.item_names(), ["Badge", "Potion"]);
         assert_eq!(names.location_names(), ["Cave", "Route 101 - Item"]);
         assert!(cache.names("Unloaded").item_names().is_empty());
+        assert_eq!(names.location_id("Cave"), Some(4));
+        assert_eq!(names.location_id("Cheat Console"), None);
+        assert_eq!(cache.names("Unloaded").location_id("Cave"), None);
     }
 
     #[test]

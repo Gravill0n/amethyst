@@ -281,3 +281,313 @@ test("a pack that maps nothing shows No logic next to the pack line", async ({
 		).toHaveCount(0);
 	expect(errors).toEqual([]);
 });
+
+type Call = { cmd: string; args: Record<string, unknown> };
+type Invoke = (cmd: string, ...rest: unknown[]) => Promise<unknown>;
+type MockWindow = {
+	__mockTick: () => Promise<void>;
+	__mockIpcCalls: Call[];
+	__TAURI_INTERNALS__: { invoke: Invoke };
+	__finishSave: () => void;
+};
+
+const EMERALD =
+	"/room/room-1/slot/Gravi_Emerald?view=details&mockRooms=1&mockActive=1";
+
+function calls(page: Page, cmd: string) {
+	return page.evaluate(
+		(c) =>
+			(window as unknown as MockWindow).__mockIpcCalls
+				.filter((x) => x.cmd === c)
+				.map((x) => x.args),
+		cmd,
+	);
+}
+
+/** One overview event, and the page drawn with the data it reloaded (one more level in logic). */
+async function tickAndReload(page: Page) {
+	const inLogic = list(
+		page,
+		/^(Missing locations|Emplacements manquants)/,
+	).getByText(/^(In logic|Dans la logique)$/);
+	await expect(inLogic.first()).toBeVisible();
+	const before = await inLogic.count();
+	await page.evaluate(() => (window as unknown as MockWindow).__mockTick());
+	await expect.poll(() => inLogic.count()).toBeGreaterThan(before);
+}
+
+test("silence a slot: kept after leaving the page and after a reload, EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const section = page.getByRole("region", { name: "Notifications" });
+	const silence = section.getByRole("checkbox", { name: "Silence this slot" });
+	await expect(silence).not.toBeChecked();
+	await silence.focus();
+	await page.keyboard.press("Space");
+	await expect(silence).toBeChecked();
+	await expect(silence).toBeFocused();
+	expect(await calls(page, "set_slot_muted")).toEqual([
+		{ name: "Gravi_Emerald", muted: true },
+	]);
+
+	await page.getByRole("tab", { name: "Tracker" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
+	await expect(silence).toBeChecked();
+	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
+	await expect(silence).toBeChecked();
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	const silenceFr = section.getByRole("checkbox", {
+		name: "Mettre cet emplacement en sourdine",
+	});
+	await expect(silenceFr).toBeChecked();
+	await silenceFr.click();
+	await expect(silenceFr).not.toBeChecked();
+	await page.reload();
+	await expect(silenceFr).not.toBeChecked();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("the silence checkbox doesn't flicker back when the page reloads during the save", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const silence = page.getByRole("checkbox", { name: "Silence this slot" });
+	await expect(silence).not.toBeChecked();
+	// Holds the save until `__finishSave`.
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			if (cmd === "set_slot_muted")
+				await new Promise<void>((done) => {
+					w.__finishSave = done;
+				});
+			return invoke(cmd, ...rest);
+		};
+	});
+	await silence.click();
+	await tickAndReload(page);
+	expect(await silence.isChecked()).toBe(true);
+	await page.evaluate(() => (window as unknown as MockWindow).__finishSave());
+	await expect
+		.poll(async () => (await calls(page, "set_slot_muted")).length)
+		.toBe(1);
+	await tickAndReload(page);
+	expect(await silence.isChecked()).toBe(true);
+});
+
+test("pick a slot's goal from the list, then go back to the automatic one, EN then FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const section = page.getByRole("region", { name: "Notifications" });
+	const goal = section.getByLabel("Goal location");
+	const set = section.getByRole("button", { name: "Set goal" });
+	const auto = section.getByRole("button", { name: "Use the automatic goal" });
+	const known = "Goal: Ever Grande City - Champion Wallace (automatic)";
+	await expect(section.getByText(known)).toBeVisible();
+	await expect(section.getByText("Out of logic")).toBeVisible();
+	await expect(auto).toHaveCount(0);
+	await expect(set).toBeDisabled();
+
+	// Part of a name: refused, and kept while the page reloads its data.
+	await goal.fill("Granite Cave");
+	await expect(section.getByRole("status")).toContainText(
+		"Choose a location from the list",
+	);
+	await expect(goal).toHaveAttribute("aria-invalid", "true");
+	await tickAndReload(page);
+	await tickAndReload(page);
+	await expect(goal).toHaveValue("Granite Cave");
+	await expect(goal).toBeFocused();
+	await expect(set).toBeDisabled();
+	await page.keyboard.press("Enter");
+	expect(await calls(page, "set_slot_goal")).toEqual([]);
+	expect(await calls(page, "get_hint_names")).toEqual([
+		{ name: "Gravi_Emerald" },
+	]);
+
+	// An exact one, set with the button from the keyboard: focus isn't lost when it is disabled.
+	await goal.pressSequentially(" - Item 1");
+	await expect(section.getByRole("status")).toBeEmpty();
+	await page.keyboard.press("Tab");
+	await expect(set).toBeFocused();
+	await page.keyboard.press("Enter");
+	const picked = section.getByText("Goal: Granite Cave - Item 1 (your pick)");
+	await expect(picked).toBeVisible();
+	await expect(section.getByText("In logic", { exact: true })).toBeVisible();
+	await expect(section.getByRole("status")).toHaveText("Goal saved.");
+	await expect(goal).toHaveValue("");
+	await expect(goal).toBeFocused();
+	expect(await calls(page, "set_slot_goal")).toEqual([
+		{ name: "Gravi_Emerald", location: "Granite Cave - Item 1" },
+	]);
+
+	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("tab", { name: "Details" }).click();
+	await expect(picked).toBeVisible();
+	await page.reload();
+	await expect(picked).toBeVisible();
+	await noHorizontalScroll(page);
+
+	// The button goes away once used: focus moves to the input.
+	await auto.focus();
+	await page.keyboard.press("Enter");
+	await expect(section.getByText(known)).toBeVisible();
+	await expect(auto).toHaveCount(0);
+	await expect(goal).toBeFocused();
+	await expect(section.getByRole("status")).toHaveText("Goal saved.");
+	expect(await calls(page, "set_slot_goal")).toEqual([
+		{ name: "Gravi_Emerald", location: null },
+	]);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await expect(
+		section.getByText(
+			"Objectif : Ever Grande City - Champion Wallace (automatique)",
+		),
+	).toBeVisible();
+	const goalFr = section.getByLabel("Lieu de l'objectif");
+	await goalFr.fill("Safari");
+	await expect(section.getByRole("status")).toContainText(
+		"Choisissez un lieu dans la liste",
+	);
+	await goalFr.fill("Safari Zone - Item 3");
+	await page.keyboard.press("Enter");
+	await expect(
+		section.getByText("Objectif : Safari Zone - Item 3 (votre choix)"),
+	).toBeVisible();
+	await expect(section.getByRole("status")).toHaveText("Objectif enregistré.");
+	await section
+		.getByRole("button", { name: "Utiliser l'objectif automatique" })
+		.click();
+	await expect(section.getByText("(automatique)")).toBeVisible();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("without a pack only the silence checkbox shows; with one, an unknown goal invites a pick", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?view=details&mockRooms=1&mockActive=1",
+	);
+	const section = page.getByRole("region", { name: "Notifications" });
+	const goal = section.getByLabel("Goal location");
+	await expect(section.getByRole("checkbox")).toBeVisible();
+	await expect(goal).toHaveCount(0);
+	await expect(section.getByText(/goal/i)).toHaveCount(0);
+
+	await page
+		.getByLabel("Pack", { exact: true })
+		.selectOption({ label: "Pokemon Platinum Archipelago" });
+	await page.getByRole("button", { name: "Save" }).click();
+	await expect(section.getByText(/^Goal unknown: choose/)).toBeVisible();
+	await expect(section.getByText(/^The pack can't tell/)).toHaveCount(0);
+	await goal.fill("Sanctuary");
+	await page.keyboard.press("Enter");
+	await expect(section.getByText("Goal: Sanctuary (your pick)")).toBeVisible();
+	await expect(section.getByText(/^The pack can't tell/)).toBeVisible();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("a goal without a level yet: nothing about the pack while it loads, no raw Unknown in French", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "fr");
+	await page.goto(`${EMERALD}&mockLogic=Loading`);
+	const section = page.getByRole("region", { name: "Notifications" });
+	await expect(section.getByText("(automatique)")).toBeVisible();
+	await expect(section.getByText(/^Le pack ne peut pas dire/)).toHaveCount(0);
+
+	// Before the slot first connects, Rust has no name for a picked goal and no names to list.
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const res = await invoke(cmd, ...rest);
+			if (cmd === "get_hint_names") return { items: [], locations: [] };
+			return cmd === "get_slot"
+				? {
+						...(res as object),
+						goal: { location: "Unknown", picked: true, level: null },
+					}
+				: res;
+		};
+		return w.__mockTick();
+	});
+	await expect(section.getByText(/^Objectif : votre choix \(/)).toBeVisible();
+	await expect(section.getByText("Unknown")).toHaveCount(0);
+	await section.getByLabel("Lieu de l'objectif").fill("Safari Zone - Item 3");
+	await expect(section.getByRole("status")).toContainText(
+		"La liste des lieux n'est pas encore chargée",
+	);
+	await expect(
+		section.getByRole("button", { name: "Définir l'objectif" }),
+	).toBeDisabled();
+	expect(errors).toEqual([]);
+});
+
+test("a failed silence or goal save shows an alert and restores the control, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockSetPrefsError=1`);
+	const section = page.getByRole("region", { name: "Notifications" });
+	const silence = section.getByRole("checkbox");
+	await silence.click();
+	await expect(section.getByRole("alert")).toHaveText(
+		"Could not save the silence setting: mock: set_slot_muted failed",
+	);
+	await expect(silence).not.toBeChecked();
+
+	const goal = section.getByLabel("Goal location");
+	await goal.fill("Granite Cave - Item 1");
+	await page.keyboard.press("Enter");
+	await expect(section.getByRole("alert")).toHaveText(
+		"Could not save the goal: mock: set_slot_goal failed",
+	);
+	await expect(goal).toHaveValue("Granite Cave - Item 1");
+	await expect(section.getByRole("button", { name: "Set goal" })).toBeEnabled();
+	await expect(section.getByText("(automatic)")).toBeVisible();
+	await expect(section.getByRole("status")).toBeEmpty();
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await silence.click();
+	await expect(section.getByRole("alert")).toHaveText(
+		"Impossible d'enregistrer la mise en sourdine : mock: set_slot_muted failed",
+	);
+	await expect(silence).not.toBeChecked();
+	await section.getByLabel("Lieu de l'objectif").fill("Granite Cave - Item 1");
+	await page.keyboard.press("Enter");
+	await expect(section.getByRole("alert")).toHaveText(
+		"Impossible d'enregistrer l'objectif : mock: set_slot_goal failed",
+	);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});

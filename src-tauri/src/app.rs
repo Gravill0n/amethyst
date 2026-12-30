@@ -9,10 +9,13 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 use tokio::sync::watch;
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
+use crate::last_seen;
 use crate::logic::SlotPack;
+use crate::notify::{Locale, Note, Notifier, RoomBaseline};
 use crate::pack::Pack;
 use crate::pack::catalog::{self, PackInfo};
 use crate::packui::{PackState, PackUi};
@@ -22,7 +25,8 @@ use crate::room::{
 };
 use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
 use crate::secrets::{KeyringStore, SecretStore};
-use crate::slots::{self, PackChoice};
+use crate::settings::{self, NotifyTypes};
+use crate::slots::{self, PackChoice, SlotPrefs};
 use crate::webtracker::{self, RoomPage, WebTracker, WebTrackerError};
 
 /// Shared app state. `secrets` must only be used on tokio's blocking pool (`blocking` or
@@ -39,6 +43,29 @@ pub struct AppState {
     pub runner: Mutex<Option<RoomRunner>>,
     /// When each hosted room's port was last looked up (see `refresh_port`).
     pub port_checked: Mutex<HashMap<RoomId, Instant>>,
+    /// The app's language, for notifications: the page sends it at every load (`set_locale`).
+    pub locale: Mutex<Locale>,
+    /// Which types of notification are on, as in `settings.json`. Changing it wakes [`watch_notes`].
+    pub notify_types: watch::Sender<NotifyTypes>,
+    /// Who may touch each room's `last_seen` file (see [`watch_notes`]).
+    pub last_seen: Mutex<HashMap<RoomId, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl AppState {
+    /// As the app starts: what is saved in `config_dir`, and nothing connected.
+    fn load(config_dir: PathBuf, cache_dir: PathBuf) -> AppState {
+        AppState {
+            cache_dir,
+            secrets: KeyringStore,
+            rooms: Mutex::new(rooms::load(&rooms_path(&config_dir))),
+            runner: Mutex::new(None),
+            port_checked: Mutex::default(),
+            locale: Mutex::default(),
+            notify_types: watch::Sender::new(settings::load(&config_dir)),
+            last_seen: Mutex::default(),
+            config_dir,
+        }
+    }
 }
 
 /// Least time between two port lookups of one room.
@@ -442,6 +469,19 @@ pub fn slot_detail(
     r.slot_detail(name, choice.into(), dirs)
 }
 
+/// The active room, refused if slot `name` isn't one of yours in it.
+fn active_room<'a>(file: &'a RoomsFile, name: &str) -> Result<&'a Room, String> {
+    let room = file
+        .active
+        .as_deref()
+        .and_then(|id| file.rooms.iter().find(|r| r.id == id))
+        .ok_or("no active room")?;
+    if !room.my_slots.iter().any(|s| s == name) {
+        return Err(format!("unknown slot {name}"));
+    }
+    Ok(room)
+}
+
 /// Saves `choice` for your slot `name` of the active room (`slots/<seed>/<slot>.json`); the caller
 /// then restarts the room so the choice applies. Refuses with no active room or a slot that isn't
 /// yours.
@@ -451,18 +491,89 @@ pub fn save_slot_pack(
     name: &str,
     choice: &PackChoice,
 ) -> Result<(), String> {
-    let room = file
-        .active
-        .as_deref()
-        .and_then(|id| file.rooms.iter().find(|r| r.id == id))
-        .ok_or("no active room")?;
-    if !room.my_slots.iter().any(|s| s == name) {
-        return Err(format!("unknown slot {name}"));
-    }
+    let room = active_room(file, name)?;
     slots::save(config_dir, &room.seed_name, name, choice).map_err(|e| {
         eprintln!("could not save the pack choice of {name}: {e}");
         "could not save the pack choice".to_owned()
     })
+}
+
+/// Silences your slot `name` of the active room, or not: saved, then applied to the running room.
+pub fn set_muted(state: &AppState, name: &str, muted: bool) -> Result<(), String> {
+    let file = state.rooms.lock().unwrap();
+    let room = active_room(&file, name)?;
+    change_prefs(state, room, name, |p| p.muted = muted)
+}
+
+/// Picks `location` as the goal of your slot `name` of the active room, or clears the pick: saved,
+/// then applied to the running room. Refuses anything but an exact location name of the slot's game,
+/// so any location before the slot first connects.
+pub fn set_goal(state: &AppState, name: &str, location: Option<&str>) -> Result<(), String> {
+    let file = state.rooms.lock().unwrap();
+    let room = active_room(&file, name)?;
+    let goal = match location {
+        None => None,
+        Some(location) => {
+            let runner = state.runner.lock().unwrap();
+            let names = runner.as_ref().and_then(|r| r.loaded_names(name));
+            let names =
+                names.ok_or_else(|| format!("the location names of {name} are not loaded yet"))?;
+            let id = names.location_id(location);
+            Some(id.ok_or_else(|| format!("unknown location {location}"))?)
+        }
+    };
+    change_prefs(state, room, name, |p| p.goal = goal)
+}
+
+/// Saves `change` to the prefs of slot `name` of the active `room`, then applies them to its
+/// runner, if any. `room` borrows the locked `state.rooms`, which every runner swap takes first, so
+/// the runner is still `room`'s after the write. Its own lock isn't held while writing: async tasks
+/// take it.
+fn change_prefs(
+    state: &AppState,
+    room: &Room,
+    name: &str,
+    change: impl FnOnce(&mut SlotPrefs),
+) -> Result<(), String> {
+    let prefs =
+        slots::save_prefs(&state.config_dir, &room.seed_name, name, change).map_err(|e| {
+            eprintln!("could not save the notification settings of {name}: {e}");
+            "could not save the notification settings".to_owned()
+        })?;
+    if let Some(r) = state.runner.lock().unwrap().as_ref() {
+        r.set_slot_prefs(name, prefs);
+    }
+    Ok(())
+}
+
+/// Turns each type of notification on or off, for every slot: saved, then applied from the next
+/// toast on. A failed save changes nothing.
+pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
+    // Held until applied, so that the file and the state end on the same change. The watcher reads
+    // the state from an async task, so it must not wait for the write.
+    static SAVE: Mutex<()> = Mutex::new(());
+    let _guard = SAVE.lock().unwrap_or_else(|e| e.into_inner());
+    settings::save(&state.config_dir, types).map_err(|e| {
+        eprintln!("could not save the notification settings: {e}");
+        "could not save the notification settings".to_owned()
+    })?;
+    state.notify_types.send_replace(types);
+    Ok(())
+}
+
+/// A new runner of `room`, with the saved prefs of your slots.
+fn start_runner(
+    state: &AppState,
+    room: &Room,
+    password: &str,
+    packs: BTreeMap<String, SlotPack>,
+) -> RoomRunner {
+    let runner = RoomRunner::start(room, password, &state.cache_dir, packs);
+    for name in &room.my_slots {
+        let prefs = slots::load_prefs(&state.config_dir, &room.seed_name, name);
+        runner.set_slot_prefs(name, prefs);
+    }
+    runner
 }
 
 /// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
@@ -581,23 +692,28 @@ async fn list_rooms(app: AppHandle) -> RoomsState {
     blocking(app, |_, state| rooms_state(&state.rooms.lock().unwrap())).await
 }
 
-/// The runner is only dropped once the room is gone from `rooms.json`.
 #[tauri::command]
 async fn delete_room(app: AppHandle, id: String) -> Result<DeleteResult, String> {
-    blocking(app, move |_, state| {
-        let mut file = state.rooms.lock().unwrap();
-        let was_active = file.active.as_deref() == Some(id.as_str());
-        let res = remove_room(&state.config_dir, &mut file, &state.secrets, &id).map_err(|e| {
-            eprintln!("could not delete room {id}: {e}");
-            "could not save rooms.json".to_owned()
-        })?;
-        if was_active {
-            // Dropping the runner closes its connections.
-            state.runner.lock().unwrap().take();
-        }
-        Ok(res)
-    })
-    .await
+    blocking(app, move |_, state| delete_now(state, &id)).await
+}
+
+/// [`delete_room`]'s body, on a blocking-pool thread. The runner is only dropped once the room is
+/// gone from `rooms.json`, and its `last_seen` file is removed last.
+fn delete_now(state: &AppState, id: &str) -> Result<DeleteResult, String> {
+    let mut file = state.rooms.lock().unwrap();
+    let was_active = file.active.as_deref() == Some(id);
+    let res = remove_room(&state.config_dir, &mut file, &state.secrets, id).map_err(|e| {
+        eprintln!("could not delete room {id}: {e}");
+        "could not save rooms.json".to_owned()
+    })?;
+    if was_active {
+        // Dropping the runner closes its connections.
+        state.runner.lock().unwrap().take();
+    }
+    // Not held while waiting for the runner's watcher.
+    drop(file);
+    tauri::async_runtime::block_on(forget_room(state, id));
+    Ok(res)
 }
 
 /// Async: the probe is network I/O. With no typed password and a `room_id`, that room's saved
@@ -741,7 +857,8 @@ pub fn slot_packs(
     packs
 }
 
-/// Scans the packs folders and resolves your slots' packs (`slot_packs`), then starts the room.
+/// Scans the packs folders and resolves your slots' packs (`slot_packs`), then starts the room
+/// with your slots' saved prefs.
 /// Called on a blocking-pool thread (like the keyring work around it), so neither the scan nor the
 /// pack opening blocks the UI or the reactor. `RoomRunner::start` spawns tokio tasks, so it needs
 /// the runtime's context.
@@ -749,9 +866,7 @@ fn spawn_runner(app: &AppHandle, state: &AppState, room: &Room, password: &str) 
     // ponytail: rescans on every (re)start; cache the catalog if large folders make starts slow.
     let catalog = catalog::scan(&slots::pack_dirs(app.path().document_dir().ok()));
     let packs = slot_packs(&state.config_dir, room, &catalog);
-    tauri::async_runtime::block_on(async {
-        RoomRunner::start(room, password, &state.cache_dir, packs)
-    })
+    tauri::async_runtime::block_on(async { start_runner(state, room, password, packs) })
 }
 
 /// Activates room `id` and streams its overview, replacing the current runner only once
@@ -795,14 +910,12 @@ fn install_runner(
     let Some(r) = runner.as_ref() else { return };
     emit_overviews(app.clone(), r.subscribe());
     emit_chat(app.clone(), r.id(), r.subscribe_chat());
-    let refreshable = file.rooms.iter().any(|room| {
-        room.id == id
-            && room
-                .web_tracker
-                .as_ref()
-                .is_some_and(|t| t.room_id.is_some())
-    });
-    if refreshable {
+    let Some(room) = file.rooms.iter().find(|room| room.id == id) else {
+        return;
+    };
+    show_notes(app.clone(), room.clone(), r.subscribe());
+    let refreshable = |t: &WebTracker| t.room_id.is_some();
+    if room.web_tracker.as_ref().is_some_and(refreshable) {
         spawn_port_watch(
             app.clone(),
             id.to_owned(),
@@ -812,16 +925,17 @@ fn install_runner(
     }
 }
 
-/// `test` of the current runner, if it is the one behind `changed`.
-fn current_runner(
+/// `read` of the current runner, None unless it is the one behind `changed`.
+fn current_runner<T>(
     state: &AppState,
     changed: &watch::Receiver<()>,
-    test: impl Fn(&RoomRunner) -> bool,
-) -> bool {
+    read: impl Fn(&RoomRunner) -> T,
+) -> Option<T> {
     let runner = state.runner.lock().unwrap();
     runner
         .as_ref()
-        .is_some_and(|r| r.subscribe().same_channel(changed) && test(r))
+        .filter(|r| r.subscribe().same_channel(changed))
+        .map(read)
 }
 
 /// Tauri glue (untested; its parts are `watch_port`, `refresh_port` and `start_room`): while the
@@ -832,7 +946,7 @@ fn current_runner(
 fn spawn_port_watch(app: AppHandle, id: RoomId, running: String, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         let state = app.state::<AppState>();
-        let stuck = || current_runner(&state, &changed, RoomRunner::stuck);
+        let stuck = || current_runner(&state, &changed, RoomRunner::stuck) == Some(true);
         let refresh = || {
             refresh_port(
                 &state.config_dir,
@@ -851,7 +965,7 @@ fn spawn_port_watch(app: AppHandle, id: RoomId, running: String, changed: watch:
             let state = app.state::<AppState>();
             let mut file = state.rooms.lock().unwrap();
             if file.active.as_deref() != Some(id.as_str())
-                || !current_runner(&state, &changed, |_| true)
+                || current_runner(&state, &changed, |_| ()).is_none()
             {
                 return; // replaced or disconnected meanwhile: the saved port applies next time
             }
@@ -885,6 +999,160 @@ fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
     });
+}
+
+/// Shows a desktop notification for what changes in the room (see [`watch_notes`]).
+fn show_notes(app: AppHandle, room: Room, changed: watch::Receiver<()>) {
+    tauri::async_runtime::spawn(async move {
+        let show = |note: Note| {
+            let toast = app.notification().builder();
+            if let Err(e) = toast.title(note.title).body(note.body).show() {
+                eprintln!("could not show a notification: {e}");
+            }
+        };
+        watch_notes(&app.state::<AppState>(), room.into(), changed, show).await;
+    });
+}
+
+/// How often [`watch_notes`] looks at pending notes when nothing else changes.
+const NOTES_EVERY: Duration = Duration::from_millis(500);
+
+/// Least time between two saves of changes that can wait (see [`watch_notes`]).
+const SAVE_EVERY: Duration = Duration::from_secs(30);
+
+/// `show`s the notes of the runner behind `changed`, compared with what the last run of `room`
+/// reported. Ends once that runner is gone or is no longer the current one, so its baseline is never
+/// compared with another room.
+///
+/// It is the only one to touch the room's file from before it reads it until its last save is done.
+/// So the next runner's watcher reads everything this one reported, and is never overwritten by it.
+async fn watch_notes(
+    state: &AppState,
+    room: Arc<Room>,
+    changed: watch::Receiver<()>,
+    show: impl Fn(Note),
+) {
+    let turn = last_seen_turn(state, &room.id);
+    let _turn = turn.lock().await;
+    let saved = {
+        let (dir, room) = (state.config_dir.clone(), room.clone());
+        tokio::task::spawn_blocking(move || last_seen::load(&dir, &room)).await
+    };
+    let notifier = Notifier::new(saved.unwrap_or_default());
+    let on_disk = Arc::new(notifier.baseline());
+    let (save, to_save) = watch::channel(on_disk.clone());
+    // Side by side, so that a slow disk delays no note.
+    tokio::join!(
+        feed_notifier(state, changed, show, notifier, save),
+        save_last_seen(&state.config_dir, room, on_disk, to_save),
+    );
+}
+
+/// The lock on what is saved of room `id`. Entries stay: they are few and small, and a new one
+/// would let two owners in.
+fn last_seen_turn(state: &AppState, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+    let mut turns = state.last_seen.lock().unwrap();
+    turns.entry(id.to_owned()).or_default().clone()
+}
+
+/// Feeds `notifier` at most 4 times a second and `show`s its notes. Wakes on a change, of the room
+/// or of the types that are on, every [`NOTES_EVERY`] only while a note is pending, and once when a
+/// save is due.
+///
+/// `save` gets its baseline right after the notes when it is urgent (see [`Notifier::take_urgent`])
+/// or the types changed, else [`SAVE_EVERY`] after the last time at the earliest, and at the end.
+async fn feed_notifier(
+    state: &AppState,
+    mut changed: watch::Receiver<()>,
+    show: impl Fn(Note),
+    mut notifier: Notifier,
+    save: watch::Sender<Arc<RoomBaseline>>,
+) {
+    // tokio's clock, which the tests pause.
+    use tokio::time::Instant;
+    let mut types_changed = state.notify_types.subscribe();
+    let mut types = *types_changed.borrow_and_update();
+    let mut saved_at = Instant::now();
+    let mut save_due = None;
+    loop {
+        let change = async {
+            tokio::select! {
+                open = changed.changed() => open,
+                open = types_changed.changed() => open,
+            }
+        };
+        let note_due = notifier.is_pending().then(|| Instant::now() + NOTES_EVERY);
+        let open = match note_due.into_iter().chain(save_due).min() {
+            Some(at) => (tokio::time::timeout_at(at, change).await).unwrap_or(Ok(())),
+            None => change.await,
+        };
+        if open.is_err() {
+            break;
+        }
+        let Some(views) = current_runner(state, &changed, RoomRunner::views) else {
+            break;
+        };
+        let locale = *state.locale.lock().unwrap();
+        let types_before = std::mem::replace(&mut types, *types_changed.borrow_and_update());
+        let now = Instant::now();
+        notifier
+            .update(now.into_std(), locale, types, &views)
+            .into_iter()
+            .for_each(&show);
+        // Something may have changed silently: comparing is left to the save.
+        let due = *save_due.get_or_insert(saved_at + SAVE_EVERY);
+        // Saving a switch at once keeps the next run from reporting what the type silenced.
+        if notifier.take_urgent() || types != types_before || now >= due {
+            save.send_replace(Arc::new(notifier.baseline()));
+            saved_at = now;
+            save_due = None;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    save.send_replace(Arc::new(notifier.baseline()));
+}
+
+/// Saves the latest of `baselines` whenever it differs from the file's (`on_disk`), one write at a
+/// time, until its sender is gone and the last one is saved. A failed write is logged and tried
+/// again with the next baseline.
+async fn save_last_seen(
+    config_dir: &Path,
+    room: Arc<Room>,
+    on_disk: Arc<RoomBaseline>,
+    mut baselines: watch::Receiver<Arc<RoomBaseline>>,
+) {
+    // None after a failed write, which may have removed the file.
+    let mut on_disk = Some(on_disk);
+    while baselines.changed().await.is_ok() {
+        let next = baselines.borrow_and_update().clone();
+        if on_disk.as_ref() == Some(&next) {
+            continue;
+        }
+        let write = {
+            let (dir, room, next) = (config_dir.to_owned(), room.clone(), next.clone());
+            move || last_seen::save(&dir, &room, &next)
+        };
+        let saved = tokio::task::spawn_blocking(write).await;
+        match saved.unwrap_or_else(|e| Err(e.into())) {
+            Ok(()) => on_disk = Some(next),
+            Err(e) => {
+                on_disk = None;
+                eprintln!("could not save what room {} last reported: {e}", room.id);
+            }
+        }
+    }
+}
+
+/// Removes what was saved of room `id`, once its runner is dropped: this waits for the last save of
+/// its watcher.
+async fn forget_room(state: &AppState, id: &str) {
+    let turn = last_seen_turn(state, id);
+    let _turn = turn.lock().await;
+    let (dir, room) = (state.config_dir.clone(), id.to_owned());
+    let removed = tokio::task::spawn_blocking(move || last_seen::remove(&dir, &room)).await;
+    if let Err(e) = removed.unwrap_or_else(|e| Err(e.into())) {
+        eprintln!("could not remove what room {id} last reported: {e}");
+    }
 }
 
 /// The `chat` event's payload: `runner` is [`Overview::runner`], whose ids `lines` follow.
@@ -997,6 +1265,26 @@ async fn set_slot_pack(app: AppHandle, name: String, choice: SlotChoice) -> Resu
             run_room(app, state, &file, &id);
         }
         Ok(())
+    })
+    .await
+}
+
+/// Silences your slot's notifications, or not, without a restart.
+#[tauri::command]
+async fn set_slot_muted(app: AppHandle, name: String, muted: bool) -> Result<(), String> {
+    blocking(app, move |_, state| set_muted(state, &name, muted)).await
+}
+
+/// Picks your slot's goal by its exact location name, without a restart; `null` goes back to the
+/// known goal.
+#[tauri::command]
+async fn set_slot_goal(
+    app: AppHandle,
+    name: String,
+    location: Option<String>,
+) -> Result<(), String> {
+    blocking(app, move |_, state| {
+        set_goal(state, &name, location.as_deref())
     })
     .await
 }
@@ -1203,20 +1491,34 @@ async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
     webtracker::resolve_room_page(&url).await
 }
 
+/// Which types of notification are on. Sync: it only takes a short lock.
+#[tauri::command]
+fn get_notify_types(state: tauri::State<'_, AppState>) -> NotifyTypes {
+    *state.notify_types.borrow()
+}
+
+/// Replaces the types of notification that are on (all of them, not only what changed), without a
+/// restart.
+#[tauri::command]
+async fn set_notify_types(app: AppHandle, types: NotifyTypes) -> Result<(), String> {
+    blocking(app, move |_, state| set_types(state, types)).await
+}
+
+/// The language of the next notifications. Sync: it only takes the short `locale` lock.
+#[tauri::command]
+fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
+    *state.locale.lock().unwrap() = locale;
+}
+
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let path = app.path();
-            let config_dir = path.app_config_dir()?;
-            let rooms = Mutex::new(rooms::load(&rooms_path(&config_dir)));
-            app.manage(AppState {
-                config_dir,
-                cache_dir: path.app_cache_dir()?,
-                secrets: KeyringStore,
-                rooms,
-                runner: Mutex::new(None),
-                port_checked: Mutex::default(),
-            });
+            app.manage(AppState::load(
+                path.app_config_dir()?,
+                path.app_cache_dir()?,
+            ));
             // Auto-connect the persisted active room, off the main thread (keyring, fsync).
             tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
                 let mut file = state.rooms.lock().unwrap();
@@ -1250,6 +1552,8 @@ pub fn run() {
             get_slot,
             list_packs,
             set_slot_pack,
+            set_slot_muted,
+            set_slot_goal,
             get_chat,
             send_chat,
             get_hint_names,
@@ -1259,7 +1563,10 @@ pub fn run() {
             click_item,
             click_section,
             reset_overrides,
-            resolve_room_page
+            resolve_room_page,
+            set_locale,
+            get_notify_types,
+            set_notify_types
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -1268,6 +1575,7 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room::tests::{set_goal_status, set_hints};
     use crate::rooms::{ProbeSlot, Room};
     use crate::secrets::MemoryStore;
 
@@ -1563,6 +1871,645 @@ mod tests {
         // Each (re)start gets a new id, so the chat panel knows the ids restarted.
         assert!(runners[0] != 0 && runners[0] != runners[1], "{runners:?}");
         assert_eq!(current_overview(&file, None).unwrap().runner, 0);
+    }
+
+    fn app_state(dir: &Path) -> AppState {
+        AppState::load(dir.into(), dir.into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_runners_watcher_ends_and_the_next_one_starts_from_its_state() {
+        use crate::room::tests::{room, set_goal_status, wait_until};
+        let dir = temp_dir("notes");
+        let room = Arc::new(room("ws://127.0.0.1:1", &["P1"]));
+        let start = |goals: [i64; 2]| {
+            let r = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+            set_goal_status(&r, "P2", Some(goals[0]));
+            set_goal_status(&r, "P3", Some(goals[1]));
+            r
+        };
+        let first = start([20, 20]);
+        let state = Arc::new(app_state(&dir));
+        let shown = Arc::new(Mutex::new(Vec::<String>::new()));
+        let watch = |r: &RoomRunner| {
+            let (state, room) = (state.clone(), room.clone());
+            let (shown, changed) = (shown.clone(), r.subscribe());
+            tokio::spawn(async move {
+                watch_notes(&state, room, changed, |n| {
+                    shown.lock().unwrap().push(n.body)
+                })
+                .await
+            })
+        };
+        // The test's runtime has one thread, so this lets a new watcher adopt its first state.
+        let adopt = || tokio::time::sleep(Duration::from_millis(20));
+
+        let old = watch(&first);
+        *state.runner.lock().unwrap() = Some(first);
+        adopt().await;
+        set_goal_status(
+            state.runner.lock().unwrap().as_ref().unwrap(),
+            "P2",
+            Some(30),
+        );
+        wait_until("P2's toast", || *shown.lock().unwrap() == ["P2"]).await;
+
+        // Replaced but still alive: only the "is it current" check can end its watcher.
+        let second = start([30, 20]);
+        let new = watch(&second);
+        let first = state.runner.lock().unwrap().replace(second).unwrap();
+        set_goal_status(&first, "P3", Some(30));
+        tokio::time::timeout(Duration::from_secs(5), old)
+            .await
+            .expect("the old watcher ends")
+            .unwrap();
+        // Longer than anything stays pending.
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        assert_eq!(*shown.lock().unwrap(), ["P2"], "P2's goal is not new");
+
+        set_goal_status(
+            state.runner.lock().unwrap().as_ref().unwrap(),
+            "P3",
+            Some(30),
+        );
+        wait_until("P3's toast", || *shown.lock().unwrap() == ["P2", "P3"]).await;
+
+        drop(state.runner.lock().unwrap().take());
+        tokio::time::timeout(Duration::from_secs(5), new)
+            .await
+            .expect("a disconnected room's watcher ends")
+            .unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_note_dies_with_its_runner() {
+        use crate::room::tests::{room, set_goal_status};
+        let dir = temp_dir("notes-pending");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        runner.stop(); // so that only this test changes it
+        set_goal_status(&runner, "P2", Some(20));
+        let changed = runner.subscribe();
+        let state = app_state(&dir);
+        *state.runner.lock().unwrap() = Some(runner);
+        let replace = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            set_goal_status(
+                state.runner.lock().unwrap().as_ref().unwrap(),
+                "P2",
+                Some(30),
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Kept alive and silent: the watcher finds out by itself.
+            state.runner.lock().unwrap().take()
+        };
+        let watch = watch_notes(&state, room.into(), changed, |n| panic!("shown: {n:?}"));
+        let both = async { tokio::join!(watch, replace) };
+        tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .expect("the watcher ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_watcher_sleeps_unless_a_note_or_a_save_is_pending() {
+        use crate::room::tests::{room, set_goal_status};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = temp_dir("notes-sleep");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        runner.stop(); // so that only this test changes it
+        let changed = runner.subscribe();
+        let state = Arc::new(app_state(&dir));
+        *state.runner.lock().unwrap() = Some(runner);
+        let set = |status| {
+            let runner = state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), "P2", Some(status));
+        };
+        let shown = Arc::new(Mutex::new(Vec::<String>::new()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        // Its own task, so only its own wake-ups are counted.
+        let watcher = {
+            let (state, shown, wakes) = (state.clone(), shown.clone(), wakes.clone());
+            tokio::spawn(async move {
+                let show = |n: Note| shown.lock().unwrap().push(n.body);
+                let mut watch = std::pin::pin!(watch_notes(&state, room.into(), changed, show));
+                std::future::poll_fn(|cx| {
+                    wakes.fetch_add(1, Ordering::Relaxed);
+                    watch.as_mut().poll(cx)
+                })
+                .await
+            })
+        };
+        // Once what changed is saved, which can wait 30 s.
+        let sleeps_for_an_hour = async || {
+            tokio::time::sleep(Duration::from_secs(31)).await;
+            let before = wakes.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            assert_eq!(wakes.load(Ordering::Relaxed), before);
+        };
+
+        set(20);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sleeps_for_an_hour().await;
+
+        // No other change arrives, yet the toast comes.
+        set(30);
+        tokio::time::sleep(Duration::from_millis(1900)).await;
+        assert!(shown.lock().unwrap().is_empty(), "too early");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(*shown.lock().unwrap(), ["P2"]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sleeps_for_an_hour().await;
+        assert_eq!(*shown.lock().unwrap(), ["P2"]);
+        watcher.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_language_switch_applies_to_the_next_toast() {
+        use crate::room::tests::{room, set_goal_status, wait_until};
+        let dir = temp_dir("locale");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        set_goal_status(&runner, "P2", Some(20));
+        set_goal_status(&runner, "P3", Some(20));
+        let changed = runner.subscribe();
+        let state = app_state(&dir);
+        *state.runner.lock().unwrap() = Some(runner);
+        let reach_goal = |player| {
+            let runner = state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), player, Some(30));
+        };
+        let titles = Mutex::new(Vec::<String>::new());
+        let switch = async {
+            // Lets the watcher adopt its first state.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            reach_goal("P2");
+            wait_until("P2's toast", || *titles.lock().unwrap() == ["Goal reached"]).await;
+            *state.locale.lock().unwrap() = Locale::Fr;
+            reach_goal("P3");
+            wait_until("P3's toast", || {
+                *titles.lock().unwrap() == ["Goal reached", "Objectif atteint"]
+            })
+            .await;
+        };
+        tokio::select! {
+            () = watch_notes(&state, room.into(), changed, |n| titles.lock().unwrap().push(n.title)) => {
+                panic!("the watcher ended")
+            }
+            () = switch => {}
+        }
+    }
+
+    const NO_GOALS: NotifyTypes = NotifyTypes {
+        unlocked: true,
+        unstuck: true,
+        hint: true,
+        goal_achievable: true,
+        goal_reached: false,
+    };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_type_switch_applies_to_the_next_toast() {
+        use crate::room::tests::{room, set_goal_status, wait_until};
+        let dir = temp_dir("types");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        runner.stop(); // so that only this test changes it
+        for player in ["P2", "P3", "P4"] {
+            set_goal_status(&runner, player, Some(20));
+        }
+        let changed = runner.subscribe();
+        let state = app_state(&dir);
+        set_types(&state, NO_GOALS).unwrap();
+        *state.runner.lock().unwrap() = Some(runner);
+        let reach_goal = |player| {
+            let runner = state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), player, Some(30));
+        };
+        let shown = Mutex::new(Vec::<String>::new());
+        let switch = async {
+            let a_minute = || tokio::time::sleep(Duration::from_secs(60));
+            state
+                .runner
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .set_slot_prefs("P1", Default::default());
+            a_minute().await;
+            reach_goal("P2");
+            a_minute().await;
+            set_types(&state, NotifyTypes::default()).unwrap();
+            // Nothing else changes in between: the switch itself must wake the watcher, or it
+            // would take P3's goal for one from before.
+            a_minute().await;
+            assert!(
+                shown.lock().unwrap().is_empty(),
+                "P2's goal is not replayed"
+            );
+            reach_goal("P3");
+            wait_until("P3's toast", || *shown.lock().unwrap() == ["P3"]).await;
+            set_types(&state, NO_GOALS).unwrap();
+            reach_goal("P4");
+            a_minute().await;
+            assert_eq!(*shown.lock().unwrap(), ["P3"]);
+        };
+        tokio::select! {
+            () = watch_notes(&state, room.into(), changed, |n| shown.lock().unwrap().push(n.body)) => {
+                panic!("the watcher ended")
+            }
+            () = switch => {}
+        }
+    }
+
+    /// The toasts of a room that only the test changes: nothing connects.
+    #[derive(Clone)]
+    struct Toasts {
+        state: Arc<AppState>,
+        /// Title and body.
+        shown: Arc<Mutex<Vec<(String, String)>>>,
+    }
+
+    impl Toasts {
+        /// As after an app start, with the files in `dir`.
+        fn new(dir: &Path) -> Toasts {
+            Toasts {
+                state: Arc::new(app_state(dir)),
+                shown: Arc::default(),
+            }
+        }
+
+        /// Makes a new runner of `room` the current one, as `install_runner` does. Its players have
+        /// these goal statuses, and your slot P1 these hints.
+        fn start(
+            &self,
+            room: &Room,
+            goals: &[(&str, i64)],
+            hints: &[&str],
+        ) -> tokio::task::JoinHandle<()> {
+            let runner = RoomRunner::start(room, "", &self.state.cache_dir, BTreeMap::new());
+            runner.stop();
+            let changed = runner.subscribe();
+            for (player, status) in goals {
+                set_goal_status(&runner, player, Some(*status));
+            }
+            set_hints(&runner, "P1", hints);
+            *self.state.runner.lock().unwrap() = Some(runner);
+            let (toasts, room) = (self.clone(), Arc::new(room.clone()));
+            tokio::spawn(async move {
+                let show = |n: Note| toasts.shown.lock().unwrap().push((n.title, n.body));
+                watch_notes(&toasts.state, room, changed, show).await
+            })
+        }
+
+        fn set_goal(&self, player: &str, status: i64) {
+            let runner = self.state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), player, Some(status));
+        }
+
+        fn take(&self) -> Vec<(String, String)> {
+            std::mem::take(&mut self.shown.lock().unwrap())
+        }
+    }
+
+    fn toast(title: &str, body: &str) -> (String, String) {
+        (title.to_owned(), body.to_owned())
+    }
+
+    async fn secs(n: u64) {
+        tokio::time::sleep(Duration::from_secs(n)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_next_run_of_a_room_sums_up_what_changed_since_the_last_one() {
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let other = Room {
+            id: "r2".into(),
+            ..room.clone()
+        };
+        // A room edit and a port refresh replace the runner the same way.
+        let moved = Room {
+            name: "Renamed".into(),
+            server: "ws://127.0.0.1:2".into(),
+            ..room.clone()
+        };
+        for way in ["app restart", "room switch and back", "room edit"] {
+            let dir = temp_dir("last-seen");
+            let mut toasts = Toasts::new(&dir);
+            let mut watcher = toasts.start(&room, &[("P2", 20), ("P3", 20)], &["Cave"]);
+            // Even when it runs for a short time.
+            secs(5).await;
+            assert_eq!(toasts.take(), [], "{way}: the first state");
+            let changes = [
+                toast(
+                    "P1 · since last time",
+                    "New hint: P1's Potion is at Lake in P5's world",
+                ),
+                toast("Goal reached · since last time", "P2"),
+            ];
+            for want in [&changes[..], &[]] {
+                let mut next = &room;
+                match way {
+                    "app restart" => {
+                        watcher.abort();
+                        toasts = Toasts::new(&dir);
+                    }
+                    "room switch and back" => {
+                        toasts.start(&other, &[("P2", 30), ("P3", 20)], &[]);
+                        secs(5).await;
+                        assert_eq!(toasts.take(), [], "nothing is known of the other room");
+                    }
+                    _ => next = &moved,
+                }
+                watcher = toasts.start(next, &[("P2", 30), ("P3", 20)], &["Cave", "Lake"]);
+                secs(5).await;
+                assert_eq!(toasts.take(), want, "{way}");
+            }
+            assert!(!dir.join("slots").exists(), "slot files are left alone");
+        }
+    }
+
+    /// The narrowest case: the next runner is installed after the toast, but before its save.
+    #[tokio::test(start_paused = true)]
+    async fn a_runner_replaced_as_its_toast_shows_leaves_nothing_to_report_again() {
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let toasts = Toasts::new(&temp_dir("last-seen-replaced"));
+        toasts.start(&room, &[("P2", 20), ("P3", 20)], &[]).abort();
+        let changed = (toasts.state.runner.lock().unwrap().as_ref().unwrap()).subscribe();
+        let next = Mutex::new(None);
+        let show = |n: Note| {
+            toasts.shown.lock().unwrap().push((n.title, n.body));
+            // P3 reaches its goal too, before the old runner is gone: it is the next one's news.
+            toasts.set_goal("P3", 30);
+            *next.lock().unwrap() = Some(toasts.start(&room, &[("P2", 30), ("P3", 30)], &[]));
+        };
+        let change = async {
+            secs(5).await;
+            toasts.set_goal("P2", 30);
+        };
+        tokio::join!(
+            watch_notes(&toasts.state, room.clone().into(), changed, show),
+            change
+        );
+        secs(60).await;
+        assert_eq!(
+            toasts.take(),
+            [
+                toast("Goal reached", "P2"),
+                toast("Goal reached · since last time", "P3"),
+            ]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn silent_changes_are_saved_every_30_s_at_most_and_only_if_there_are_any() {
+        let dir = temp_dir("last-seen-rate");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let file = dir.join("last_seen/r1.json");
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[], &[]);
+        secs(5).await;
+        let mut saved = vec![std::fs::read_to_string(&file).unwrap()];
+        // Another status every second, so that no two saves are the same.
+        for status in 1000..1300 {
+            toasts.set_goal("P2", status);
+            secs(1).await;
+            let text = std::fs::read_to_string(&file).unwrap();
+            if saved.last() != Some(&text) {
+                saved.push(text);
+            }
+        }
+        assert!((10..=11).contains(&saved.len()), "{}", saved.len());
+        secs(31).await;
+        let text = std::fs::read_to_string(&file).unwrap();
+        assert!(text.contains("1299"), "the last one is saved too: {text}");
+
+        // Woken, but nothing changed.
+        std::fs::remove_file(&file).unwrap();
+        for _ in 0..100 {
+            toasts.set_goal("P2", 1299);
+            secs(1).await;
+        }
+        assert!(!file.exists());
+        assert_eq!(toasts.take(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_disk_stops_no_toast_and_is_tried_again() {
+        let dir = temp_dir("last-seen-failing");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("last_seen"), "in the way of the folder").unwrap();
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20), ("P3", 20)], &[]);
+        for player in ["P2", "P3"] {
+            secs(10).await;
+            toasts.set_goal(player, 30);
+        }
+        secs(5).await;
+        let reached = |player| toast("Goal reached", player);
+        assert_eq!(toasts.take(), [reached("P2"), reached("P3")]);
+
+        std::fs::remove_file(dir.join("last_seen")).unwrap();
+        // Wakes the watcher, with nothing new to save.
+        toasts.set_goal("P3", 30);
+        secs(31).await;
+        assert!(dir.join("last_seen/r1.json").exists(), "tried again");
+        let mut toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 30), ("P3", 30)], &[]);
+        secs(5).await;
+        assert_eq!(toasts.take(), []);
+
+        // A file that can't be used is a silent start.
+        std::fs::write(dir.join("last_seen/r1.json"), "{").unwrap();
+        toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20), ("P3", 30)], &["Cave"]);
+        secs(5).await;
+        toasts.start(&room, &[("P2", 30), ("P3", 30)], &["Cave"]);
+        secs(5).await;
+        assert_eq!(
+            toasts.take(),
+            [toast("Goal reached · since last time", "P2")]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_state_too_large_to_save_makes_the_next_run_start_silently() {
+        let dir = temp_dir("last-seen-large");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let file = dir.join("last_seen/r1.json");
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20)], &[]);
+        secs(5).await;
+        assert!(file.exists());
+        let set_hints = |hints: &[&str]| {
+            let runner = toasts.state.runner.lock().unwrap();
+            set_hints(runner.as_ref().unwrap(), "P1", hints);
+        };
+        let large = "x".repeat(5 * 1024 * 1024);
+        set_hints(&[&large]);
+        secs(5).await;
+        assert_eq!(toasts.take().len(), 1);
+        assert!(!file.exists(), "it would report that hint again");
+        let next = Toasts::new(&dir);
+        next.start(&room, &[("P2", 20)], &[&large]);
+        secs(5).await;
+        assert_eq!(next.take(), []);
+
+        // Back to what was saved before.
+        set_hints(&[]);
+        secs(31).await;
+        assert!(file.exists(), "saved again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_a_type_silenced_is_not_reported_by_the_next_run() {
+        let dir = temp_dir("last-seen-types");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20)], &[]);
+        secs(60).await;
+        set_types(&toasts.state, NO_GOALS).unwrap();
+        secs(1).await;
+        toasts.set_goal("P2", 30);
+        secs(1).await;
+        set_types(&toasts.state, NotifyTypes::default()).unwrap();
+        secs(1).await;
+        // The app closes before a save that can wait.
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 30)], &[]);
+        secs(60).await;
+        assert_eq!(toasts.take(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_rooms_file_does_not_come_back() {
+        let dir = temp_dir("last-seen-delete");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let other = Room {
+            id: "r2".into(),
+            ..room.clone()
+        };
+        let files = [&room, &other].map(|r| dir.join(format!("last_seen/{}.json", r.id)));
+        let toasts = Toasts::new(&dir);
+        toasts.start(&other, &[("P2", 20)], &[]);
+        secs(5).await;
+        toasts.set_goal("P2", 12345);
+        secs(1).await;
+        toasts.start(&room, &[("P2", 20)], &[]);
+        secs(5).await;
+        let text = std::fs::read_to_string(&files[1]).unwrap();
+        assert!(text.contains("12345"), "saved as its runner ends: {text}");
+        assert_eq!(files.each_ref().map(|f| f.exists()), [true, true]);
+
+        // Not the active one.
+        forget_room(&toasts.state, &other.id).await;
+        assert_eq!(files.each_ref().map(|f| f.exists()), [true, false]);
+
+        // The active one, with a change its watcher still has to save.
+        toasts.set_goal("P2", 10);
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        drop(toasts.state.runner.lock().unwrap().take());
+        forget_room(&toasts.state, &room.id).await;
+        secs(60).await;
+        assert_eq!(files.each_ref().map(|f| f.exists()), [false, false]);
+        forget_room(&toasts.state, &room.id).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_room_ends_its_runner_and_removes_what_it_reported() {
+        use crate::room::tests::wait_until;
+        let dir = temp_dir("delete-room");
+        let active = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let other = Room {
+            id: "r2".into(),
+            ..active.clone()
+        };
+        let saved = RoomsFile {
+            active: Some(active.id.clone()),
+            rooms: vec![active.clone(), other.clone()],
+            ..Default::default()
+        };
+        rooms::save(&rooms_path(&dir), &saved).unwrap();
+        last_seen::save(&dir, &other, &RoomBaseline::default()).unwrap();
+        let files = [&active, &other].map(|r| dir.join(format!("last_seen/{}.json", r.id)));
+        let exist = || files.each_ref().map(|f| f.exists());
+        let toasts = Toasts::new(&dir);
+        let watcher = toasts.start(&active, &[("P2", 20)], &[]);
+        wait_until("the active room's file", || exist() == [true, true]).await;
+        // Its own thread, as the runner's watcher needs this one. A deadlock fails the test.
+        let delete = async |id: &'static str| {
+            let state = toasts.state.clone();
+            let deleting = std::thread::spawn(move || delete_now(&state, id));
+            wait_until("the room is deleted", || deleting.is_finished()).await;
+            let res = deleting.join().unwrap().unwrap();
+            assert!(!res.keyring_unavailable);
+        };
+        let left = || rooms_state(&rooms::load(&rooms_path(&dir)));
+
+        delete("r2").await;
+        assert_eq!(exist(), [true, false]);
+        assert_eq!(left().active.as_deref(), Some("r1"));
+        assert!(toasts.state.runner.lock().unwrap().is_some());
+
+        // With a change its watcher still has to save.
+        toasts.set_goal("P2", 10);
+        delete("r1").await;
+        assert_eq!(exist(), [false, false]);
+        assert_eq!((left().active, left().rooms.len()), (None, 0));
+        assert!(toasts.state.runner.lock().unwrap().is_none());
+        wait_until("its watcher ends", || watcher.is_finished()).await;
+        assert_eq!(exist(), [false, false], "it does not come back");
+    }
+
+    #[test]
+    fn a_failed_types_write_changes_neither_the_file_nor_the_state() {
+        let dir = temp_dir("types-failed");
+        let state = app_state(&dir);
+        set_types(&state, NO_GOALS).unwrap();
+        assert_eq!(
+            *app_state(&dir).notify_types.borrow(),
+            NO_GOALS,
+            "restarted"
+        );
+
+        std::fs::rename(dir.join("settings.json"), dir.join("kept")).unwrap();
+        std::fs::create_dir(dir.join("settings.json")).unwrap(); // so that no file can replace it
+        assert_eq!(
+            set_types(&state, NotifyTypes::default()),
+            Err("could not save the notification settings".to_owned())
+        );
+        assert_eq!(*state.notify_types.borrow(), NO_GOALS);
+        let names: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 2, "no temp file is left: {names:?}");
+    }
+
+    #[test]
+    fn concurrent_type_changes_leave_the_file_and_the_state_equal() {
+        let dir = temp_dir("types-concurrent");
+        let state = app_state(&dir);
+        for _ in 0..20 {
+            std::thread::scope(|s| {
+                for types in [NO_GOALS, NotifyTypes::default()] {
+                    let state = &state;
+                    s.spawn(move || set_types(state, types).unwrap());
+                }
+            });
+            assert_eq!(*state.notify_types.borrow(), settings::load(&dir));
+        }
+    }
+
+    #[test]
+    fn set_locale_takes_only_en_and_fr() {
+        let parse = |s: &str| serde_json::from_value::<Locale>(s.into()).ok();
+        assert_eq!(parse("en"), Some(Locale::En));
+        assert_eq!(parse("fr"), Some(Locale::Fr));
+        for bad in ["", "de", "En", "fr-FR"] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]
@@ -2605,6 +3552,131 @@ mod tests {
             assert_eq!(PackChoice::from(got), want);
         }
         assert!(serde_json::from_value::<SlotChoice>(json!("auto")).is_err());
+    }
+
+    /// [`app_state`] with `room` active, on a runner started as `spawn_runner` does.
+    fn running(dir: &Path, room: Room) -> AppState {
+        let state = app_state(dir);
+        let runner = start_runner(&state, &room, "", BTreeMap::new());
+        *state.runner.lock().unwrap() = Some(runner);
+        *state.rooms.lock().unwrap() = RoomsFile {
+            active: Some(room.id.clone()),
+            rooms: vec![room],
+            ..Default::default()
+        };
+        state
+    }
+
+    /// Slot `name`'s mute and goal (name, picked) in the running room.
+    fn live_prefs(state: &AppState, name: &str) -> (bool, Option<(String, bool)>) {
+        let runner = state.runner.lock().unwrap();
+        let d = slot_detail(&state.config_dir, runner.as_ref(), name, &[]).unwrap();
+        (d.muted, d.goal.map(|g| (g.location, g.picked)))
+    }
+
+    /// Waits until slot `name` has its game's names.
+    async fn names_loaded(state: &AppState, name: &str) {
+        crate::room::tests::wait_until("the location names", || {
+            let runner = state.runner.lock().unwrap();
+            let names = runner.as_ref().unwrap().hint_names(name).unwrap();
+            !names.locations.is_empty()
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn slot_mute_and_goal_apply_live_and_at_the_next_start() {
+        use crate::room::tests::{mock, room};
+        let dir = temp_dir("prefs");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let room = room(&addr, &["P1", "P2"]);
+        let state = running(&dir, room.clone());
+        names_loaded(&state, "P1").await;
+        let runner_id = || state.runner.lock().unwrap().as_ref().unwrap().id();
+        let id = runner_id();
+        assert_eq!(live_prefs(&state, "P1"), (false, None));
+
+        set_muted(&state, "P1", true).unwrap();
+        set_goal(&state, "P1", Some("Cave")).unwrap();
+        let both = (true, Some(("Cave".to_owned(), true)));
+        assert_eq!(live_prefs(&state, "P1"), both);
+        assert_eq!(live_prefs(&state, "P2"), (false, None));
+        assert_eq!(runner_id(), id, "no restart");
+
+        let next = running(&dir, room);
+        assert!(live_prefs(&next, "P1").0, "before it connects");
+        names_loaded(&next, "P1").await;
+        assert_eq!(live_prefs(&next, "P1"), both);
+
+        // Clearing one keeps the other.
+        set_goal(&next, "P1", None).unwrap();
+        assert_eq!(live_prefs(&next, "P1"), (true, None));
+        set_muted(&next, "P1", false).unwrap();
+        assert_eq!(live_prefs(&next, "P1"), (false, None));
+        assert_eq!(slots::load_prefs(&dir, "1", "P1"), Default::default());
+    }
+
+    #[tokio::test]
+    async fn slot_mute_and_goal_refusals_save_nothing() {
+        use crate::room::tests::{mock, room};
+        let dir = temp_dir("prefs-refused");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let state = running(&dir, room(&addr, &["P1"]));
+        names_loaded(&state, "P1").await;
+
+        // Someone else's slot, and no slot at all.
+        for name in ["P2", "Nobody"] {
+            let unknown = Err(format!("unknown slot {name}"));
+            assert_eq!(set_muted(&state, name, true), unknown);
+            assert_eq!(set_goal(&state, name, Some("Cave")), unknown);
+            assert_eq!(set_goal(&state, name, None), unknown);
+        }
+        // Only an exact location name of the slot's game: no item, no case folding, no id.
+        for location in ["cave", "Cave ", "Potion", "4", "Unknown", ""] {
+            assert_eq!(
+                set_goal(&state, "P1", Some(location)),
+                Err(format!("unknown location {location}"))
+            );
+        }
+        assert_eq!(live_prefs(&state, "P1"), (false, None));
+
+        // Never connected: there is no name to check against.
+        let offline = running(&dir, room("ws://127.0.0.1:1", &["P1"]));
+        let not_loaded = Err("the location names of P1 are not loaded yet".to_owned());
+        assert_eq!(set_goal(&offline, "P1", Some("Cave")), not_loaded);
+        // No runner at all (the password can't be read).
+        drop(offline.runner.lock().unwrap().take());
+        assert_eq!(set_goal(&offline, "P1", Some("Cave")), not_loaded);
+
+        state.rooms.lock().unwrap().active = None;
+        let inactive = Err("no active room".to_owned());
+        assert_eq!(set_muted(&state, "P1", true), inactive);
+        assert_eq!(set_goal(&state, "P1", Some("Cave")), inactive);
+
+        assert!(!dir.join("slots").exists());
+    }
+
+    #[tokio::test]
+    async fn a_failed_slot_prefs_write_changes_neither_the_file_nor_the_runner() {
+        use crate::room::tests::{mock, room};
+        let dir = temp_dir("prefs-failed");
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        let state = running(&dir, room(&addr, &["P1"]));
+        names_loaded(&state, "P1").await;
+        set_muted(&state, "P1", true).unwrap();
+        let saved = slots::load_prefs(&dir, "1", "P1");
+
+        // A file where the `slots` folder goes makes every write fail.
+        std::fs::rename(dir.join("slots"), dir.join("moved")).unwrap();
+        std::fs::write(dir.join("slots"), "").unwrap();
+        let failed = Err("could not save the notification settings".to_owned());
+        assert_eq!(set_muted(&state, "P1", false), failed);
+        assert_eq!(set_goal(&state, "P1", Some("Cave")), failed);
+        std::fs::remove_file(dir.join("slots")).unwrap();
+        std::fs::rename(dir.join("moved"), dir.join("slots")).unwrap();
+
+        assert_eq!(live_prefs(&state, "P1"), (true, None));
+        assert_eq!(slots::load_prefs(&dir, "1", "P1"), saved);
     }
 
     /// What `packImageUrl` + `convertFileSrc` build: the slot encoded, then the whole path

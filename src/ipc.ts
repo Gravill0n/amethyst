@@ -182,6 +182,18 @@ export const SlotDetail = z.object({
 		})
 		.nullable(),
 	choice: PackChoice,
+	/** None of its changes gives a notification. */
+	muted: z.boolean(),
+	/** The location that is its goal: your pick, else the known one; null with neither. `location` is
+	 * "Unknown" for a pick until the slot connects; `level` is what the pack's rules give it, checked or
+	 * not (never "Cleared"), and null without a pack level for it. */
+	goal: z
+		.object({
+			location: z.string(),
+			picked: z.boolean(),
+			level: AccessibilityLevel.nullable(),
+		})
+		.nullable(),
 	/** The folders searched for packs. */
 	pack_dirs: z.array(z.string()),
 	/** The pack's first errors (at most 20). */
@@ -390,6 +402,20 @@ export const PackState = z.object({
 });
 export type PackState = z.infer<typeof PackState>;
 
+/** settings.rs `NotifyTypes`: which types of notification are on, for every slot. */
+export const NotifyTypes = z.object({
+	/** New checks in logic. */
+	unlocked: z.boolean(),
+	/** A slot no longer stuck. */
+	unstuck: z.boolean(),
+	hint: z.boolean(),
+	/** A slot's goal comes into logic. */
+	goal_achievable: z.boolean(),
+	/** Any player's goal. */
+	goal_reached: z.boolean(),
+});
+export type NotifyTypes = z.infer<typeof NotifyTypes>;
+
 export type ItemButton = "Left" | "Right" | "Middle" | "Back" | "Forward";
 
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
@@ -525,6 +551,24 @@ export async function setSlotPack(
 	await invoke("set_slot_pack", { name, choice });
 }
 
+/** Silences your slot's notifications, or not; no restart. Like `setSlotGoal`, rejects with a
+ * message and changes nothing for others' slots, no active room or a failed save. */
+export async function setSlotMuted(
+	name: string,
+	muted: boolean,
+): Promise<void> {
+	await invoke("set_slot_muted", { name, muted });
+}
+
+/** Picks your slot's goal: one of `getHintNames`' locations, exactly. Null goes back to the known
+ * goal. Also rejects an unknown location, or any before the slot first connects. */
+export async function setSlotGoal(
+	name: string,
+	location: string | null,
+): Promise<void> {
+	await invoke("set_slot_goal", { name, location });
+}
+
 export function onOverview(cb: (o: Overview) => void): Promise<UnlistenFn> {
 	return listen("overview", (e) => cb(Overview.parse(e.payload)));
 }
@@ -557,6 +601,28 @@ export function resolveRoomPage(
 	url: string,
 ): Promise<Result<RoomPage, WebTrackerError>> {
 	return call("resolve_room_page", { url }, RoomPage, WebTrackerError);
+}
+
+/** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */
+export async function setLocale(locale: "en" | "fr"): Promise<void> {
+	await invoke("set_locale", { locale });
+}
+
+export async function getNotifyTypes(): Promise<NotifyTypes> {
+	return NotifyTypes.parse(await invoke("get_notify_types"));
+}
+
+/** The last `setNotifyTypes` call, settled once it is over. */
+let typesSaved: Promise<unknown> = Promise.resolve();
+
+/** Saves which types are on: all of them, not only what changed. Calls are sent one at a time, so
+ * the last one wins. Rejects with a message and changes nothing when the save fails. */
+export function setNotifyTypes(types: NotifyTypes): Promise<void> {
+	const save = typesSaved.then(() =>
+		invoke<void>("set_notify_types", { types }),
+	);
+	typesSaved = save.catch(() => {});
+	return save;
 }
 
 /**

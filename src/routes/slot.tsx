@@ -1,20 +1,23 @@
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { type KeyboardEvent, useEffect, useId, useState } from "react";
+import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import {
 	type AccessibilityLevel,
+	getHintNames,
 	getSlot,
 	listPacks,
 	onOverview,
 	type PackChoice,
 	type PackInfo,
 	type SlotDetail,
+	setSlotGoal,
+	setSlotMuted,
 	setSlotPack,
 } from "../ipc.ts";
 import { logicCell } from "../overview.ts";
 import { PackView } from "../pack/PackView.tsx";
 import { m } from "../paraglide/messages.js";
 import { loadOverview } from "./room.tsx";
-import { input, primary } from "./room-form.tsx";
+import { input, primary, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
@@ -225,6 +228,183 @@ function PackChooser({
 	);
 }
 
+/** The slot's mute and, when it has logic, its goal: the current one, a pick and a way back. */
+function Notifications({ slot, none }: { slot: SlotDetail; none: boolean }) {
+	const router = useRouter();
+	const ids = useId();
+	// Your last click wins over the slot's data: a reload started before the save is stale.
+	const [clicked, setClicked] = useState<boolean | null>(null);
+	const [text, setText] = useState("");
+	const [names, setNames] = useState<string[] | null>(null);
+	const [saved, setSaved] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+	const busy = useRef(false);
+	const goalInput = useRef<HTMLInputElement>(null);
+	const { goal } = slot;
+
+	/** Lists the locations once; an empty list (the slot never connected) is asked for again. */
+	function loadNames() {
+		if (names?.length) return;
+		getHintNames(slot.name).then(
+			(n) => setNames(n?.locations ?? []),
+			(e) => {
+				console.warn("get_hint_names failed", e);
+				setNames([]);
+			},
+		);
+	}
+
+	/** Runs one save at a time; true if it worked. */
+	async function save(
+		run: () => Promise<void>,
+		failed: (p: { error: string }) => string,
+	) {
+		busy.current = true;
+		setSaved(false);
+		setError(null);
+		try {
+			await run();
+			router.invalidate();
+			return true;
+		} catch (e) {
+			setError(failed({ error: String(e) }));
+			return false;
+		} finally {
+			busy.current = false;
+		}
+	}
+
+	async function mute(muted: boolean) {
+		if (busy.current) return;
+		setClicked(muted);
+		if (!(await save(() => setSlotMuted(slot.name, muted), m.slot_mute_failed)))
+			setClicked(!muted);
+	}
+
+	async function pick(location: string | null) {
+		if (busy.current) return;
+		if (
+			!(await save(() => setSlotGoal(slot.name, location), m.slot_goal_failed))
+		)
+			return;
+		setSaved(true);
+		setText((t) => (t === location ? "" : t));
+		// The button just used is about to be disabled or removed.
+		goalInput.current?.focus();
+	}
+
+	const listed = names?.includes(text) ?? false;
+	const reason =
+		!text || !names || listed
+			? null
+			: names.length
+				? m.hints_request_unknown_location()
+				: m.slot_goal_no_names();
+	const level = goal && levelBadge(goal.level);
+
+	return (
+		<section aria-labelledby={`${ids}-h`} className="space-y-2 text-sm">
+			<h3 id={`${ids}-h`} className="text-base font-semibold">
+				{m.slot_notify_heading()}
+			</h3>
+			<div>
+				<label className="inline-flex items-center gap-2">
+					<input
+						type="checkbox"
+						checked={clicked ?? slot.muted}
+						aria-describedby={`${ids}-mute-help`}
+						onChange={(e) => mute(e.target.checked)}
+					/>
+					{m.slot_mute()}
+				</label>
+				<p id={`${ids}-mute-help`} className="text-neutral-600">
+					{m.slot_mute_help()}
+				</p>
+			</div>
+			{!none && (
+				<>
+					<p className="break-words">
+						{!goal
+							? m.slot_goal_none()
+							: !goal.picked
+								? m.slot_goal_automatic({ location: goal.location })
+								: // Rust's placeholder until the slot connects (see `SlotDetail`).
+									goal.location === "Unknown"
+									? m.slot_goal_picked_unnamed()
+									: m.slot_goal_picked({ location: goal.location })}
+						{level && (
+							<span className={`ml-2 ${badge} ${level.tone}`}>
+								{level.text}
+							</span>
+						)}
+					</p>
+					<form
+						className="flex flex-wrap items-end gap-3"
+						onSubmit={(e) => {
+							e.preventDefault();
+							if (listed) pick(text);
+						}}
+					>
+						<div className="flex w-72 max-w-full flex-col gap-1">
+							<label htmlFor={`${ids}-goal`}>{m.slot_goal_location()}</label>
+							<input
+								ref={goalInput}
+								id={`${ids}-goal`}
+								className={input}
+								list={`${ids}-names`}
+								autoComplete="off"
+								value={text}
+								aria-invalid={reason !== null}
+								aria-describedby={`${ids}-goal-help ${ids}-note`}
+								onFocus={loadNames}
+								onChange={(e) => {
+									setText(e.target.value);
+									setSaved(false);
+									if (names?.length === 0) loadNames();
+								}}
+							/>
+							<datalist id={`${ids}-names`}>
+								{names?.map((n) => (
+									<option key={n} value={n} />
+								))}
+							</datalist>
+						</div>
+						<button type="submit" className={primary} disabled={!listed}>
+							{m.slot_goal_set()}
+						</button>
+						{goal?.picked && (
+							<button
+								type="button"
+								className={secondary}
+								onClick={() => pick(null)}
+							>
+								{m.slot_goal_use_automatic()}
+							</button>
+						)}
+					</form>
+					<p id={`${ids}-goal-help`} className="text-neutral-600">
+						{goal && goal.level === null && slot.logic.kind === "Ready"
+							? m.slot_goal_no_level()
+							: m.slot_goal_help()}
+					</p>
+					<p
+						id={`${ids}-note`}
+						role="status"
+						className={reason ? "text-red-700" : ""}
+					>
+						{reason ?? (saved && m.slot_goal_saved())}
+					</p>
+				</>
+			)}
+			{error && (
+				<p role="alert" className="text-red-700">
+					{error}
+				</p>
+			)}
+		</section>
+	);
+}
+
 export function SlotPage() {
 	const { id } = route.useParams();
 	const s = route.useLoaderData();
@@ -395,7 +575,7 @@ export function SlotPage() {
 	);
 }
 
-/** The M2 page: the pack chooser, the pack's errors, received items and missing locations. */
+/** The M2 page: the pack chooser, the notifications, the pack's errors, received items and missing locations. */
 function SlotDetails({
 	slot: s,
 	packs,
@@ -410,6 +590,8 @@ function SlotDetails({
 	return (
 		<>
 			<PackChooser key={JSON.stringify(s.choice)} slot={s} packs={packs} />
+
+			<Notifications key={s.name} slot={s} none={none} />
 
 			{s.errors.length > 0 && (
 				<details className="rounded border border-red-200 bg-red-50 p-3 text-sm">

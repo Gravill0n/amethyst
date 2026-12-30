@@ -23,6 +23,8 @@ use crate::pack::rules::AccessibilityLevel;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SectionState {
     pub level: AccessibilityLevel,
+    /// `Tracker::isReachable`: its rule level, never `Cleared`. Lua doesn't read it.
+    pub reach: AccessibilityLevel,
     pub available: i64,
 }
 
@@ -466,6 +468,7 @@ mod tests {
             snap.sections["Forms/Str/S"],
             SectionState {
                 level: AccessibilityLevel::Cleared,
+                reach: AccessibilityLevel::Normal,
                 available: 0
             }
         );

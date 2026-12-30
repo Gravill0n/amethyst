@@ -29,6 +29,8 @@ live status, inventory, hints, and **in-logic locations computed by PopTracker p
 | Transport security | A room with a password and a bare `host:port` connects over `wss` only; plain `ws` needs an explicit `ws://` | The password never falls back to cleartext (decided in the M1 review) |
 | Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
 | Hints | Read **and request** from the app. Rows come from data storage (`_read_hints_{team}_{slot}`, read by your full connections, both directions); `!hint <item>` / `!hint_location <location>` go out on the requesting slot's own connection, after Rust checks the exact name and points ≥ cost | One place to manage hints; the `NoText` text reply is lost, so the hint row and the points are the success signal (decided in M4) |
+| Notifications | Fire even when the window is focused. A slot is compared with what was last reported or adopted, once quiet for 2 s (10 s at most). Two toasts of one slot, or two for goals, are at least 10 s apart | One toast per burst, and nothing is announced twice (decided in M5) |
+| Notification state | `settings.json`: which types are on. Slot file: mute and goal pick. `last_seen/<room id>.json`: what was last reported, for the launch summary; another pack version or other manual pins start silently | A false toast at launch is worse than a missed one (decided in M5) |
 | Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
 | Packs folder | `AMETHYST_PACKS_DIR`, else PopTracker's default folders; folders and zips; auto-matched per slot by game name, overridable per slot (saved per seed + slot) | No settings UI before M6 (decided in M2) |
 | In logic | Missing locations whose best section is `Normal`; overview column + a slot page with items, missing locations and levels, pack and variant chooser | Sequence break / Inspect shown on the slot page only (decided in M2) |
@@ -174,15 +176,23 @@ Each milestone ends with something runnable.
   read-only.
 
 ### M5 — Notifications
-- Desktop notifications (Tauri notification plugin), all on by default:
+**Status:** built (2026-12-30, branch feat/m5-notifications) — "Done when" met with the real app on a local server, see docs/m5-report.md. Pending: a human pass over the two settings sections and the look of a toast, and Windows (with M6's installer).
+- Desktop notifications (Tauri notification plugin, called from Rust), all on by default:
   | Trigger | How it's detected |
   |---|---|
-  | **Item unlocked locations** — "Surf → 12 new checks in Emerald" | Diff of in-logic location set before/after each item batch |
+  | **Item unlocked locations** — "Surf → 12 new checks" | Diff of the in-logic location set once a slot is quiet. New checks from in-game progress count too, without an item name |
   | **Game unstuck** | Slot's in-logic count goes from 0 to >0 |
-  | **New hint** | New hint for/against one of your slots |
-  | **Goal achievable** | Goal location becomes in-logic. Goal resolved in order: `slot_data` goal option (apworld) → pack's goal location → player picks it once per slot (saved) |
-  | **Goal reached** | `ClientStatus` = GOAL for a slot |
-- Per-slot / per-type mute; batching so a release doesn't fire 200 toasts (one summary per slot).
+  | **New hint** | New unfound hint for/against one of your slots; between two of your slots, one toast on each |
+  | **Goal achievable** | Goal location becomes in-logic, already checked or not. Goal: your pick for the slot (saved), else the one `slot_data` gives for the three target games |
+  | **Goal reached** | `ClientStatus` = GOAL, for everyone in the room |
+- Per-slot mute (slot page) and per-type mute (app header), independent; batching so a release doesn't fire 200 toasts (one summary per slot).
+- At launch, one "since last time" toast per slot of yours that changed while the app was closed.
+- **Done when:** on a local copy of the multiworld, an item that opens checks gives one toast naming the item and
+  the number of new checks; a new hint, a goal coming into logic and any player reaching their goal give one toast
+  each; a stuck slot that gets checks again is announced; a release gives at most one toast per slot of yours;
+  starting the app gives one catch-up toast per slot of yours that changed while it was closed, one for goals
+  reached meanwhile, and none if nothing changed; the first run of a room, an uneventful reconnect, a manual click,
+  a reset and a pack change give none; turning off a type or a slot silences exactly that, also after a restart.
 
 ### M6 — Public release
 - Pack manager: point at an existing PopTracker packs folder, install from zip/URL.

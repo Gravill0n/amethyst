@@ -2,7 +2,7 @@
 //! status-only). Hosted rooms connect your slots only and read the others from the WebHost tracker
 //! API. Passwords come in as parameters; this module never touches the keyring.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::ap::datapackage::GameNames;
 use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
@@ -25,7 +26,7 @@ use crate::pack::items::Action;
 use crate::pack::rules::AccessibilityLevel;
 use crate::packui::{PackState, PackUi};
 use crate::rooms::{ProbeSlot, Room, RoomId};
-use crate::slots::PackChoice;
+use crate::slots::{Overrides, PackChoice, SlotPrefs};
 use crate::webtracker::{self, WebTracker};
 
 /// Concurrent handshakes per room.
@@ -171,13 +172,93 @@ pub struct SlotRow {
     pub stuck: bool,
 }
 
+/// `ClientStatus` GOAL: the slot reached its goal. The server never undoes it.
+pub const CLIENT_GOAL: i64 = 30;
+
+/// One slot as the notifications compare it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotView {
+    pub name: String,
+    pub mine: bool,
+    /// Whether you silenced the slot. Never for the others'.
+    pub muted: bool,
+    /// See [`SlotRow::goal_status`].
+    pub goal_status: Option<i64>,
+    /// Your slot's hints; None until its first list is read, and for the others'.
+    pub hints: Option<Arc<Vec<HintRow>>>,
+    /// Names the ids of [`CaughtUp::items`] and [`CaughtUp::goal`]. Empty until your slot first
+    /// connects, and for the others'.
+    pub names: GameNames,
+    pub logic: LogicView,
+}
+
+/// A slot's logic as the notifications compare it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LogicView {
+    /// No pack, one that maps nothing or failed, or someone else's slot.
+    Unavailable,
+    /// Not connected, or the latest report doesn't cover this connection's items and the pack's
+    /// data-storage reads yet.
+    Behind,
+    CaughtUp(CaughtUp),
+}
+
+/// The state a caught-up report describes. Right after a reconnect it may still be missing items:
+/// a report can fall between two of the replay's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaughtUp {
+    /// See [`SlotStatus::epoch`].
+    pub epoch: u64,
+    /// Missing locations in logic: [`SlotLogic::Ready`]'s `in_logic` is its size.
+    pub in_logic: BTreeSet<i64>,
+    /// See [`SlotStatus::items`].
+    pub items: Arc<Vec<i64>>,
+    pub checked: usize,
+    /// See [`logic::Seen::manual`].
+    pub manual: u64,
+    /// See [`is_stuck`].
+    pub stuck: bool,
+    /// None when the slot's goal is not known.
+    pub goal: Option<Goal>,
+    /// The pack that gave the levels.
+    pub pack: PackId,
+    /// See [`logic::Seen::overrides`].
+    pub overrides: Arc<Overrides>,
+}
+
+/// What makes two packs give the same logic. Saved (see `notify::RoomBaseline`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackId {
+    pub uid: String,
+    pub variant: String,
+    /// Empty when the manifest gives none.
+    pub version: String,
+}
+
+/// The location of a slot's goal, as the notifications compare it. Saved, like [`PackId`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Goal {
+    pub location: i64,
+    /// Whether the pack's rules put it at `Normal` ([`logic::LogicReport::rule_level`]), even when
+    /// it is checked or the slot doesn't contain it. False without a level.
+    pub in_logic: bool,
+}
+
+/// The locations of `missing` whose best section level is `Normal`.
+fn in_logic(
+    missing: &BTreeSet<i64>,
+    levels: &BTreeMap<i64, AccessibilityLevel>,
+) -> impl Iterator<Item = i64> {
+    (missing.iter().copied()).filter(|id| levels.get(id) == Some(&AccessibilityLevel::Normal))
+}
+
 /// What makes two hint rows the same hint, in display order (receiver, then item).
-fn hint_key(h: &HintRow) -> (&str, &str, &str, &str) {
+pub(crate) fn hint_key(h: &HintRow) -> (&str, &str, &str, &str) {
     (&h.receiving, &h.item, &h.finding, &h.location)
 }
 
 /// A slot is stuck when its pack is Ready with 0 checks in logic, its goal is not done
-/// (`ClientStatus` 30) and it has locations left. Others' slots (no logic), slots without a pack,
+/// ([`CLIENT_GOAL`]) and it has locations left. Others' slots (no logic), slots without a pack,
 /// and slots still loading or failed never are.
 pub fn is_stuck(
     logic: Option<&SlotLogic>,
@@ -186,7 +267,7 @@ pub fn is_stuck(
     total: usize,
 ) -> bool {
     matches!(logic, Some(SlotLogic::Ready { in_logic: 0, .. }))
-        && goal_status != Some(30)
+        && goal_status != Some(CLIENT_GOAL)
         && checked < total
 }
 
@@ -273,6 +354,17 @@ pub struct MissingLocation {
     pub level: Option<AccessibilityLevel>,
 }
 
+/// A slot's goal, for its page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GoalDetail {
+    /// The location's name.
+    pub location: String,
+    /// Whether you picked it, even if it is the known one.
+    pub picked: bool,
+    /// See [`logic::LogicReport::rule_level`]: like [`MissingLocation::level`], but never `Cleared`.
+    pub level: Option<AccessibilityLevel>,
+}
+
 /// Pack errors a [`SlotDetail`] carries at most.
 const DETAIL_ERRORS: usize = 20;
 
@@ -284,6 +376,10 @@ pub struct SlotDetail {
     pub logic: SlotLogic,
     pub pack: Option<PackRef>,
     pub choice: SlotChoice,
+    /// See [`SlotPrefs::muted`].
+    pub muted: bool,
+    /// Your pick, else the known goal; null with neither.
+    pub goal: Option<GoalDetail>,
     /// The folders searched for packs.
     pub pack_dirs: Vec<String>,
     /// The pack's first errors.
@@ -374,7 +470,7 @@ pub struct RoomRunner {
     hosted: bool,
     shared: Shared,
     changed: watch::Receiver<()>,
-    /// Pings `changed` for runner-level changes ([`Self::set_notice`]).
+    /// Pings `changed` for runner-level changes ([`Self::set_notice`], [`Self::set_slot_prefs`]).
     ping: watch::Sender<()>,
     /// Name of the slot with the text connection.
     chat_slot: Option<String>,
@@ -389,6 +485,8 @@ pub struct RoomRunner {
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
     notice: Mutex<Option<RoomNotice>>,
+    /// By slot name; a slot without an entry has the defaults.
+    prefs: Mutex<BTreeMap<String, SlotPrefs>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -532,6 +630,7 @@ impl RoomRunner {
             chat,
             tracker_down,
             notice: Mutex::new(None),
+            prefs: Mutex::default(),
             tasks,
         }
     }
@@ -540,6 +639,18 @@ impl RoomRunner {
     pub fn set_notice(&self, notice: RoomNotice) {
         *self.notice.lock().unwrap() = Some(notice);
         self.ping.send_replace(());
+    }
+
+    /// Applies `prefs` to your slot `name` from now on, without a reconnect. Pings
+    /// [`Self::subscribe`], like [`Self::set_notice`].
+    pub fn set_slot_prefs(&self, name: &str, prefs: SlotPrefs) {
+        self.prefs.lock().unwrap().insert(name.to_owned(), prefs);
+        self.ping.send_replace(());
+    }
+
+    fn slot_prefs(&self, name: &str) -> SlotPrefs {
+        let prefs = self.prefs.lock().unwrap();
+        prefs.get(name).copied().unwrap_or_default()
     }
 
     pub fn seed_name(&self) -> &str {
@@ -722,6 +833,33 @@ impl RoomRunner {
         }
     }
 
+    /// Every slot of the room, for `notify::Notifier`.
+    pub fn views(&self) -> Vec<SlotView> {
+        let map = self.shared.lock().unwrap();
+        self.slots
+            .iter()
+            .map(|(s, mine)| {
+                let st = map.get(&s.name);
+                SlotView {
+                    name: s.name.clone(),
+                    mine: *mine,
+                    muted: *mine && self.slot_prefs(&s.name).muted,
+                    goal_status: st.and_then(|st| st.goal_status),
+                    hints: st
+                        .filter(|st| *mine && st.hints_read)
+                        .map(|st| st.hints.clone()),
+                    names: st
+                        .filter(|_| *mine)
+                        .map(|st| st.names.clone())
+                        .unwrap_or_default(),
+                    logic: st
+                        .filter(|_| *mine)
+                        .map_or(LogicView::Unavailable, |st| self.logic_view(&s.name, st)),
+                }
+            })
+            .collect()
+    }
+
     /// Your slot `slot`'s game's item and location names; None for others' slots.
     pub fn hint_names(&self, slot: &str) -> Option<HintNames> {
         if !self.outbound.contains_key(slot) {
@@ -732,6 +870,12 @@ impl RoomRunner {
             items: names.item_names(),
             locations: names.location_names(),
         })
+    }
+
+    /// Your slot `slot`'s game's names; None until they are loaded (it never connected).
+    pub fn loaded_names(&self, slot: &str) -> Option<GameNames> {
+        let names = self.shared.lock().unwrap().get(slot)?.names.clone();
+        (!names.location_names().is_empty()).then_some(names)
     }
 }
 
@@ -751,17 +895,52 @@ impl RoomRunner {
             },
             LogicState::Failed(e) => SlotLogic::Failed(e.clone()),
             LogicState::Ready => SlotLogic::Ready {
-                in_logic: st
-                    .missing
-                    .iter()
-                    .filter(|id| {
-                        report.location_levels.get(id) == Some(&AccessibilityLevel::Normal)
-                    })
-                    .count(),
+                in_logic: in_logic(&st.missing, &report.location_levels).count(),
                 pack: pack.name.clone(),
                 errors: report.error_total,
             },
         }
+    }
+
+    /// The location of your slot `name`'s goal: your pick, else the known one.
+    fn goal(&self, name: &str, st: &SlotStatus) -> Option<i64> {
+        self.slot_prefs(name).goal.or(st.goal)
+    }
+
+    /// Your slot `name`'s logic for [`Self::views`].
+    fn logic_view(&self, name: &str, st: &SlotStatus) -> LogicView {
+        let logic = self.logic(name, st);
+        let (report, pack) = match (&logic, &st.logic, self.packs.get(name)) {
+            (SlotLogic::NoPack { .. } | SlotLogic::Failed(_), ..) => return LogicView::Unavailable,
+            (SlotLogic::Ready { .. }, Some(report), Some(pack)) => (report, pack),
+            _ => return LogicView::Behind,
+        };
+        let seen = &report.seen;
+        if st.state != ConnState::Connected
+            || seen.epoch != st.epoch
+            || seen.items != st.items.len()
+            || seen.waiting != 0
+        {
+            return LogicView::Behind;
+        }
+        LogicView::CaughtUp(CaughtUp {
+            epoch: st.epoch,
+            in_logic: in_logic(&st.missing, &report.location_levels).collect(),
+            items: st.items.clone(),
+            checked: st.checked,
+            manual: seen.manual,
+            stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
+            goal: self.goal(name, st).map(|location| Goal {
+                location,
+                in_logic: report.rule_level(location) == Some(AccessibilityLevel::Normal),
+            }),
+            pack: PackId {
+                uid: pack.uid.clone(),
+                variant: pack.variant.clone(),
+                version: pack.version.clone(),
+            },
+            overrides: seen.overrides.clone(),
+        })
     }
 
     /// Your slot `name`'s page; None for the others' slots. `choice` and `pack_dirs` come from
@@ -788,13 +967,15 @@ impl RoomRunner {
             *items.entry(st.names.item_name(id)).or_default() += 1;
         }
         let levels = st.logic.as_ref().map(|r| &r.location_levels);
+        let level = |id| levels.and_then(|l| l.get(&id)).copied();
+        let prefs = self.slot_prefs(name);
         let mut missing: Vec<MissingLocation> = st
             .missing
             .iter()
             .map(|&id| MissingLocation {
                 id,
                 name: st.names.location_name(id),
-                level: levels.and_then(|l| l.get(&id)).copied(),
+                level: level(id),
             })
             .collect();
         missing.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
@@ -804,6 +985,12 @@ impl RoomRunner {
             logic: self.logic(name, &st),
             pack: self.packs.get(name).cloned(),
             choice,
+            muted: prefs.muted,
+            goal: self.goal(name, &st).map(|id| GoalDetail {
+                location: st.names.location_name(id),
+                picked: prefs.goal.is_some(),
+                level: st.logic.as_ref().and_then(|r| r.rule_level(id)),
+            }),
             pack_dirs,
             errors: st
                 .logic
@@ -989,6 +1176,7 @@ impl Drop for RoomRunner {
 pub(crate) mod tests {
     use super::*;
     use crate::ap::slot::tests::{data_package, room_info};
+    use crate::notify::{Locale, Notifier};
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
@@ -1076,7 +1264,18 @@ pub(crate) mod tests {
                         for p in packets {
                             let reply = match p["cmd"].as_str().unwrap() {
                                 "GetDataPackage" => json!([data_package()]),
-                                "Get" => json!([{"cmd": "Retrieved", "keys": {}}]),
+                                // Keys the server doesn't have; `_read_` ones are left out.
+                                "Get" => {
+                                    let keys: serde_json::Map<_, _> = p["keys"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .map(|k| k.as_str().unwrap())
+                                        .filter(|k| !k.starts_with("_read_"))
+                                        .map(|k| (k.to_owned(), Value::Null))
+                                        .collect();
+                                    json!([{"cmd": "Retrieved", "keys": keys}])
+                                }
                                 "Say" => {
                                     let text = p["text"].as_str().unwrap().to_owned();
                                     st.lock().unwrap().says.push((me.clone(), text));
@@ -1143,6 +1342,27 @@ pub(crate) mod tests {
             web_tracker: None,
             team: 0,
         }
+    }
+
+    /// Writes `name`'s goal status as a data storage read does.
+    pub(crate) fn set_goal_status(runner: &RoomRunner, name: &str, status: Option<i64>) {
+        let mut map = runner.shared.lock().unwrap();
+        map.get_mut(name).unwrap().goal_status = status;
+        drop(map);
+        runner.ping.send_replace(());
+    }
+
+    /// Gives your slot `name` one unfound hint per location, as a data storage read does.
+    pub(crate) fn set_hints(runner: &RoomRunner, name: &str, locations: &[&str]) {
+        let hints = locations.iter().map(|location| HintRow {
+            location: (*location).to_owned(),
+            ..hint_row(name, "P5", "Potion", false)
+        });
+        let mut map = runner.shared.lock().unwrap();
+        let st = map.get_mut(name).unwrap();
+        (st.hints, st.hints_read) = (Arc::new(hints.collect()), true);
+        drop(map);
+        runner.ping.send_replace(());
     }
 
     const STATIC: &str = "/api/static_tracker/FakeTracker";
@@ -1345,6 +1565,516 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn views_carry_every_slot_and_its_goal_status() {
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1"]),
+            "",
+            &cache_dir("views"),
+            Default::default(),
+        );
+        set_goal_status(&runner, "P2", Some(CLIENT_GOAL));
+        let views = runner.views();
+        let rows: Vec<_> = views
+            .iter()
+            .map(|v| (v.name.as_str(), v.mine, v.goal_status))
+            .collect();
+        assert_eq!(
+            rows,
+            [
+                ("P1", true, None),
+                ("P2", false, Some(30)),
+                ("P3", false, None),
+                ("P4", false, None),
+                ("P5", false, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn views_carry_your_slots_hints_once_read() {
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1", "P2"]),
+            "",
+            &cache_dir("views-hints"),
+            Default::default(),
+        );
+        let row = hint_row("P1", "P4", "Badge", false);
+        {
+            let mut map = runner.shared.lock().unwrap();
+            for name in ["P1", "P3"] {
+                let st = map.get_mut(name).unwrap();
+                (st.hints, st.hints_read) = (Arc::new(vec![row.clone()]), true);
+            }
+        }
+        let hints: Vec<_> = runner.views().into_iter().map(|v| v.hints).collect();
+        // P2 is yours but not read yet; P3 is not yours.
+        assert_eq!(hints, [Some(Arc::new(vec![row])), None, None, None, None]);
+    }
+
+    #[tokio::test]
+    async fn views_carry_logic_only_when_it_is_caught_up() {
+        use AccessibilityLevel::*;
+        let mut runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1", "P2"]),
+            "",
+            &cache_dir("views-logic"),
+            Default::default(),
+        );
+        runner.stop();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let mini = PackRef {
+            uid: "mini".into(),
+            name: "Mini".into(),
+            version: "1".into(),
+            variant: "v".into(),
+        };
+        runner.packs.insert("P1".into(), mini);
+        let overrides = Arc::new(Overrides {
+            sections: [("Cave/A".to_owned(), 1)].into(),
+            ..Default::default()
+        });
+        let seen = logic::Seen {
+            epoch: 2,
+            items: 2,
+            waiting: 0,
+            manual: 5,
+            overrides: overrides.clone(),
+        };
+        let report = logic::LogicReport {
+            state: LogicState::Ready,
+            location_levels: Arc::new(
+                [
+                    (3, Normal),
+                    (4, SequenceBreak),
+                    (5, Normal),
+                    (7, Normal),
+                    (8, Cleared),
+                    (10, Cleared),
+                ]
+                .into(),
+            ),
+            cleared_rule_levels: Arc::new([(8, Normal), (10, None)].into()),
+            errors: Arc::default(),
+            error_total: 0,
+            ui: Option::None,
+            pack_state: Option::None,
+            seen: seen.clone(),
+        };
+        let caught_up = SlotStatus {
+            state: ConnState::Connected,
+            epoch: 2,
+            checked: 1,
+            total: 5,
+            missing: Arc::new([3, 4, 5, 6].into()),
+            items: Arc::new(vec![13, 20]),
+            logic: Some(report.clone()),
+            ..SlotStatus::default()
+        };
+        let view = |st: &SlotStatus| {
+            let mut map = runner.shared.lock().unwrap();
+            map.insert("P1".into(), st.clone());
+            drop(map);
+            runner.views().swap_remove(0).logic
+        };
+        let with = |state, seen| {
+            Some(logic::LogicReport {
+                state,
+                seen,
+                ..report.clone()
+            })
+        };
+
+        let ready = LogicView::CaughtUp(CaughtUp {
+            epoch: 2,
+            in_logic: [3, 5].into(),
+            items: Arc::new(vec![13, 20]),
+            checked: 1,
+            manual: 5,
+            stuck: false,
+            goal: Option::None,
+            pack: PackId {
+                uid: "mini".into(),
+                variant: "v".into(),
+                version: "1".into(),
+            },
+            overrides,
+        });
+        assert_eq!(view(&caught_up), ready);
+        let Some(SlotLogic::Ready { in_logic, .. }) = runner.snapshot().slots[0].logic else {
+            panic!("not ready");
+        };
+        assert_eq!(in_logic, 2, "the set's size");
+
+        let stuck = SlotStatus {
+            missing: Arc::new([4, 6].into()),
+            ..caught_up.clone()
+        };
+        assert!(matches!(view(&stuck), LogicView::CaughtUp(l) if l.stuck && l.in_logic.is_empty()));
+
+        // 3 is missing and in logic, 7 is in logic but not in the slot, 8 is checked and in logic,
+        // 10 is checked but out of logic, 9 has no level.
+        for (location, in_logic) in [
+            (3, true),
+            (7, true),
+            (4, false),
+            (8, true),
+            (10, false),
+            (9, false),
+        ] {
+            let st = SlotStatus {
+                goal: Some(location),
+                ..caught_up.clone()
+            };
+            let LogicView::CaughtUp(l) = view(&st) else {
+                panic!("not caught up");
+            };
+            assert_eq!(l.goal, Some(Goal { location, in_logic }));
+            assert_eq!(l.in_logic, [3, 5].into(), "the goal changes nothing else");
+        }
+
+        // A goal that another player's `collect` checked comes into logic later: one line, once.
+        // Getting checked when it was in logic already is not news.
+        let checked_goal = |level| SlotStatus {
+            goal: Some(8),
+            logic: Some(logic::LogicReport {
+                cleared_rule_levels: Arc::new([(8, level)].into()),
+                ..report.clone()
+            }),
+            ..caught_up.clone()
+        };
+        let mut open = checked_goal(Normal);
+        let levels = &mut open.logic.as_mut().unwrap().location_levels;
+        Arc::make_mut(levels).insert(8, Normal);
+        for (before, body) in [
+            (checked_goal(None), &["Goal in logic: Unknown"][..]),
+            (open, &[]),
+        ] {
+            let (mut notifier, mut now) = (Notifier::default(), Instant::now());
+            let mut notes = |st: &SlotStatus| {
+                view(st);
+                notes(&mut notifier, &mut now, &runner)
+            };
+            let nothing: [&str; 0] = [];
+            assert_eq!(notes(&before), nothing);
+            assert_eq!(notes(&checked_goal(Normal)), body);
+            assert_eq!(notes(&checked_goal(Normal)), nothing, "reported once");
+        }
+
+        // Your pick replaces the known goal, until you clear it.
+        let known = SlotStatus {
+            goal: Some(4),
+            ..caught_up.clone()
+        };
+        for (pick, location, in_logic) in [
+            (Some(3), 3, true),
+            (Some(9), 9, false),
+            (Option::None, 4, false),
+        ] {
+            let prefs = SlotPrefs {
+                goal: pick,
+                ..Default::default()
+            };
+            runner.set_slot_prefs("P1", prefs);
+            let LogicView::CaughtUp(l) = view(&known) else {
+                panic!("not caught up");
+            };
+            assert_eq!(l.goal, Some(Goal { location, in_logic }), "{pick:?}");
+        }
+
+        let reconnecting = ConnState::Reconnecting {
+            attempt: 0,
+            retry_at: 0,
+        };
+        for (what, st) in [
+            (
+                "not connected",
+                SlotStatus {
+                    state: reconnecting,
+                    ..caught_up.clone()
+                },
+            ),
+            (
+                "no report yet",
+                SlotStatus {
+                    logic: Option::None,
+                    ..caught_up.clone()
+                },
+            ),
+            (
+                "loading",
+                SlotStatus {
+                    logic: with(LogicState::Loading, seen.clone()),
+                    ..caught_up.clone()
+                },
+            ),
+            (
+                "an older connection's report",
+                SlotStatus {
+                    epoch: 3,
+                    ..caught_up.clone()
+                },
+            ),
+            (
+                "short of items",
+                SlotStatus {
+                    items: Arc::new(vec![13, 20, 13]),
+                    ..caught_up.clone()
+                },
+            ),
+            (
+                "waiting for a key",
+                SlotStatus {
+                    logic: with(
+                        LogicState::Ready,
+                        logic::Seen {
+                            waiting: 1,
+                            ..seen.clone()
+                        },
+                    ),
+                    ..caught_up.clone()
+                },
+            ),
+        ] {
+            assert_eq!(view(&st), LogicView::Behind, "{what}");
+        }
+        for state in [LogicState::NoPack, LogicState::Failed("x".into())] {
+            let st = SlotStatus {
+                logic: with(state, seen.clone()),
+                ..caught_up.clone()
+            };
+            assert_eq!(view(&st), LogicView::Unavailable);
+        }
+        // P2 is yours without a pack; P3 is not yours.
+        let views = runner.views();
+        assert_eq!(views[1].logic, LogicView::Unavailable);
+        assert_eq!(views[2].logic, LogicView::Unavailable);
+    }
+
+    #[tokio::test]
+    async fn a_connected_slot_catches_up_once_its_packs_keys_are_answered() {
+        let (addr, _) = mock(Duration::ZERO, |_| None).await;
+        // Location 3 opens with the answer to the key asked for in Clear.
+        let pack = crate::engine::temp_pack(
+            "catch-up",
+            r#"Tracker:AddItems("items.json")
+            Tracker:AddLocations("locations.json")
+            LOCATION_MAPPING = { [3] = "@Cave/Chest", [4] = "@Cave/Locked" }
+            Archipelago:AddClearHandler("t", function() Archipelago:Get({ "events", "more" }) end)
+            Archipelago:AddRetrievedHandler("t", function(key)
+                if key == "more" then Tracker:FindObjectForCode("key").Active = true end
+            end)"#,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-catch-up-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("items.json"),
+            r#"[{"name": "Key", "type": "toggle", "codes": "key"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("locations.json"),
+            r#"[{"name": "Cave", "sections": [
+                {"name": "Chest", "access_rules": ["key"]},
+                {"name": "Locked", "access_rules": ["never"]}]}]"#,
+        )
+        .unwrap();
+        let runner = RoomRunner::start_with(
+            &room(&addr, &["P1"]),
+            "",
+            &cache_dir("catch-up"),
+            [("P1".to_owned(), pack.into())].into(),
+            POLL,
+            jittered,
+        );
+        let logic = || runner.views().swap_remove(0).logic;
+        // The items may be in before the answers, never the other way round: nothing is caught
+        // up with 3 items and no key.
+        wait_until(
+            "P1 caught up",
+            || matches!(logic(), LogicView::CaughtUp(l) if l.items.len() == 3),
+        )
+        .await;
+        let LogicView::CaughtUp(got) = logic() else {
+            panic!("not caught up");
+        };
+        let pack = got.pack.clone();
+        assert_eq!(
+            LogicView::CaughtUp(got),
+            LogicView::CaughtUp(CaughtUp {
+                epoch: 1,
+                in_logic: [3].into(),
+                items: Arc::new(vec![13, 13, 20]),
+                checked: 2,
+                manual: 0,
+                stuck: false,
+                goal: None,
+                pack,
+                overrides: Default::default(),
+            })
+        );
+        runner.stop();
+    }
+
+    type ServerWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    async fn send(ws: &mut ServerWs, packets: Value) {
+        ws.send(Message::text(packets.to_string())).await.unwrap();
+    }
+
+    /// The next packet the client sends for which `ok`; the ones before it get no answer.
+    async fn next_packet(ws: &mut ServerWs, ok: impl Fn(&Value) -> bool) -> Value {
+        let read = async {
+            loop {
+                let Some(Ok(Message::Text(t))) = ws.next().await else {
+                    panic!("closed");
+                };
+                let packets: Vec<Value> = serde_json::from_str(t.as_str()).unwrap();
+                if let Some(p) = packets.into_iter().find(&ok) {
+                    return p;
+                }
+            }
+        };
+        (tokio::time::timeout(Duration::from_secs(5), read).await).expect("a packet")
+    }
+
+    fn received(index: usize, items: &[i64]) -> Value {
+        let items: Vec<_> = items
+            .iter()
+            .map(|i| json!({"item": i, "location": 9, "player": 1}))
+            .collect();
+        json!({"cmd": "ReceivedItems", "index": index, "items": items})
+    }
+
+    /// Takes P1's next connection, with these items, up to its pack's `Get` of "events", which is
+    /// left unanswered.
+    async fn connect_p1(listener: &TcpListener, items: &[i64]) -> ServerWs {
+        let accept = tokio::time::timeout(Duration::from_secs(5), listener.accept());
+        let (stream, _) = accept.await.expect("P1 connects").unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        send(&mut ws, json!([room_info()])).await;
+        let asked = |p: &Value| p["cmd"] == "GetDataPackage" || p["cmd"] == "Connect";
+        // Cached after the first connection.
+        while next_packet(&mut ws, asked).await["cmd"] == "GetDataPackage" {
+            send(&mut ws, json!([data_package()])).await;
+        }
+        let connected = json!({"cmd": "Connected", "team": 0, "slot": 1, "players": players(),
+            "checked_locations": [1, 2], "missing_locations": [3, 4, 5, 6],
+            "slot_info": slot_info()});
+        send(&mut ws, json!([connected, received(0, items)])).await;
+        next_packet(&mut ws, |p| *p == json!({"cmd": "Get", "keys": ["events"]})).await;
+        ws
+    }
+
+    /// The notes for `runner` 10 s after the last ones, then once nothing changed for 2 s (on `now`,
+    /// a made-up clock).
+    fn notes(notifier: &mut Notifier, now: &mut Instant, runner: &RoomRunner) -> Vec<String> {
+        let mut bodies = Vec::new();
+        for ms in [10_000, 2000] {
+            *now += Duration::from_millis(ms);
+            let notes = notifier.update(*now, Locale::En, Default::default(), &runner.views());
+            bodies.extend(notes.into_iter().map(|n| n.body));
+        }
+        bodies
+    }
+
+    /// The pack reads "events" in its Clear handler. The answer opens 3, a Badge opens 4 and 5,
+    /// and a second Badge opens 6.
+    #[tokio::test]
+    async fn a_runners_new_checks_give_notes_and_its_reconnects_none() {
+        let pack = crate::engine::temp_pack(
+            "new-checks",
+            r#"Tracker:AddItems("items.json")
+            Tracker:AddLocations("locations.json")
+            LOCATION_MAPPING = { [3] = "@Cave/A", [4] = "@Cave/B", [5] = "@Cave/C", [6] = "@Cave/D" }
+            local function item(code) return Tracker:FindObjectForCode(code) end
+            Archipelago:AddClearHandler("t", function()
+                item("key").Active = false
+                item("badge").AcquiredCount = 0
+                Archipelago:Get({ "events" })
+            end)
+            Archipelago:AddRetrievedHandler("t", function(key)
+                if key == "events" then item("key").Active = true end
+            end)
+            Archipelago:AddItemHandler("t", function(_, id)
+                if id == 20 then item("badge").AcquiredCount = item("badge").AcquiredCount + 1 end
+            end)"#,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-new-checks-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("items.json"),
+            r#"[{"name": "Key", "type": "toggle", "codes": "key"},
+                {"name": "Badge", "type": "consumable", "codes": "badge"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("locations.json"),
+            r#"[{"name": "Cave", "sections": [
+                {"name": "A", "access_rules": ["key"]},
+                {"name": "B", "access_rules": ["badge"]},
+                {"name": "C", "access_rules": ["badge"]},
+                {"name": "D", "access_rules": ["badge:2"]}]}]"#,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut room = room(&format!("ws://{}", listener.local_addr().unwrap()), &["P1"]);
+        room.slots.truncate(1);
+        let runner = RoomRunner::start_with(
+            &room,
+            "",
+            &cache_dir("new-checks"),
+            [("P1".to_owned(), pack.into())].into(),
+            POLL,
+            |_| Duration::ZERO,
+        );
+        let logic = || runner.views().swap_remove(0).logic;
+        let caught_up = async |epoch: u64, items: usize| {
+            wait_until(
+                "caught up",
+                || matches!(logic(), LogicView::CaughtUp(l) if l.epoch == epoch && l.items.len() == items),
+            )
+            .await;
+        };
+        let events = json!([{"cmd": "Retrieved", "keys": {"events": 1}}]);
+        let (mut notifier, mut now) = (Notifier::default(), Instant::now());
+        let mut notes = || notes(&mut notifier, &mut now, &runner);
+        let nothing: [&str; 0] = [];
+
+        // The first connection, answered late.
+        let mut ws = connect_p1(&listener, &[13]).await;
+        assert_eq!(logic(), LogicView::Behind);
+        assert_eq!(notes(), nothing);
+        send(&mut ws, events.clone()).await;
+        caught_up(1, 1).await;
+        assert_eq!(notes(), nothing);
+
+        send(&mut ws, json!([received(1, &[20])])).await;
+        caught_up(1, 2).await;
+        assert_eq!(notes(), ["Badge → 2 new checks"]);
+
+        // A dropped connection, then the same state again.
+        drop(ws);
+        let mut ws = connect_p1(&listener, &[13, 20]).await;
+        assert_eq!(notes(), nothing);
+        send(&mut ws, events.clone()).await;
+        caught_up(2, 2).await;
+        assert_eq!(notes(), nothing);
+
+        // Another one, with a Badge received meanwhile.
+        drop(ws);
+        let mut ws = connect_p1(&listener, &[13, 20, 20]).await;
+        assert_eq!(notes(), nothing);
+        send(&mut ws, events).await;
+        caught_up(3, 3).await;
+        assert_eq!(notes(), ["Badge → 1 new check"]);
+        runner.stop();
+    }
+
+    #[tokio::test]
     async fn your_rows_report_logic_and_the_others_none() {
         let (addr, _) = mock(Duration::ZERO, |_| None).await;
         let dir =
@@ -1404,10 +2134,12 @@ pub(crate) mod tests {
             p3.logic = Some(logic::LogicReport {
                 state: LogicState::Ready,
                 location_levels: Arc::new(levels.into()),
+                cleared_rule_levels: Arc::default(),
                 errors: Arc::default(),
                 error_total: 0,
                 ui: Option::None,
                 pack_state: Option::None,
+                seen: Default::default(),
             });
         }
         let ready = SlotLogic::Ready {
@@ -1718,10 +2450,12 @@ pub(crate) mod tests {
                     ]
                     .into(),
                 ),
+                cleared_rule_levels: Arc::new([(4, AccessibilityLevel::SequenceBreak)].into()),
                 errors: (0..25).map(|n| n.to_string()).collect(),
                 error_total: 1000,
                 ui: Option::None,
                 pack_state: Option::None,
+                seen: Default::default(),
             });
         }
         let d = detail(&runner).unwrap();
@@ -1743,6 +2477,34 @@ pub(crate) mod tests {
         assert_eq!(d.pack, Some(mini));
         assert_eq!(d.errors.len(), 20);
         assert_eq!(d.errors[19], "19");
+
+        // Its goal: none, the known one, your pick (location 4 is checked: the level its rules give;
+        // 5 has no level), and the known one again once the pick is cleared.
+        assert_eq!((d.muted, d.goal), (false, None));
+        let goal = |known, muted, pick| {
+            runner.shared.lock().unwrap().get_mut("P1").unwrap().goal = known;
+            runner.set_slot_prefs("P1", SlotPrefs { muted, goal: pick });
+            let d = detail(&runner).unwrap();
+            assert_eq!(d.muted, muted);
+            d.goal.map(|g| (g.location, g.picked, g.level))
+        };
+        let normal = Some(AccessibilityLevel::Normal);
+        let route = |picked| Some(("Route 103".to_owned(), picked, normal));
+        let cave = Some((
+            "Cave".to_owned(),
+            true,
+            Some(AccessibilityLevel::SequenceBreak),
+        ));
+        assert_eq!(goal(Some(3), false, None), route(false));
+        assert_eq!(goal(Some(3), true, Some(4)), cave);
+        assert_eq!(goal(None, false, Some(4)), cave);
+        assert_eq!(goal(Some(3), false, Some(3)), route(true), "the same one");
+        assert_eq!(
+            goal(Some(3), false, Some(5)).map(|(_, picked, level)| (picked, level)),
+            Some((true, None)),
+            "no level"
+        );
+        assert_eq!(goal(Some(3), false, None), route(false), "cleared");
     }
 
     #[tokio::test]
@@ -2205,6 +2967,33 @@ pub(crate) mod tests {
         assert_eq!(runner.server(), "h:1");
     }
 
+    #[tokio::test]
+    async fn set_slot_prefs_mutes_your_slot_and_pings_subscribers() {
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1", "P2"]),
+            "",
+            &cache_dir("prefs"),
+            Default::default(),
+        );
+        runner.stop();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let muted = || -> Vec<bool> { runner.views().iter().map(|v| v.muted).collect() };
+        assert_eq!(muted(), [false; 5]);
+        let mut changed = runner.subscribe();
+        changed.borrow_and_update();
+        let mute = |muted| SlotPrefs {
+            muted,
+            ..Default::default()
+        };
+        runner.set_slot_prefs("P1", mute(true));
+        assert!(changed.has_changed().unwrap());
+        // P3 is not yours.
+        runner.set_slot_prefs("P3", mute(true));
+        assert_eq!(muted(), [true, false, false, false, false]);
+        runner.set_slot_prefs("P1", mute(false));
+        assert_eq!(muted(), [false; 5]);
+    }
+
     #[test]
     fn stuck_is_a_ready_pack_with_nothing_in_logic_and_work_left() {
         let ready = |in_logic| SlotLogic::Ready {
@@ -2394,6 +3183,12 @@ pub(crate) mod tests {
                 uid: "u".into(),
                 variant: "ap".into(),
             },
+            muted: true,
+            goal: Some(GoalDetail {
+                location: "Cave".into(),
+                picked: true,
+                level: None,
+            }),
             pack_dirs: vec!["/packs".into()],
             errors: vec!["e".into()],
             items: vec![ItemCount {
@@ -2418,6 +3213,7 @@ pub(crate) mod tests {
             json!({"name": "P1", "game": "G", "logic": {"kind": "NoPack", "detail": {"errors": 1}},
                 "pack": {"uid": "u", "name": "Mini", "version": "1.0", "variant": "ap"},
                 "choice": {"kind": "Pack", "detail": {"uid": "u", "variant": "ap"}},
+                "muted": true, "goal": {"location": "Cave", "picked": true, "level": null},
                 "pack_dirs": ["/packs"], "errors": ["e"],
                 "items": [{"name": "Potion", "count": 2}],
                 "missing": [{"id": 3, "name": "Cave", "level": "SequenceBreak"},
@@ -2436,11 +3232,14 @@ pub(crate) mod tests {
         }
         let packless = SlotDetail {
             pack: None,
+            goal: None,
             ..detail.clone()
         };
         let v = serde_json::to_value(&packless).unwrap();
-        assert!(v.as_object().unwrap().contains_key("pack"));
-        assert_eq!(v["pack"], Value::Null);
+        for key in ["pack", "goal"] {
+            assert!(v.as_object().unwrap().contains_key(key), "{key}");
+            assert_eq!(v[key], Value::Null, "{key}");
+        }
         for (choice, want) in [
             (PackChoice::Auto, json!({"kind": "Auto"})),
             (PackChoice::None, json!({"kind": "None"})),

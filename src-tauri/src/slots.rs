@@ -1,5 +1,6 @@
 //! Per-slot choices: `slots/<seed>/<slot>.json` (in the app config dir), holding which pack a slot
-//! runs and, per pack uid, the manual overrides. Seed and slot names come from the AP server, so they are escaped before they touch a path.
+//! runs, its [`SlotPrefs`] and, per pack uid, the manual overrides. Seed and slot names come from
+//! the AP server, so they are escaped before they touch a path.
 //! Also the packs folders searched before M6 (no settings UI yet).
 
 use std::collections::BTreeMap;
@@ -47,6 +48,17 @@ impl Overrides {
     }
 }
 
+/// What you set for a slot's notifications. A default is left out of the file.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotPrefs {
+    /// None of its changes gives a notification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub muted: bool,
+    /// The location id picked as its goal: replaces the known one (see `notify::known_goal`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct SlotFile {
     version: u32,
@@ -54,10 +66,13 @@ struct SlotFile {
     /// By pack uid, so a variant switch keeps them. Absent in M2 files.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     overrides: BTreeMap<String, Overrides>,
+    /// Absent before M5. Its fields sit beside `pack`.
+    #[serde(flatten)]
+    prefs: SlotPrefs,
 }
 
-/// Every write is a read-modify-write of the whole file under this lock, so the pack choice and the
-/// overrides never drop each other's changes.
+/// Every write is a read-modify-write of the whole file under this lock, so the pack choice, the
+/// overrides and the prefs never drop each other's changes.
 // ponytail: one lock for every slot file; per-path locks if saves ever contend.
 static WRITE: Mutex<()> = Mutex::new(());
 
@@ -73,7 +88,7 @@ pub fn path(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
 /// `_` stay, every other byte becomes `%XX` (so no `/`, `\`, `.`, `..`, `:` or trailing space).
 /// Windows device names (`CON`, `NUL`, `COM1`, …, reserved even with an extension) get their first
 /// letter escaped, and the empty name becomes a lone `%`, which no other name produces.
-fn component(name: &str) -> String {
+pub(crate) fn component(name: &str) -> String {
     let mut out = String::with_capacity(name.len());
     for b in name.bytes() {
         if b.is_ascii_alphanumeric() || b == b'-' || b == b'_' {
@@ -96,13 +111,14 @@ fn component(name: &str) -> String {
     out
 }
 
-/// The file of `slot`. A missing file reads as defaults (`Auto`, no overrides); an unreadable,
+/// The file of `slot`. A missing file reads as defaults (`Auto`, no overrides, no prefs); an unreadable,
 /// corrupt or unknown-version file is logged and read as defaults too (the next save replaces it).
 fn read(config_dir: &Path, seed: &str, slot: &str) -> SlotFile {
     let empty = SlotFile {
         version: VERSION,
         pack: PackChoice::Auto,
         overrides: BTreeMap::new(),
+        prefs: SlotPrefs::default(),
     };
     let path = path(config_dir, seed, slot);
     let text = match fs::read_to_string(&path) {
@@ -149,7 +165,7 @@ pub fn load(config_dir: &Path, seed: &str, slot: &str) -> PackChoice {
     read(config_dir, seed, slot).pack
 }
 
-/// Saves `choice` for `slot` of the room with seed `seed`, keeping the overrides.
+/// Saves `choice` for `slot` of the room with seed `seed`, keeping the rest.
 pub fn save(config_dir: &Path, seed: &str, slot: &str, choice: &PackChoice) -> io::Result<()> {
     update(config_dir, seed, slot, |file| file.pack = choice.clone())
 }
@@ -162,8 +178,8 @@ pub fn load_overrides(config_dir: &Path, seed: &str, slot: &str, uid: &str) -> O
         .unwrap_or_default()
 }
 
-/// Saves the overrides of pack `uid` for `slot`, keeping the pack choice and other packs'
-/// overrides. Empty overrides remove the pack's entry.
+/// Saves the overrides of pack `uid` for `slot`, keeping the pack choice, the prefs and other
+/// packs' overrides. Empty overrides remove the pack's entry.
 pub fn save_overrides(
     config_dir: &Path,
     seed: &str,
@@ -178,6 +194,27 @@ pub fn save_overrides(
             file.overrides.insert(uid.to_owned(), overrides.clone());
         }
     })
+}
+
+/// The saved prefs of `slot` (defaults if none, see [`read`]).
+pub fn load_prefs(config_dir: &Path, seed: &str, slot: &str) -> SlotPrefs {
+    read(config_dir, seed, slot).prefs
+}
+
+/// Applies `change` to the saved prefs of `slot`, keeping the pack choice and the overrides, and
+/// returns the new prefs.
+pub fn save_prefs(
+    config_dir: &Path,
+    seed: &str,
+    slot: &str,
+    change: impl FnOnce(&mut SlotPrefs),
+) -> io::Result<SlotPrefs> {
+    let mut prefs = SlotPrefs::default();
+    update(config_dir, seed, slot, |file| {
+        change(&mut file.prefs);
+        prefs = file.prefs;
+    })?;
+    Ok(prefs)
 }
 
 /// The packs folders to scan: `AMETHYST_PACKS_DIR` if set, else PopTracker's default user packs
@@ -341,6 +378,120 @@ mod tests {
         assert_eq!(load_overrides(&dir, "123", "Alice", "u"), overrides("b", 3));
     }
 
+    /// The saved file of Alice.
+    fn on_disk(dir: &Path) -> serde_json::Value {
+        let text = fs::read_to_string(path(dir, "123", "Alice")).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    #[test]
+    fn prefs_survive_a_reload_and_defaults_leave_no_key() {
+        let dir = temp_dir("prefs");
+        assert_eq!(load_prefs(&dir, "123", "Alice"), SlotPrefs::default());
+        let muted = save_prefs(&dir, "123", "Alice", |p| p.muted = true).unwrap();
+        assert_eq!(load_prefs(&dir, "123", "Alice"), muted);
+        assert_eq!(
+            on_disk(&dir),
+            serde_json::json!({"version": 1, "pack": "auto", "muted": true})
+        );
+        // A second save keeps what the first one set.
+        let both = save_prefs(&dir, "123", "Alice", |p| p.goal = Some(-7)).unwrap();
+        assert_eq!(
+            both,
+            SlotPrefs {
+                muted: true,
+                goal: Some(-7)
+            }
+        );
+        assert_eq!(load_prefs(&dir, "123", "Alice"), both);
+        assert_eq!(
+            on_disk(&dir),
+            serde_json::json!({"version": 1, "pack": "auto", "muted": true, "goal": -7})
+        );
+        save_prefs(&dir, "123", "Alice", |p| *p = SlotPrefs::default()).unwrap();
+        assert_eq!(
+            on_disk(&dir),
+            serde_json::json!({"version": 1, "pack": "auto"})
+        );
+        assert_eq!(load_prefs(&dir, "123", "Bob"), SlotPrefs::default());
+    }
+
+    #[test]
+    fn each_save_keeps_the_prefs_the_pack_and_the_overrides() {
+        let pack = PackChoice::Pack {
+            uid: "u".into(),
+            variant: "v".into(),
+        };
+        let prefs = SlotPrefs {
+            muted: true,
+            goal: Some(42),
+        };
+        type Save<'a> = &'a dyn Fn(&Path);
+        let saves: [Save; 3] = [
+            &|d| save(d, "123", "Alice", &pack).unwrap(),
+            &|d| save_overrides(d, "123", "Alice", "u", &overrides("a", 1)).unwrap(),
+            &|d| {
+                save_prefs(d, "123", "Alice", |p| *p = prefs).unwrap();
+            },
+        ];
+        // Every order, each save made twice in a row.
+        for (n, order) in [
+            [0, 1, 2],
+            [0, 2, 1],
+            [1, 0, 2],
+            [1, 2, 0],
+            [2, 0, 1],
+            [2, 1, 0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let dir = temp_dir(&format!("all-three-{n}"));
+            for i in order {
+                saves[i](&dir);
+                saves[i](&dir);
+            }
+            assert_eq!(load(&dir, "123", "Alice"), pack, "{order:?}");
+            assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{order:?}");
+            assert_eq!(
+                load_overrides(&dir, "123", "Alice", "u"),
+                overrides("a", 1),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn older_and_partial_files_keep_what_they_hold() {
+        let dir = temp_dir("partial");
+        let file = path(&dir, "123", "Alice");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let m4 = r#""overrides": {"u": {"items": {"a": {"active": true, "stage": 1, "count": 1}},
+            "sections": {"Loc/Sec": 2}}}"#;
+        for (extra, muted, goal) in [
+            ("", false, None),
+            (r#", "muted": true"#, true, None),
+            (r#", "goal": 5"#, false, Some(5)),
+            (r#", "goal": null"#, false, None),
+        ] {
+            let text = format!(r#"{{"version": 1, "pack": "none", {m4}{extra}}}"#);
+            fs::write(&file, &text).unwrap();
+            let prefs = SlotPrefs { muted, goal };
+            assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{extra}");
+            let before = on_disk(&dir);
+
+            // Saving what is already there changes nothing, and adds no key.
+            save(&dir, "123", "Alice", &PackChoice::None).unwrap();
+            save_prefs(&dir, "123", "Alice", |_| ()).unwrap();
+            let mut after = on_disk(&dir);
+            if extra.contains("null") {
+                after["goal"] = serde_json::Value::Null;
+            }
+            assert_eq!(after, before, "{extra}");
+            assert_eq!(load_overrides(&dir, "123", "Alice", "u"), overrides("a", 1));
+        }
+    }
+
     #[test]
     fn two_pack_uids_coexist_and_empty_overrides_are_dropped() {
         let dir = temp_dir("uids");
@@ -391,12 +542,20 @@ mod tests {
                         save_overrides(dir, "123", "Alice", &uid, &overrides("a", i)).unwrap();
                         if t == 0 {
                             save(dir, "123", "Alice", &PackChoice::None).unwrap();
+                            save_prefs(dir, "123", "Alice", |p| p.muted = true).unwrap();
+                        } else {
+                            save_prefs(dir, "123", "Alice", |p| p.goal = Some(i)).unwrap();
                         }
                     }
                 });
             }
         });
         assert_eq!(load(&dir, "123", "Alice"), PackChoice::None);
+        let prefs = SlotPrefs {
+            muted: true,
+            goal: Some(49),
+        };
+        assert_eq!(load_prefs(&dir, "123", "Alice"), prefs);
         for t in 0..2 {
             for i in 0..50 {
                 let uid = format!("u{t}-{i}");

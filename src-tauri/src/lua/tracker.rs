@@ -1198,8 +1198,10 @@ fn section_state(lua: &Lua, idx: usize) -> SectionState {
             (c, n)
         })
         .collect();
+    let reach = section_reach(lua, idx);
     let st = state(lua);
     SectionState {
+        reach,
         level: rules::section_level(&st.locations, &st.levels, idx, |c| counts[c]),
         available: st.locations.sections[idx].available_chest_count(),
     }
@@ -1267,7 +1269,7 @@ pub fn locations(lua: &Lua) -> Locations {
 
 /// `Tracker::isReachable(loc, sec)` (tracker.cpp:1162-1168): the rule level of the section
 /// `idx` shows (its `ref` target), never `Cleared`. The popover colours section names by it.
-pub fn section_reach(lua: &Lua, idx: usize) -> AccessibilityLevel {
+fn section_reach(lua: &Lua, idx: usize) -> AccessibilityLevel {
     fresh_levels(lua);
     let st = state(lua);
     (st.locations.real_section(idx)).map_or(AccessibilityLevel::None, |r| st.levels.section(r))
