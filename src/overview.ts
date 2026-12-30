@@ -1,4 +1,4 @@
-import type { SlotLogic, SlotRow } from "./ipc.ts";
+import type { LogicWhy, SlotLogic, SlotRow } from "./ipc.ts";
 import { m } from "./paraglide/messages.js";
 
 export type SortKey =
@@ -22,34 +22,37 @@ const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
 };
 
-/** "N pack errors", or nothing at 0. */
-function packErrors(count: number) {
-	return count > 0 ? { errors: m.overview_logic_errors({ count }) } : {};
-}
+/** Short, without a full stop. */
+export const WHY_TEXT: Record<LogicWhy, () => string> = {
+	no_archipelago: m.logic_why_no_archipelago,
+	not_set_up: m.logic_why_not_set_up,
+	no_tracker: m.logic_why_no_tracker,
+	no_start: m.logic_why_no_start,
+	timeout: m.logic_why_timeout,
+	stopped: m.logic_why_stopped,
+	no_apworld: m.logic_why_no_apworld,
+	needs_yaml: m.logic_why_needs_yaml,
+	bad_yaml: m.logic_why_bad_yaml,
+	disabled: m.logic_why_disabled,
+	generator: m.logic_why_generator,
+	crash: m.logic_why_crash,
+};
 
-/** The "In logic" cell: count (title = pack), a state label, or "—" for others' slots;
- * `errors` labels the pack-errors warning. */
+/** The "In logic" cell: the count, "Loading…", "No logic" and `why`, or "—" for others' slots. */
 export function logicCell(logic: SlotLogic | null): {
 	text: string;
-	title?: string;
-	errors?: string;
+	why?: string;
 } {
 	switch (logic?.kind) {
 		case "Ready":
-			return {
-				text: String(logic.detail.in_logic),
-				title: logic.detail.pack,
-				...packErrors(logic.detail.errors),
-			};
-		case "NoPack":
-			return {
-				text: m.overview_logic_none(),
-				...packErrors(logic.detail.errors),
-			};
+			return { text: String(logic.detail.in_logic) };
 		case "Loading":
 			return { text: m.overview_logic_loading() };
-		case "Failed":
-			return { text: m.overview_logic_failed(), title: logic.detail };
+		case "Unavailable":
+			return {
+				text: m.overview_logic_none(),
+				why: WHY_TEXT[logic.detail.why](),
+			};
 		default:
 			return { text: "—" };
 	}

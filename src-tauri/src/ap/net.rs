@@ -62,7 +62,8 @@ impl NetError {
 }
 
 /// Connects to `server`, feeds every server packet to `session`, sends what it answers and hands
-/// each event to `on_event` (with the session as it is after that packet). Packets from
+/// the events of each server frame, if any, to `on_events` (with the session as it is after the
+/// whole frame: one frame can hold thousands of packets). Packets from
 /// `outbound` are sent as they come if they carry its epoch; any other is dropped (it was queued
 /// for another connection). Runs until the connection ends (an error) or `cancel` completes
 /// (`Ok`).
@@ -70,11 +71,11 @@ pub async fn run(
     server: &str,
     session: &mut Session,
     outbound: Option<Outbound<'_>>,
-    on_event: impl FnMut(&Session, &HandlerEvent),
+    on_events: impl FnMut(&Session, &[HandlerEvent]),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
     let t = (IDLE_TIMEOUT, CONNECT_TIMEOUT);
-    run_with_timeouts(server, session, outbound, t, on_event, cancel).await
+    run_with_timeouts(server, session, outbound, t, on_events, cancel).await
 }
 
 /// `timeouts`: (idle, connect).
@@ -83,11 +84,11 @@ async fn run_with_timeouts(
     session: &mut Session,
     outbound: Option<Outbound<'_>>,
     timeouts: (Duration, Duration),
-    on_event: impl FnMut(&Session, &HandlerEvent),
+    on_events: impl FnMut(&Session, &[HandlerEvent]),
     cancel: impl Future<Output = ()>,
 ) -> Result<(), NetError> {
     tokio::select! {
-        r = pump(server, session, outbound, timeouts, on_event) => r,
+        r = pump(server, session, outbound, timeouts, on_events) => r,
         () = cancel => Ok(()),
     }
 }
@@ -97,7 +98,7 @@ async fn pump(
     session: &mut Session,
     mut outbound: Option<Outbound<'_>>,
     (idle, connect_timeout): (Duration, Duration),
-    mut on_event: impl FnMut(&Session, &HandlerEvent),
+    mut on_events: impl FnMut(&Session, &[HandlerEvent]),
 ) -> Result<(), NetError> {
     let mut ws = connect(server, session.has_password(), connect_timeout).await?;
     let mut deadline = tokio::time::Instant::now() + idle;
@@ -130,7 +131,7 @@ async fn pump(
             Ok(Some(Ok(Message::Text(t)))) => t,
             Ok(Some(Ok(_))) => continue,
         };
-        let out = handle_frame(session, text.as_str(), &mut on_event)?;
+        let out = handle_frame(session, text.as_str(), &mut on_events)?;
         if !out.is_empty() {
             ws.send(Message::text(encode_frame(&out)))
                 .await
@@ -139,15 +140,16 @@ async fn pump(
     }
 }
 
-/// Like [`Session::handle_frame`], but keeps the refusal reasons as a list.
+/// Like [`Session::handle_frame`], but gives all events at once and keeps the refusal reasons as a
+/// list.
 fn handle_frame(
     session: &mut Session,
     text: &str,
-    on_event: &mut impl FnMut(&Session, &HandlerEvent),
+    on_events: &mut impl FnMut(&Session, &[HandlerEvent]),
 ) -> Result<Vec<ClientMessage>, NetError> {
     let msgs = ServerMessage::parse_frame(text)
         .map_err(|e| NetError::Io(format!("bad server frame: {e}")))?;
-    let mut out = Vec::new();
+    let (mut out, mut events) = (Vec::new(), Vec::new());
     for msg in &msgs {
         match msg {
             ServerMessage::ConnectionRefused(r) => return Err(NetError::Refused(r.errors.clone())),
@@ -156,11 +158,12 @@ fn handle_frame(
             }
             _ => {}
         }
-        let (o, events) = session.handle(msg);
-        for ev in &events {
-            on_event(session, ev);
-        }
+        let (o, ev) = session.handle(msg);
+        events.extend(ev);
         out.extend(o);
+    }
+    if !events.is_empty() {
+        on_events(session, &events);
     }
     Ok(out)
 }
@@ -324,20 +327,18 @@ mod tests {
             None,
             (Duration::from_millis(300), CONNECT_TIMEOUT),
             |s, e| {
-                assert!(s.slot().is_some() || matches!(e, HandlerEvent::Clear(_)));
-                events.push(e.clone());
+                assert!(s.slot().is_some());
+                events.extend_from_slice(e);
             },
             std::future::pending(),
         )
         .await;
 
         assert_eq!(res, Err(NetError::Idle));
-        assert!(matches!(&events[0], HandlerEvent::Clear(v) if v["goal"] == 0));
-        assert!(
-            matches!(&events[1], HandlerEvent::Location { id: 1, name } if name == "Route 101")
-        );
+        assert_eq!(events[0], HandlerEvent::Clear);
+        assert_eq!(events[1], HandlerEvent::Location(1));
         assert_eq!(events[2], HandlerEvent::HintPoints(0));
-        assert!(matches!(&events[3], HandlerEvent::Item { name, .. } if name == "Potion"));
+        assert_eq!(events[3], HandlerEvent::Item(13));
         assert_eq!(events.len(), 4);
         assert_eq!(session.slot().unwrap().slot, 4);
         let seen = server.await.unwrap();
@@ -362,7 +363,7 @@ mod tests {
             &mut session,
             Some((&mut rx, 7)),
             |_, e| {
-                if matches!(e, HandlerEvent::Clear(_)) {
+                if e.contains(&HandlerEvent::Clear) {
                     // Only this connection's epoch goes out.
                     tx.send((6, say("stale"))).unwrap();
                     tx.send((7, say("hi"))).unwrap();

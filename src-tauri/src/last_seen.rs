@@ -107,17 +107,15 @@ mod tests {
             "goals": {"P1": 20, "P2": 30},
             "slots": {"P1": {
                 "hints": [{"receiving": "P1", "item": "Potion", "finding": "P2", "location": "Cave"}],
-                "logic": {
-                    "pack": {"uid": "pack", "variant": "standard", "version": "1.0"},
-                    "overrides": {
-                        "items": {"key": {"active": true, "stage": 0, "count": 1}},
-                        "sections": {"Cave/A": 1},
+                "apworld": {
+                    "id": {
+                        "archipelago": "0.6.8", "tracker": "0.3.9", "world": "1.0", "yaml": "d1",
                     },
                     "in_logic": [2, 7],
                     "items": 2,
                     "checked": 10,
                     "stuck": false,
-                    "goal": {"location": 7, "in_logic": true},
+                    "goal": true,
                 },
             }},
         }))
@@ -172,7 +170,7 @@ mod tests {
             with("version", json!(2)),
             with("seed", json!("another seed")),
             with("team", json!(1)),
-            with("slots", json!({"P1": {"logic": {"items": -1}}})),
+            with("slots", json!({"P1": {"apworld": {"items": -1}}})),
             without("version"),
             without("seed"),
             without("team"),
@@ -184,6 +182,34 @@ mod tests {
             save(&dir, &room, &baseline()).unwrap();
             assert_eq!(load(&dir, &room), Some(baseline()));
         }
+    }
+
+    /// Up to M5, a slot's logic came from a pack.
+    #[test]
+    fn an_m5_file_gives_its_goals_and_hints_without_its_logic() {
+        let dir = cache_dir("last-seen-m5");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        save(&dir, &room, &baseline()).unwrap();
+        let path = dir.join("last_seen/r1.json");
+        let mut file: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        let slot = file["slots"]["P1"].as_object_mut().unwrap();
+        slot.shift_remove("apworld").unwrap();
+        let want = serde_json::from_value(file.clone()).unwrap();
+        file["slots"]["P1"]["logic"] = json!({
+            "pack": {"uid": "pack", "variant": "standard", "version": "1.0"},
+            "overrides": {
+                "items": {"key": {"active": true, "stage": 0, "count": 1}},
+                "sections": {"Cave/A": 1},
+            },
+            "in_logic": [2, 7],
+            "items": 2,
+            "checked": 10,
+            "stuck": false,
+            "goal": {"location": 7, "in_logic": true},
+        });
+        fs::write(&path, file.to_string()).unwrap();
+        assert_eq!(load(&dir, &room), Some(want));
+        assert_ne!(load(&dir, &room), Some(baseline()));
     }
 
     #[test]

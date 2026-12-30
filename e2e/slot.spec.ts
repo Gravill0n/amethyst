@@ -27,12 +27,12 @@ function list(page: Page, heading: RegExp) {
 	return page.getByRole("region", { name: heading }).getByRole("listitem");
 }
 
-test("your slots open their page: with a pack, without one, and others' get an alert", async ({
+test("your slots open their page, and others' get an alert", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	// Only your slots link to their page.
 	await expect(
@@ -41,26 +41,20 @@ test("your slots open their page: with a pack, without one, and others' get an a
 
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
-	await page.getByRole("tab", { name: "Details" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Emerald" }),
 	).toBeVisible();
-	await expect(
-		page.getByText(/^Pack: Pokémon Emerald AP Tracker .+ · variant /),
-	).toBeVisible();
+	await expect(page.getByText("The goal isn't in logic yet")).toBeVisible();
+	// One page: no tabs, and no goal to choose.
+	for (const role of ["tab", "combobox", "textbox"] as const)
+		await expect(page.getByRole("main").getByRole(role)).toHaveCount(0);
 	await expect(list(page, /^Received items/).first()).toHaveText(
 		/Acro Bike\s*×1/,
 	);
 	const missing = list(page, /^Missing locations/);
 	await expect(missing.first()).toContainText("In logic");
-	for (const label of ["Sequence break", "Inspect", "Out of logic"])
-		await expect(missing.filter({ hasText: label }).first()).toBeVisible();
+	await expect(missing.last()).toContainText("Out of logic");
 	await expect(page.getByText("No logic")).toHaveCount(0);
-	// Errors start collapsed.
-	const errorsBlock = page.getByText(/^Pack errors \(1\)/);
-	await expect(errorsBlock).toBeVisible();
-	await expect(page.getByText("AutoTracker:AddMemoryWatch")).toBeHidden();
-	await expect(page.getByText(/^Showing the first/)).toHaveCount(0);
 	await noHorizontalScroll(page);
 
 	await page.getByRole("link", { name: "Back to the room" }).click();
@@ -70,13 +64,9 @@ test("your slots open their page: with a pack, without one, and others' get an a
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Zelda" }),
 	).toBeVisible();
-	await expect(page.getByText("No logic").first()).toBeVisible();
-	await expect(page.getByText("/home/player/PopTracker/packs")).toBeVisible();
+	await expect(page.getByText("The goal is in logic")).toBeVisible();
 	await expect(list(page, /^Received items/)).toHaveCount(3);
-	const plain = list(page, /^Missing locations/);
-	await expect(plain.first()).toBeVisible();
-	for (const label of ["In logic", "Sequence break", "Inspect", "Out of logic"])
-		await expect(plain.filter({ hasText: label })).toHaveCount(0);
+	await expect(missing.getByText("In logic", { exact: true })).toHaveCount(3);
 	await noHorizontalScroll(page);
 
 	await page.goto("/room/room-1/slot/Ash");
@@ -87,11 +77,12 @@ test("your slots open their page: with a pack, without one, and others' get an a
 test("slot page in French", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "fr");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Détails" }).click();
-	await expect(page.getByText(/^Pack : .+ · variante /)).toBeVisible();
+	await expect(
+		page.getByText("L'objectif n'est pas encore en logique"),
+	).toBeVisible();
 	await expect(
 		page.getByRole("heading", { name: "Objets reçus" }),
 	).toBeVisible();
@@ -102,183 +93,60 @@ test("slot page in French", async ({ page }) => {
 		page.getByRole("link", { name: "Retour au salon" }),
 	).toBeVisible();
 
+	await expect(list(page, /^Emplacements manquants/).last()).toContainText(
+		"Hors logique",
+	);
+
 	await page.goto("/room/room-1/slot/Gravi_Zelda");
-	await expect(page.getByText("Aucune logique").first()).toBeVisible();
+	await expect(page.getByText("L'objectif est en logique")).toBeVisible();
+
+	await page.goto(
+		"/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockLogic=no_tracker",
+	);
+	await expect(
+		page.getByText("Aucune logique Universal Tracker est absent"),
+	).toBeVisible();
 
 	await page.goto("/room/room-1/slot/Ash");
 	await expect(page.getByRole("alert")).toContainText("n'est pas à vous");
 	expect(errors).toEqual([]);
 });
 
-test("choose a slot's pack and variant: no pack, a listed pack, automatic; EN then FR", async ({
+test("without a ready logic the page says why, and no location has a badge", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1");
-	await expect(page).toHaveURL(/\/room\/room-1$/);
-	const chat = page.getByRole("region", { name: "Room chat" });
-	const row = page.getByRole("row", { name: /^Gravi_Emerald/ });
-	const logicCell = row.getByRole("cell").nth(3);
-	await expect(chat.getByRole("listitem").first()).toBeVisible();
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-
-	const pack = page.getByLabel("Pack", { exact: true });
-	const variant = page.getByLabel("Variant", { exact: true });
-	const save = page.getByRole("button", { name: "Save" });
-	await expect(pack).toHaveValue("auto");
-	await expect(pack.locator("option").first()).toHaveText(
-		"Automatic (Pokémon Emerald AP Tracker)",
-	);
-	// The matching pack is listed first, the variant select only shows for a pack.
-	await expect(pack.locator("option").nth(2)).toHaveText(
-		"Pokémon Emerald AP Tracker",
-	);
-	await expect(variant).toHaveCount(0);
-	await expect(save).toBeDisabled();
-	// The header names the variant, not its uid.
-	await expect(
-		page.getByText(/^Pack: .+ · variant Map Tracker \(Horizontal\)$/),
-	).toBeVisible();
-
-	// No pack: the slot shows "No logic", here and in the overview; the room restarted.
-	await pack.selectOption({ label: "No pack" });
-	await save.click();
-	await expect(page.getByText("No logic").first()).toBeVisible();
-	await expect(save).toBeDisabled();
-	await page.getByRole("link", { name: "Back to the room" }).click();
-	await expect(logicCell).toHaveText("No logic");
-	await expect(chat).toContainText("No messages yet");
-
-	// A listed pack (not the game's) with its second variant, saved from the keyboard.
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-	await pack.selectOption({ label: "Pokemon Platinum Archipelago" });
-	await expect(variant).toHaveValue("standard");
-	await variant.selectOption({ label: "Map Tracker (Vertical)" });
-	await variant.focus();
-	await page.keyboard.press("Tab");
-	await expect(save).toBeFocused();
-	await page.keyboard.press("Enter");
-	const header = page.getByText(
-		/^Pack: Pokemon Platinum Archipelago 2\.2\.1 · variant Map Tracker \(Vertical\)$/,
-	);
-	await expect(header).toBeVisible();
-	await expect(page.getByText("No logic")).toHaveCount(0);
-	await noHorizontalScroll(page);
-
-	// Saved choices survive a reload.
-	await page.reload();
-	await expect(header).toBeVisible();
-	await expect(pack).toHaveValue("pokemon_platinum_ap");
-	await expect(variant).toHaveValue("var_vertical");
-
-	// French labels.
-	await page.addInitScript(() =>
-		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
-	);
-	await page.reload();
-	await expect(page.getByLabel("Variante", { exact: true })).toHaveValue(
-		"var_vertical",
-	);
-	const packFr = page.getByLabel("Pack", { exact: true });
-	await expect(packFr.locator("option").first()).toHaveText(
-		"Automatique (Pokémon Emerald AP Tracker)",
-	);
-	await expect(
-		page.getByText(/· variante Map Tracker \(Vertical\)$/),
-	).toBeVisible();
-
-	// Automatic goes back to the matched pack.
-	await packFr.selectOption("auto");
-	await expect(page.getByLabel("Variante", { exact: true })).toHaveCount(0);
-	await page.getByRole("button", { name: "Enregistrer" }).click();
-	await expect(
-		page.getByText(
-			/^Pack : Pokémon Emerald AP Tracker .+ · variante Map Tracker \(Horizontal\)$/,
-		),
-	).toBeVisible();
+	for (const [logic, status] of [
+		["Loading", "Loading the logic…"],
+		["no_apworld", "No logic This game's apworld isn't installed"],
+	]) {
+		await page.goto(
+			`/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockLogic=${logic}`,
+		);
+		await expect(page.getByText(status)).toBeVisible();
+		await expect(page.getByText(/^The goal/)).toHaveCount(0);
+		const missing = list(page, /^Missing locations/);
+		await expect(missing.first()).toBeVisible();
+		await expect(missing.filter({ hasText: /logic/ })).toHaveCount(0);
+		await noHorizontalScroll(page);
+	}
 	expect(errors).toEqual([]);
 });
 
-test("a failed pack save shows an alert and leaves the chooser usable, EN and FR", async ({
-	page,
-}) => {
-	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1&mockSetPackError=1");
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-	const pack = page.getByLabel("Pack", { exact: true });
-	await pack.selectOption({ label: "No pack" });
-	await page.getByRole("button", { name: "Save" }).click();
-	await expect(page.getByRole("alert")).toContainText(
-		"Could not save the pack choice: mock: set_slot_pack failed",
-	);
-	await expect(pack).toBeEnabled();
-	await expect(pack).toHaveValue("none");
-	await expect(page.getByRole("button", { name: "Save" })).toBeEnabled();
-	// Nothing was saved: the header still shows the automatic pack.
-	await expect(
-		page.getByText(/^Pack: Pokémon Emerald AP Tracker /),
-	).toBeVisible();
-
-	await page.addInitScript(() =>
-		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
-	);
-	await page.reload();
-	await pack.selectOption({ label: "Pokemon Platinum Archipelago" });
-	const variant = page.getByLabel("Variante", { exact: true });
-	await page.getByRole("button", { name: "Enregistrer" }).click();
-	await expect(page.getByRole("alert")).toContainText(
-		"Impossible d'enregistrer le choix du pack : mock: set_slot_pack failed",
-	);
-	await expect(pack).toBeEnabled();
-	await expect(variant).toBeEnabled();
-	await expect(page.getByRole("button", { name: "Enregistrer" })).toBeEnabled();
-});
-
-test("pack errors show the pack's total and say when only the first ones are listed", async ({
-	page,
-}) => {
+test("an old link to a tab opens the page", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=ManyErrors");
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-	await page.getByText(/^Pack errors \(143\)$/).click();
-	await expect(
-		page.getByText("Showing the first 20 distinct errors."),
-	).toBeVisible();
-	await expect(page.locator("details li")).toHaveCount(20);
-
-	await page.addInitScript(() =>
-		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
-	);
-	await page.reload();
-	await page.getByText(/^Erreurs du pack \(143\)$/).click();
-	await expect(
-		page.getByText("Affichage des 20 premières erreurs distinctes."),
-	).toBeVisible();
-	// No React key warning, even if two messages were the same.
-	expect(errors).toEqual([]);
-});
-
-test("a pack that maps nothing shows No logic next to the pack line", async ({
-	page,
-}) => {
-	const errors = trackErrors(page);
-	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=NoPackLoaded");
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-	const line = page.getByText(/^Pack: Pokémon Emerald AP Tracker /);
-	await expect(line).toBeVisible();
-	await expect(line.getByText("No logic")).toBeVisible();
-	for (const label of ["In logic", "Sequence break", "Inspect", "Out of logic"])
+	for (const view of ["details", "tracker"]) {
+		await page.goto(
+			`/room/room-1/slot/Gravi_Emerald?view=${view}&mockRooms=1&mockActive=1`,
+		);
 		await expect(
-			page.getByRole("region", { name: /^Missing locations/ }).getByText(label),
-		).toHaveCount(0);
+			page.getByRole("checkbox", { name: "Silence this slot" }),
+		).toBeVisible();
+		await expect(list(page, /^Received items/)).toHaveCount(4);
+		await expect(list(page, /^Missing locations/).first()).toBeVisible();
+	}
 	expect(errors).toEqual([]);
 });
 
@@ -291,8 +159,9 @@ type MockWindow = {
 	__finishSave: () => void;
 };
 
-const EMERALD =
-	"/room/room-1/slot/Gravi_Emerald?view=details&mockRooms=1&mockActive=1";
+const EMERALD = "/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1";
+/** Nothing changes but on `tick`. */
+const QUIET = `${EMERALD}&mockTicks=0`;
 
 function calls(page: Page, cmd: string) {
 	return page.evaluate(
@@ -304,17 +173,327 @@ function calls(page: Page, cmd: string) {
 	);
 }
 
-/** One overview event, and the page drawn with the data it reloaded (one more level in logic). */
-async function tickAndReload(page: Page) {
-	const inLogic = list(
-		page,
-		/^(Missing locations|Emplacements manquants)/,
-	).getByText(/^(In logic|Dans la logique)$/);
-	await expect(inLogic.first()).toBeVisible();
-	const before = await inLogic.count();
-	await page.evaluate(() => (window as unknown as MockWindow).__mockTick());
-	await expect.poll(() => inLogic.count()).toBeGreaterThan(before);
+const missingSection = (page: Page) =>
+	page.getByRole("region", { name: /^(Missing locations|Emplacements manq)/ });
+
+/** A region of the missing locations by its exact name. */
+const region = (page: Page, name: string) =>
+	missingSection(page).getByRole("group", { name, exact: true });
+
+const tick = (page: Page) =>
+	page.evaluate(() => (window as unknown as MockWindow).__mockTick());
+
+/** The checks in logic, added up from the regions' counts. */
+async function inLogicTotal(page: Page) {
+	const counts = await missingSection(page)
+		.locator("summary")
+		.allTextContents();
+	return counts.reduce(
+		(n, t) => n + Number(/(\d+) (in logic|dans la logique)/.exec(t)?.[1]),
+		0,
+	);
 }
+
+/** Holds the next answer of `cmd`, already made; call the result to let it go and the page draw it. */
+async function holdNext(page: Page, cmd: string) {
+	const letGo = await page.evaluateHandle((held) => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		let done = () => {};
+		const released = new Promise<void>((r) => {
+			done = r;
+		});
+		let next = true;
+		w.__TAURI_INTERNALS__.invoke = async (c, ...rest) => {
+			const answer = invoke(c, ...rest);
+			if (c === held && next) {
+				next = false;
+				answer.catch(() => {});
+				await released;
+			}
+			return answer;
+		};
+		return async () => {
+			done();
+			for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+		};
+	}, cmd);
+	return () => letGo.evaluate((f) => f());
+}
+
+/** One overview event, and the page drawn with the data it reloaded (one more check in logic). */
+async function tickAndReload(page: Page) {
+	await expect(missingSection(page).locator("summary").first()).toBeVisible();
+	const before = await inLogicTotal(page);
+	await page.evaluate(() => (window as unknown as MockWindow).__mockTick());
+	await expect.poll(() => inLogicTotal(page)).toBeGreaterThan(before);
+}
+
+test("checks are grouped by region, with counts and rows only when open", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	// Gravi_Zelda's 3 checks in logic never change.
+	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	const missing = missingSection(page);
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
+		"Granite Cave",
+		"Meteor Falls",
+		"Mt. Chimney",
+		"Petalburg Woods",
+		"Route 104",
+		"Route 110",
+		"Rusturf Tunnel",
+		"Safari Zone",
+		"Other checks",
+	]);
+	await expect(region(page, "Granite Cave")).toContainText(
+		"3 in logic, 3 left",
+	);
+	await expect(region(page, "Safari Zone")).toContainText("0 in logic, 2 left");
+	await expect(region(page, "Other checks")).toContainText(
+		"0 in logic, 1 left",
+	);
+	expect(await inLogicTotal(page)).toBe(3);
+
+	// Only the region with checks in logic starts open; closed ones have no rows in the page.
+	await expect(missing.locator("li")).toHaveCount(3);
+	const safari = region(page, "Safari Zone");
+	await safari.getByRole("heading").click();
+	await expect(safari.getByRole("listitem")).toHaveCount(2);
+	await safari.locator("summary").focus();
+	await page.keyboard.press("Enter");
+	await expect(safari.locator("li")).toHaveCount(0);
+	await page.keyboard.press("Space");
+	await expect(safari.getByRole("listitem")).toHaveCount(2);
+	await expect(safari.locator("summary")).toBeFocused();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("the filter and the open regions survive an update", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const missing = missingSection(page);
+	const filter = missing.getByRole("searchbox", {
+		name: "Filter by location or region",
+	});
+	const status = missing.getByRole("status");
+	await expect(status).toBeEmpty();
+	await region(page, "Granite Cave").getByRole("heading").click();
+	await region(page, "Safari Zone").getByRole("heading").click();
+
+	// A region's name keeps its checks; its count stays the whole region's.
+	await filter.fill("ROUTE");
+	await expect(status).toHaveText("Results: 6 of 24");
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
+		"Route 104",
+		"Route 110",
+	]);
+	await expect(missing.getByRole("listitem")).toHaveCount(6);
+	await region(page, "Route 110").getByRole("heading").click();
+	await expect(missing.locator("li")).toHaveCount(3);
+
+	await filter.focus();
+	// Enough updates to bring Route 104 into logic.
+	await page.evaluate(async () => {
+		for (let i = 0; i < 8; i++)
+			await (window as unknown as MockWindow).__mockTick();
+	});
+	await expect(region(page, "Route 104")).toContainText(/[1-3] in logic/);
+	await expect(filter).toBeFocused();
+	await expect(filter).toHaveValue("ROUTE");
+	await expect(missing.locator("li")).toHaveCount(3);
+
+	// Part of a check's name.
+	await filter.fill("route 104 - item 2");
+	await expect(status).toHaveText("Results: 1 of 24");
+	await expect(missing.getByRole("listitem")).toHaveCount(1);
+	await expect(region(page, "Route 104")).toContainText("3 left");
+
+	await filter.fill("zzz");
+	await expect(status).toHaveText("No location or region matches this filter");
+	await expect(missing.locator("li")).toHaveCount(0);
+
+	// Cleared: what you opened and closed before is back, also after another update.
+	await filter.clear();
+	await tickAndReload(page);
+	await expect(status).toBeEmpty();
+	await expect(region(page, "Granite Cave").locator("li")).toHaveCount(0);
+	await expect(region(page, "Safari Zone").locator("li")).toHaveCount(2);
+	await expect(region(page, "Route 104").locator("li")).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+test("a new check in logic raises its region's count without opening it", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const chimney = region(page, "Mt. Chimney");
+	await expect(chimney).toContainText("0 in logic, 3 left");
+	await tickAndReload(page);
+	await tickAndReload(page);
+	await expect(chimney).toContainText(/[1-3] in logic, 3 left/);
+	await expect(chimney.locator("li")).toHaveCount(0);
+});
+
+/** Opens the slot without ticks, and waits for the read that follows the loader's. */
+async function openQuiet(page: Page, params = "") {
+	await page.goto(`${QUIET}${params}`);
+	await expect(missingSection(page)).toBeVisible();
+	await expect.poll(async () => (await calls(page, "get_slot")).length).toBe(2);
+}
+
+const goTo = (page: Page, slot: string) =>
+	page.evaluate(
+		(s) => history.pushState(null, "", `/room/room-1/slot/${s}`),
+		slot,
+	);
+
+test("what changes while the page opens is shown without another event", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/room/room-1?mockRooms=1&mockActive=1&mockTicks=0");
+	const link = page.getByRole("link", { name: "Gravi_Emerald" });
+	await expect(link).toBeVisible();
+	const letGo = await holdNext(page, "get_slot");
+	await link.click();
+	await expect.poll(async () => (await calls(page, "get_slot")).length).toBe(1);
+	await tick(page);
+	await letGo();
+	await expect.poll(() => inLogicTotal(page)).toBe(6);
+});
+
+test("a late answer replaces no newer one, nor another slot's", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await openQuiet(page);
+	expect(await inLogicTotal(page)).toBe(5);
+	const older = await holdNext(page, "get_slot");
+	await tick(page);
+	await tick(page);
+	await expect.poll(() => inLogicTotal(page)).toBe(7);
+	await older();
+	expect(await inLogicTotal(page)).toBe(7);
+
+	await goTo(page, "Gravi_Zelda");
+	await expect(
+		page.getByRole("heading", { name: "Gravi_Zelda" }),
+	).toBeVisible();
+	const zelda = await holdNext(page, "get_slot");
+	await tick(page);
+	await goTo(page, "Gravi_Emerald");
+	await expect.poll(() => inLogicTotal(page)).toBe(8);
+	await tick(page);
+	await expect.poll(() => inLogicTotal(page)).toBe(9);
+	await zelda();
+	expect(await inLogicTotal(page)).toBe(9);
+});
+
+test("a failed read and another room's event change nothing", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	expect(await inLogicTotal(page)).toBe(5);
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const answer = await invoke(cmd, ...rest);
+			if (cmd !== "get_slot") return answer;
+			w.__TAURI_INTERNALS__.invoke = invoke;
+			throw "no answer";
+		};
+	});
+	const reads = async () => (await calls(page, "get_slot")).length;
+	const before = await reads();
+	await tick(page);
+	await expect.poll(reads).toBe(before + 1);
+	expect(await inLogicTotal(page)).toBe(5);
+
+	await page.evaluate(async () => {
+		const { invoke } = (window as unknown as MockWindow).__TAURI_INTERNALS__;
+		const o = (await invoke("get_overview")) as object;
+		const payload = { ...o, room_id: "room-2" };
+		await invoke("plugin:event|emit", { event: "overview", payload });
+	});
+	expect(await reads()).toBe(before + 1);
+	await tick(page);
+	await expect.poll(() => inLogicTotal(page)).toBe(7);
+	expect(errors).toEqual([]);
+});
+
+test("an update keeps the scroll position", async ({ page }) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockRegions=700`);
+	await region(page, "Region 300").getByRole("heading").click();
+	const top = await page.evaluate(() => window.scrollY);
+	expect(top).toBeGreaterThan(1000);
+	await tickAndReload(page);
+	await tickAndReload(page);
+	expect(await page.evaluate(() => window.scrollY)).toBe(top);
+	await expect(region(page, "Region 300").locator("li")).toHaveCount(4);
+});
+
+test("without a logic the list is flat and the filter works", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=no_apworld`);
+	const missing = missingSection(page);
+	await expect(missing.getByRole("listitem")).toHaveCount(24);
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(0);
+	await missing.getByRole("searchbox").fill("cave");
+	await expect(missing.getByRole("listitem")).toHaveCount(3);
+	await expect(missing.getByRole("status")).toHaveText("Results: 3 of 24");
+	await missing.getByRole("searchbox").fill("zzz");
+	await expect(missing.getByRole("status")).toHaveText(
+		"No location or region matches this filter",
+	);
+	expect(errors).toEqual([]);
+});
+
+test("700 regions: closed ones have no rows, and long names fit, in French", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "fr");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockRegions=700",
+	);
+	const missing = missingSection(page);
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(700);
+	await expect(missing.locator("li")).toHaveCount(5);
+	await expect(region(page, "Region 700")).toContainText(
+		"0 dans la logique, 4 restants",
+	);
+	await noHorizontalScroll(page);
+	await missing
+		.getByRole("searchbox", { name: "Filtrer par emplacement ou région" })
+		.fill("region 700");
+	await expect(missing.getByRole("status")).toHaveText(
+		"Résultats : 4 sur 2860",
+	);
+	await expect(missing.getByRole("listitem")).toHaveCount(4);
+	await missing.getByRole("searchbox").fill("zzz");
+	await expect(missing.getByRole("status")).toHaveText(
+		"Aucun emplacement ni aucune région ne correspond à ce filtre",
+	);
+
+	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	await expect(region(page, "Autres vérifications")).toContainText(
+		"0 dans la logique, 1 restant",
+	);
+	expect(errors).toEqual([]);
+});
 
 test("silence a slot: kept after leaving the page and after a reload, EN then FR", async ({
 	page,
@@ -333,12 +512,8 @@ test("silence a slot: kept after leaving the page and after a reload, EN then FR
 		{ name: "Gravi_Emerald", muted: true },
 	]);
 
-	await page.getByRole("tab", { name: "Tracker" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-	await expect(silence).toBeChecked();
 	await page.getByRole("link", { name: "Back to the room" }).click();
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
 	await expect(silence).toBeChecked();
 
 	await page.addInitScript(() =>
@@ -387,169 +562,7 @@ test("the silence checkbox doesn't flicker back when the page reloads during the
 	expect(await silence.isChecked()).toBe(true);
 });
 
-test("pick a slot's goal from the list, then go back to the automatic one, EN then FR", async ({
-	page,
-}) => {
-	const errors = trackErrors(page);
-	await useLocale(page, "en");
-	await page.goto(EMERALD);
-	const section = page.getByRole("region", { name: "Notifications" });
-	const goal = section.getByLabel("Goal location");
-	const set = section.getByRole("button", { name: "Set goal" });
-	const auto = section.getByRole("button", { name: "Use the automatic goal" });
-	const known = "Goal: Ever Grande City - Champion Wallace (automatic)";
-	await expect(section.getByText(known)).toBeVisible();
-	await expect(section.getByText("Out of logic")).toBeVisible();
-	await expect(auto).toHaveCount(0);
-	await expect(set).toBeDisabled();
-
-	// Part of a name: refused, and kept while the page reloads its data.
-	await goal.fill("Granite Cave");
-	await expect(section.getByRole("status")).toContainText(
-		"Choose a location from the list",
-	);
-	await expect(goal).toHaveAttribute("aria-invalid", "true");
-	await tickAndReload(page);
-	await tickAndReload(page);
-	await expect(goal).toHaveValue("Granite Cave");
-	await expect(goal).toBeFocused();
-	await expect(set).toBeDisabled();
-	await page.keyboard.press("Enter");
-	expect(await calls(page, "set_slot_goal")).toEqual([]);
-	expect(await calls(page, "get_hint_names")).toEqual([
-		{ name: "Gravi_Emerald" },
-	]);
-
-	// An exact one, set with the button from the keyboard: focus isn't lost when it is disabled.
-	await goal.pressSequentially(" - Item 1");
-	await expect(section.getByRole("status")).toBeEmpty();
-	await page.keyboard.press("Tab");
-	await expect(set).toBeFocused();
-	await page.keyboard.press("Enter");
-	const picked = section.getByText("Goal: Granite Cave - Item 1 (your pick)");
-	await expect(picked).toBeVisible();
-	await expect(section.getByText("In logic", { exact: true })).toBeVisible();
-	await expect(section.getByRole("status")).toHaveText("Goal saved.");
-	await expect(goal).toHaveValue("");
-	await expect(goal).toBeFocused();
-	expect(await calls(page, "set_slot_goal")).toEqual([
-		{ name: "Gravi_Emerald", location: "Granite Cave - Item 1" },
-	]);
-
-	await page.getByRole("link", { name: "Back to the room" }).click();
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await page.getByRole("tab", { name: "Details" }).click();
-	await expect(picked).toBeVisible();
-	await page.reload();
-	await expect(picked).toBeVisible();
-	await noHorizontalScroll(page);
-
-	// The button goes away once used: focus moves to the input.
-	await auto.focus();
-	await page.keyboard.press("Enter");
-	await expect(section.getByText(known)).toBeVisible();
-	await expect(auto).toHaveCount(0);
-	await expect(goal).toBeFocused();
-	await expect(section.getByRole("status")).toHaveText("Goal saved.");
-	expect(await calls(page, "set_slot_goal")).toEqual([
-		{ name: "Gravi_Emerald", location: null },
-	]);
-
-	await page.addInitScript(() =>
-		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
-	);
-	await page.reload();
-	await expect(
-		section.getByText(
-			"Objectif : Ever Grande City - Champion Wallace (automatique)",
-		),
-	).toBeVisible();
-	const goalFr = section.getByLabel("Lieu de l'objectif");
-	await goalFr.fill("Safari");
-	await expect(section.getByRole("status")).toContainText(
-		"Choisissez un lieu dans la liste",
-	);
-	await goalFr.fill("Safari Zone - Item 3");
-	await page.keyboard.press("Enter");
-	await expect(
-		section.getByText("Objectif : Safari Zone - Item 3 (votre choix)"),
-	).toBeVisible();
-	await expect(section.getByRole("status")).toHaveText("Objectif enregistré.");
-	await section
-		.getByRole("button", { name: "Utiliser l'objectif automatique" })
-		.click();
-	await expect(section.getByText("(automatique)")).toBeVisible();
-	await noHorizontalScroll(page);
-	expect(errors).toEqual([]);
-});
-
-test("without a pack only the silence checkbox shows; with one, an unknown goal invites a pick", async ({
-	page,
-}) => {
-	const errors = trackErrors(page);
-	await useLocale(page, "en");
-	await page.goto(
-		"/room/room-1/slot/Gravi_Zelda?view=details&mockRooms=1&mockActive=1",
-	);
-	const section = page.getByRole("region", { name: "Notifications" });
-	const goal = section.getByLabel("Goal location");
-	await expect(section.getByRole("checkbox")).toBeVisible();
-	await expect(goal).toHaveCount(0);
-	await expect(section.getByText(/goal/i)).toHaveCount(0);
-
-	await page
-		.getByLabel("Pack", { exact: true })
-		.selectOption({ label: "Pokemon Platinum Archipelago" });
-	await page.getByRole("button", { name: "Save" }).click();
-	await expect(section.getByText(/^Goal unknown: choose/)).toBeVisible();
-	await expect(section.getByText(/^The pack can't tell/)).toHaveCount(0);
-	await goal.fill("Sanctuary");
-	await page.keyboard.press("Enter");
-	await expect(section.getByText("Goal: Sanctuary (your pick)")).toBeVisible();
-	await expect(section.getByText(/^The pack can't tell/)).toBeVisible();
-	await noHorizontalScroll(page);
-	expect(errors).toEqual([]);
-});
-
-test("a goal without a level yet: nothing about the pack while it loads, no raw Unknown in French", async ({
-	page,
-}) => {
-	const errors = trackErrors(page);
-	await useLocale(page, "fr");
-	await page.goto(`${EMERALD}&mockLogic=Loading`);
-	const section = page.getByRole("region", { name: "Notifications" });
-	await expect(section.getByText("(automatique)")).toBeVisible();
-	await expect(section.getByText(/^Le pack ne peut pas dire/)).toHaveCount(0);
-
-	// Before the slot first connects, Rust has no name for a picked goal and no names to list.
-	await page.evaluate(() => {
-		const w = window as unknown as MockWindow;
-		const { invoke } = w.__TAURI_INTERNALS__;
-		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
-			const res = await invoke(cmd, ...rest);
-			if (cmd === "get_hint_names") return { items: [], locations: [] };
-			return cmd === "get_slot"
-				? {
-						...(res as object),
-						goal: { location: "Unknown", picked: true, level: null },
-					}
-				: res;
-		};
-		return w.__mockTick();
-	});
-	await expect(section.getByText(/^Objectif : votre choix \(/)).toBeVisible();
-	await expect(section.getByText("Unknown")).toHaveCount(0);
-	await section.getByLabel("Lieu de l'objectif").fill("Safari Zone - Item 3");
-	await expect(section.getByRole("status")).toContainText(
-		"La liste des lieux n'est pas encore chargée",
-	);
-	await expect(
-		section.getByRole("button", { name: "Définir l'objectif" }),
-	).toBeDisabled();
-	expect(errors).toEqual([]);
-});
-
-test("a failed silence or goal save shows an alert and restores the control, EN and FR", async ({
+test("a failed silence save shows an alert and restores the control, EN and FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -563,17 +576,6 @@ test("a failed silence or goal save shows an alert and restores the control, EN 
 	);
 	await expect(silence).not.toBeChecked();
 
-	const goal = section.getByLabel("Goal location");
-	await goal.fill("Granite Cave - Item 1");
-	await page.keyboard.press("Enter");
-	await expect(section.getByRole("alert")).toHaveText(
-		"Could not save the goal: mock: set_slot_goal failed",
-	);
-	await expect(goal).toHaveValue("Granite Cave - Item 1");
-	await expect(section.getByRole("button", { name: "Set goal" })).toBeEnabled();
-	await expect(section.getByText("(automatic)")).toBeVisible();
-	await expect(section.getByRole("status")).toBeEmpty();
-
 	await page.addInitScript(() =>
 		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
 	);
@@ -583,11 +585,398 @@ test("a failed silence or goal save shows an alert and restores the control, EN 
 		"Impossible d'enregistrer la mise en sourdine : mock: set_slot_muted failed",
 	);
 	await expect(silence).not.toBeChecked();
-	await section.getByLabel("Lieu de l'objectif").fill("Granite Cave - Item 1");
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+const logicSection = (page: Page) =>
+	page.getByRole("region", { name: /^(Logic|Logique)$/ });
+const logicStatus = (page: Page) =>
+	logicSection(page).getByRole("status", { name: /^(Logic|Logique)$/ });
+
+const SETTINGS = "Open the settings";
+const CHOOSE = "Choose the YAML";
+const FRENCH: Record<string, string> = {
+	[SETTINGS]: "Ouvrir les réglages",
+	[CHOOSE]: "Choisir le YAML",
+	Retry: "Réessayer",
+};
+/** Each reason, its detail if any, part of its texts in English and French, and its actions. */
+const REASONS: [string, string, RegExp, RegExp, string[]][] = [
+	["no_archipelago", "", /Install it/, /Installez-le/, [SETTINGS]],
+	["not_set_up", "", /Set it up/, /Configurez-le/, [SETTINGS]],
+	["no_tracker", "", /say where to put/, /où le placer/, [SETTINGS]],
+	["no_start", "", /couldn't start/, /pu démarrer/, [SETTINGS, "Retry"]],
+	["timeout", "", /set aside/, /mis de côté/, ["Retry"]],
+	["stopped", "", /all your slots/, /tous vos emplac/, ["Retry"]],
+	["no_apworld", "", /then retry/, /puis réessayez/, ["Retry"]],
+	["generator", "", /Another version/, /Une version/, ["Retry"]],
+	["crash", "", /had an error/, /une erreur/, ["Retry"]],
+	["disabled", "", /The author/, /L'auteur/, []],
+	["needs_yaml", "", /put it there/, /placez-le/, [CHOOSE, "Retry"]],
+	["needs_yaml", "several", /leave only/, /ne laissez/, [CHOOSE, "Retry"]],
+	["bad_yaml", "wrong_name", /No player/, /Aucun joueur/, [CHOOSE]],
+	["bad_yaml", "wrong_game", /another game/, /un autre jeu/, [CHOOSE]],
+	["bad_yaml", "unreadable", /can't be read/, /être lu comme/, [CHOOSE]],
+	["bad_yaml", "too_large", /over 1 MiB/, /dépasse 1 Mio/, [CHOOSE]],
+	["bad_yaml", "several", /Several diff/, /Plusieurs joueurs/, [CHOOSE]],
+	["bad_yaml", "not_saved", /couldn't save/, /pu enregistrer/, [CHOOSE]],
+];
+
+for (const locale of ["en", "fr"] as const)
+	test(`each reason says what to do, ${locale}`, async ({ page }) => {
+		const errors = trackErrors(page);
+		await useLocale(page, locale);
+		for (const [why, detail, en, fr, actions] of REASONS) {
+			await page.goto(`${EMERALD}&mockLogic=${why}&mockDetail=${detail}`);
+			const status = logicStatus(page);
+			await expect(status).toContainText(locale === "en" ? en : fr);
+			await expect(status).toContainText(
+				locale === "en" ? "No logic" : "Aucune logique",
+			);
+			const buttons = logicSection(page).locator("a, button");
+			await expect(buttons).toHaveText(
+				locale === "en" ? actions : actions.map((a) => FRENCH[a]),
+			);
+			// A code is translated, not shown.
+			await expect(logicSection(page).locator("details")).toHaveCount(0);
+			await expect(missingSection(page).getByRole("listitem")).toHaveCount(24);
+			await noHorizontalScroll(page);
+		}
+		expect(errors).toEqual([]);
+	});
+
+test("Retry loads the logic at once, once, without a restart, and keeps the focus", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockLogic=stopped`);
+	const status = logicStatus(page);
+	await expect(status).toContainText("Logic stopped after too many failures");
+	const runner = () =>
+		page.evaluate(async () => {
+			const w = window as unknown as MockWindow;
+			const o = await w.__TAURI_INTERNALS__.invoke("get_overview");
+			return (o as { runner: number }).runner;
+		});
+	const before = await runner();
+	const retry = page.getByRole("button", { name: "Retry" });
+	await retry.focus();
 	await page.keyboard.press("Enter");
-	await expect(section.getByRole("alert")).toHaveText(
-		"Impossible d'enregistrer l'objectif : mock: set_slot_goal failed",
+	await page.keyboard.press("Enter");
+	await expect(status).toHaveText("Loading the logic…");
+	await expect(retry).toHaveCount(0);
+	await expect(logicSection(page)).toBeFocused();
+	await tick(page);
+	await expect(status).toHaveText("The goal isn't in logic yet");
+	await expect(logicSection(page)).toBeFocused();
+	await expect(region(page, "Granite Cave")).toContainText("3 in logic");
+	expect(await calls(page, "retry_logic")).toHaveLength(1);
+	expect(await runner()).toBe(before);
+	expect(errors).toEqual([]);
+});
+
+test("a retry that ends the same shows the reason again; one that can't be sent says so", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockLogic=timeout&mockRetry=fail`);
+	const status = logicStatus(page);
+	const retry = page.getByRole("button", { name: "Retry" });
+	await retry.click();
+	await expect(status).toHaveText("Loading the logic…");
+	await tick(page);
+	await expect(status).toContainText("This slot's logic took too long");
+
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			if (cmd === "retry_logic") throw "no answer";
+			return invoke(cmd, ...rest);
+		};
+	});
+	await retry.click();
+	await expect(logicSection(page).getByRole("alert")).toHaveText(
+		"Something went wrong. Try again.",
+	);
+	await expect(status).toContainText("This slot's logic took too long");
+	await expect(retry).toBeVisible();
+});
+
+test("what is read before Retry or a new YAML is through doesn't count", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await openQuiet(page, "&mockLogic=crash&mockRetry=fail");
+	const status = logicStatus(page);
+	const failed = "The logic failed on this slot";
+	await expect(status).toContainText(failed);
+	const before = await holdNext(page, "get_slot");
+	await tick(page);
+	const retried = await holdNext(page, "retry_logic");
+	await page.getByRole("button", { name: "Retry" }).click();
+	await expect(status).toHaveText("Loading the logic…");
+	await before();
+	expect(await status.textContent()).toBe("Loading the logic…");
+	// The same reason again, but the page can't know yet that it is a new one.
+	const during = await holdNext(page, "get_slot");
+	await tick(page);
+	await during();
+	expect(await status.textContent()).toBe("Loading the logic…");
+	await retried();
+	await expect(status).toContainText(failed);
+
+	await openQuiet(page, "&mockYamlOptions=1&mockYaml=ok");
+	const chosen = await holdNext(page, "choose_slot_yaml");
+	await page.getByRole("button", { name: "Choose another YAML" }).click();
+	const older = await holdNext(page, "get_slot");
+	await tick(page);
+	await chosen();
+	await expect.poll(() => inLogicTotal(page)).toBe(6);
+	await older();
+	expect(await inLogicTotal(page)).toBe(6);
+});
+
+test("a reason stays silent while it doesn't change, and nothing else is blocked", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=crash&mockDetail=boom`);
+	const status = logicStatus(page);
+	await expect(status).toContainText("The logic failed on this slot");
+	const details = logicSection(page).locator("details");
+	await details.locator("summary").click();
+	const node = await status.elementHandle();
+	await page.evaluate((el) => {
+		const w = window as unknown as { changes: number };
+		w.changes = 0;
+		new MutationObserver((list) => {
+			w.changes += list.length;
+		}).observe(el as Node, {
+			childList: true,
+			characterData: true,
+			subtree: true,
+		});
+	}, node);
+	const reads = (await calls(page, "get_slot")).length;
+	await tick(page);
+	await tick(page);
+	await expect
+		.poll(async () => (await calls(page, "get_slot")).length)
+		.toBeGreaterThan(reads + 1);
+	expect(
+		await page.evaluate(
+			() => (window as unknown as { changes: number }).changes,
+		),
+	).toBe(0);
+	await expect(details.getByText("boom")).toBeVisible();
+	await page.getByRole("checkbox", { name: "Silence this slot" }).click();
+	await expect(
+		page.getByRole("checkbox", { name: "Silence this slot" }),
+	).toBeChecked();
+	await expect(list(page, /^Received items/)).toHaveCount(4);
+});
+
+test("the detail is plain text, apart from the reason, and fits", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	const detail = `Traceback:\n  <img src=x onerror=alert(1)> <b>bold</b>\n${"x".repeat(900)}`;
+	await page.goto(
+		`${EMERALD}&mockLogic=generator&mockDetail=${encodeURIComponent(detail)}`,
+	);
+	await expect(logicStatus(page)).toContainText("couldn't be rebuilt");
+	await expect(logicStatus(page)).not.toContainText("Traceback");
+	const section = logicSection(page);
+	await expect(section.getByText("Traceback")).toBeHidden();
+	await section.getByText("Technical details").click();
+	expect(await section.locator("pre").textContent()).toBe(detail);
+	await expect(section.locator("img, b")).toHaveCount(0);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("setting logic up in Settings gives the open room its logic", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=not_set_up`);
+	await page.getByRole("link", { name: SETTINGS }).click();
+	await expect(page).toHaveURL(/\/settings$/);
+	await page.getByRole("button", { name: "Set up" }).click();
+	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
+	await page.getByRole("button", { name: "Back" }).click();
+	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald/);
+	await tick(page);
+	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+	await expect(logicSection(page).locator("a, button")).toHaveCount(0);
+
+	// Universal Tracker is installed by hand, then "Check again" finds it.
+	await page.goto(`${EMERALD}&mockLogic=no_tracker`);
+	await page.getByRole("link", { name: SETTINGS }).click();
+	await expect(page.getByRole("status")).toContainText("is missing");
+	await page.evaluate(() =>
+		(
+			window as unknown as { __mockInstallTracker: () => void }
+		).__mockInstallTracker(),
+	);
+	await page.getByRole("button", { name: "Check again" }).click();
+	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
+	await page.getByRole("button", { name: "Back" }).click();
+	await tick(page);
+	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+	expect(errors).toEqual([]);
+});
+
+test("a done goal isn't said to be out of logic, and options from a YAML have a note, EN and FR", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockGoalDone=1&mockYamlOptions=1`);
+	await expect(logicStatus(page)).toHaveText("The goal is done");
+	await expect(logicSection(page)).toContainText(
+		"This game doesn't give Amethyst its options",
+	);
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await expect(logicStatus(page)).toHaveText("L'objectif est atteint");
+	await expect(logicSection(page)).toContainText(
+		"Ce jeu ne donne pas ses options",
+	);
+	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	await expect(logicStatus(page)).toHaveText("L'objectif est en logique");
+	await expect(logicSection(page)).not.toContainText("options");
+});
+
+test("choosing the YAML: refused, then taken, then another one, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockLogic=needs_yaml`);
+	const section = logicSection(page);
+	const status = logicStatus(page);
+	const alert = section.getByRole("alert");
+	const choose = section.getByRole("button", { name: CHOOSE });
+	await expect(status).toContainText("This slot's YAML is needed");
+	const reason = await status.textContent();
+
+	// Nothing else happens while the dialog is open.
+	const closeDialog = await holdNext(page, "choose_slot_yaml");
+	await choose.focus();
+	await page.keyboard.press("Enter");
+	await expect(choose).toHaveAttribute("aria-disabled", "true");
+	await page.keyboard.press("Enter");
+	const retry = section.getByRole("button", { name: "Retry" });
+	await expect(retry).toHaveAttribute("aria-disabled", "true");
+	await retry.dispatchEvent("click");
+	expect(await calls(page, "retry_logic")).toHaveLength(0);
+	await expect(status).toHaveText(reason ?? "");
+	await closeDialog();
+	await expect(alert).toHaveText(
+		"This file has this slot's name, but for another game. Nothing has changed.",
+	);
+	await expect(status).toHaveText(reason ?? "");
+	await expect(choose).toBeFocused();
+	await expect(choose).toHaveAttribute("aria-disabled", "false");
+	await noHorizontalScroll(page);
+	// The page sends the slot's name, never a path.
+	expect(await calls(page, "choose_slot_yaml")).toEqual([
+		{ name: "Gravi_Emerald" },
+	]);
+
+	await page.keyboard.press("Enter");
+	await expect(status).toHaveText("Loading the logic…");
+	await expect(section).toBeFocused();
+	await expect(alert).toHaveCount(0);
+	await tick(page);
+	const taken = "Amethyst now uses its own copy of the file you chose.";
+	await expect(status).toHaveText(`The goal isn't in logic yet${taken}`);
+	await expect(region(page, "Granite Cave")).toContainText("3 in logic");
+	await expect(section).toContainText("they come from this slot's YAML");
+
+	// With logic: it stays, and so does the focus.
+	const another = section.getByRole("button", { name: "Choose another YAML" });
+	await expect(section.locator("a, button")).toHaveCount(1);
+	await another.focus();
+	await page.keyboard.press("Enter");
+	await expect
+		.poll(async () => (await calls(page, "choose_slot_yaml")).length)
+		.toBe(3);
+	await tick(page);
+	await expect(status).toHaveText(`The goal isn't in logic yet${taken}`);
+	await expect(another).toBeFocused();
+	await noHorizontalScroll(page);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await section.getByRole("button", { name: "Choisir un autre YAML" }).click();
+	await expect(status).toContainText(
+		"Amethyst utilise maintenant sa propre copie du fichier choisi.",
 	);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
+});
+
+test("a YAML that can't be used says why and changes nothing; a cancelled dialog says nothing", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	const refused = {
+		wrong_name: /^No player in this file.* Nothing has changed\.$/,
+		unreadable: /^This file can't be read as a YAML\. Nothing/,
+		too_large: /^This file is over 1 MiB/,
+		several: /^Several different players/,
+		not_saved: /^Amethyst couldn't save its copy/,
+		something_new: /^It must be the YAML this slot was made with\. Nothing/,
+		gone: /^Something went wrong\. Try again\.$/,
+	};
+	await useLocale(page, "en");
+	await page.goto(
+		`${EMERALD}&mockYamlOptions=1&mockYaml=${Object.keys(refused)},cancel`,
+	);
+	const section = logicSection(page);
+	const button = section.getByRole("button", { name: "Choose another YAML" });
+	for (const text of Object.values(refused)) {
+		await button.click();
+		await expect(section.getByRole("alert")).toHaveText(text);
+		await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+		await expect(button).toBeFocused();
+	}
+	await button.click();
+	await expect(section.getByRole("alert")).toHaveCount(0);
+	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
+	expect(await calls(page, "choose_slot_yaml")).toHaveLength(8);
+	expect(errors).toEqual([]);
+});
+
+test("another YAML is offered only where it can change the logic", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	const button = page.getByRole("button", { name: /YAML/ });
+	for (const [why, offered] of [
+		["generator", 1],
+		["crash", 1],
+		["timeout", 1],
+		["no_apworld", 0],
+		["stopped", 0],
+	] as const) {
+		await page.goto(`${EMERALD}&mockYamlOptions=1&mockLogic=${why}`);
+		await expect(logicStatus(page)).toContainText("No logic");
+		await expect(button).toHaveCount(offered);
+	}
+	for (const url of [EMERALD, `${EMERALD}&mockLogic=generator`]) {
+		await page.goto(url);
+		await expect(missingSection(page)).toBeVisible();
+		await expect(button).toHaveCount(0);
+	}
 });

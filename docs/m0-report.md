@@ -122,4 +122,4 @@ covered by a test.
 ## Reproducing
 
 Recording new fixtures (scratch server, PopTracker dump override, `dump --record`,
-`expected`) is described in [`docs/m0-fixtures.md`](m0-fixtures.md).
+`expected`) is described in `docs/m0-fixtures.md` (removed in M6).

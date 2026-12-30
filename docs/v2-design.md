@@ -1,7 +1,7 @@
 # v2 design: apworld logic, new screens, notifications in the app
 
 Decided 2026-12-30, after the proof of concept (M0–M5). This is the spec for M6, M7 and M8 of the
-[roadmap](../ROADMAP.md). Not built yet: until M6 lands, the app still runs PopTracker packs.
+[roadmap](../ROADMAP.md). M6 is built; M7 and M8 are not yet.
 
 ## Why
 - PopTracker packs caused large bugs and slowness, and many games have no pack.
@@ -43,8 +43,9 @@ AP server ──► slot connection (Rust, as today)
   user data folder (`$XDG_DATA_HOME/Archipelago`, the AppImage case).
 - **Universal Tracker** (`tracker.apworld`) must be installed by the user. We found no licence file in it, so it is
   never shipped. Settings says when it is missing.
-- **It cannot outlive Amethyst:** a thread in the helper reads stdin and ends the process at end of file, even when
-  a game's code is looping.
+- **It cannot outlive Amethyst:** when Amethyst exits, it kills the helper's processes at once. If Amethyst itself is
+  killed, only the end of stdin is left: a thread in the helper reads it and ends the process, even when a game's
+  Python code is looping, but not during one long native call, nor before the launcher has started the helper.
 - **All calls to Universal Tracker are in the helper file.** Its internals can change; a failure gives "no logic"
   with a reason, never a crash.
 
@@ -53,40 +54,53 @@ One JSON object per line. Lines that aren't JSON are ignored: Archipelago logs o
 
 | Direction | Message |
 |---|---|
-| to the helper | `load {slot, game, number, name, team, slot_data, yaml?}` |
+| to the helper | `load {slot, game, number, name, team, slot_data, yaml_dir, yaml?}` |
 | | `update {slot, rev, items, locations}` |
 | from the helper | `hello {versions}` |
-| | `loaded {slot, world_version, regions}` |
+| | `loaded {slot, world_version, regions, yaml_digest, restores_options}` |
 | | `logic {slot, rev, in_logic, goal}` |
 | | `failed {slot, why, detail?}` |
 
 - `why` is one of `no_apworld`, `needs_yaml`, `bad_yaml`, `disabled` (the world's author opted out), `generator`, `crash`.
+  Amethyst adds its own: `no_archipelago`, `not_set_up`, `no_tracker`, `no_start`, `timeout`, `stopped`.
 - `rev` maps an answer to the connection and item count it saw. It replaces `Seen` in the "caught up" rule of the
   notifications.
-- Only the latest state is sent: while an update runs, newer states of the same slot replace each other.
+- `world_version` is the apworld's version, then `+` and a short digest of its file if it has one: many apworlds say no
+  version.
+- Only the latest state is sent: while an update runs, newer states of the same slot replace each other. A slot gives
+  one state per server frame, however many packets are in it.
 - No answer within 30 s restarts the helper and marks the slot being computed as failed, so it can't stop the others
-  again. After three restarts in 5 minutes every slot shows that logic has stopped, with a Retry button.
+  again. So does a second crash on the same slot. When the helper has to be restarted a fourth time in 5 minutes, every
+  slot shows that logic has stopped, with a Retry button. The restarts for a slot marked as failed don't count: there
+  is a limited number of them, since that slot isn't tried again until the user acts.
 
 ### YAML files
 - Some worlds can't be rebuilt from slot data alone (no `ut_can_gen_without_yaml`): Emerald and Mystery Dungeon
   Explorers of Sky among the tested ones.
 - Amethyst looks in the Archipelago `Players` folder for a document whose `name` and `game` match the slot, else
   asks for the file. A wrong name or game is refused with the reason.
+- A YAML may be someone else's, so one that is nested over 100 levels deep, or whose aliases stand for too much data, is
+  `unreadable`. A name with a format (`{number:>9}`) or over 100 characters matches no slot.
 - The file is copied alone into Amethyst's own folder and passed as `player_folder_override`, because the tracker
   generates every YAML it finds. (`run_generator(None, path)` does not work for this.)
+- The copy is made at the first find and kept for that slot and room: editing the original later changes nothing.
+  "Choose another YAML" replaces it; a refused file (`wrong_name`, `wrong_game`, `unreadable`, `too_large`, `several`,
+  `not_saved`) leaves it as it was.
 
 ### In the code
-- `EngineHandle` and `LogicReport` (`logic.rs`) are the only seam between a slot and its logic. `LogicReport`
-  becomes `{state, in_logic, goal, seen}` plus the region map. `room.rs`, `notify.rs` and `last_seen.rs` keep their
-  structure; `PackId` becomes the Archipelago, tracker and world versions.
+- `helper.rs` owns the process and gives each slot's report: loading, ready (in-logic ids, goal, regions) or failed
+  with a reason. `logic.rs` is the only seam between a slot's connection and it. `notify.rs` and `last_seen.rs` keep
+  their structure; a pack's identity becomes `LogicId`: the Archipelago and tracker versions, the
+  `world_version` above and the YAML's digest.
 - A changed version adopts the new logic silently, like a changed pack today. So does the first launch after the
   update.
 - The recorded sessions (`*.jsonl`, `datapackage.json`) stay as helper fixtures. PopTracker's expected files, dumps
-  and tools go, with `docs/m0-fixtures.md`, `m2-fixtures.md` and `m3-fixtures.md` replaced by one short page.
+  and tools are gone, and [fixtures.md](fixtures.md) replaces their three pages.
 - **Tests:** a fake helper (a small script) covers protocol, restarts and hangs in every run. The real one runs only
   with `AMETHYST_ARCHIPELAGO` set, always with scratch `HOME` and `XDG_*` folders.
-- The child process gets a clean environment (`LD_LIBRARY_PATH`, `APPDIR` and similar removed). If the AppImage
-  can't mount itself, retry with `--appimage-extract-and-run`.
+- The child process gets a clean environment (`LD_LIBRARY_PATH`, `APPDIR` and similar removed). An AppImage
+  that can't mount itself (no FUSE) gives `no_start` with its message. `--appimage-extract-and-run` is no way out: the
+  launcher then ignores the installed apworlds, and each start leaves 349 MB in the temp folder.
 - On Windows the normal launcher is built without a console; use the console launcher shipped beside it
   (`…LauncherDebug.exe`).
 
@@ -105,7 +119,8 @@ Archipelago 0.6.8 on Linux, unpacked copy, scratch folders, no server.
 | 8 games, one after the other | All load, and every check has a region |
 | Regions | 95 to 705 per game, but 6 for Explorers of Sky's 2,860 checks |
 
-**Not tested:** starting through the AppImage file itself, a live room, Windows.
+Starting through the AppImage file and a local room were checked later, see [m6-report.md](m6-report.md). **Not tested:** a
+live room, Windows.
 
 ## Screens (M7)
 Mockups were drawn for 12 screens and are kept outside this public repo, in `tasks/v2-rework/mockups/`.
@@ -167,8 +182,8 @@ Mockups were drawn for 12 screens and are kept outside this public repo, in `tas
 ## Risks
 | Risk | Impact | Mitigation |
 |---|---|---|
-| The AppImage doesn't start from Amethyst (no FUSE, inherited environment) | No logic | First task of M6; clean environment, extract-and-run retry |
-| Universal Tracker changes its internals | Logic breaks after an update | One file to fix; versions shown in Settings |
+| The AppImage doesn't start from Amethyst (no FUSE, inherited environment) | No logic | First task of M6; clean environment, and the cause is shown |
+| Universal Tracker changes its internals | Logic breaks after an update | One file to fix; each slot's logic records the tracker's version |
 | A YAML with random options gives other options than the seed's | Wrong checks for that game | Compare with the local server; warn when a world doesn't restore its options from slot data |
 | Hundreds of regions | Slow page | Render rows only for open regions |
 | Helper on Windows | No logic there | Console launcher; verified with M9's installer |

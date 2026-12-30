@@ -3,40 +3,28 @@
 // https://v2.tauri.app/develop/tests/mocking/
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type {
-	ChatEntry,
-	ChatLine,
-	ChatPart,
-	HintNames,
-	HintRow,
-	ItemButton,
-	NotifyTypes,
-	Overview,
-	PackChoice,
-	PackInfo,
-	ProbeSlot,
-	RoomEdit,
-	RoomPage,
-	RoomProbe,
-	RoomSummary,
-	SaveRoomInput,
-	SlotDetail,
-	SlotLogic,
-	SlotRow,
-	UpdateRoomInput,
-	WebTracker,
-} from "../ipc.ts";
 import {
-	type MockPackState,
-	mockClickItem,
-	mockClickSection,
-	mockPackImage,
-	mockPackState,
-	mockPackUi,
-	mockPushHint,
-	mockResetOverrides,
-	seedPack,
-} from "./pack.ts";
+	type ChatEntry,
+	type ChatLine,
+	type ChatPart,
+	type HintNames,
+	type HintRow,
+	type LogicSetup,
+	LogicWhy,
+	type NotifyTypes,
+	type Overview,
+	type ProbeSlot,
+	type RoomEdit,
+	type RoomPage,
+	type RoomProbe,
+	type RoomSummary,
+	type SaveRoomInput,
+	type SlotDetail,
+	type SlotLogic,
+	type SlotRow,
+	type UpdateRoomInput,
+	type WebTracker,
+} from "../ipc.ts";
 
 const NAMES = [
 	"Gravi_Emerald",
@@ -69,6 +57,17 @@ type MockRoom = RoomSummary & {
 	team: number;
 };
 
+const MOCK_LOGIC = ["Loading", "Stuck", ...LogicWhy.options] as const;
+type MockLogic = (typeof MOCK_LOGIC)[number];
+/** The reasons that stop the room's one helper, so all of your slots; the others are one slot's. */
+const EVERY_SLOT: (MockLogic | null)[] = [
+	"no_archipelago",
+	"not_set_up",
+	"no_tracker",
+	"no_start",
+	"stopped",
+];
+
 export type MockState = {
 	rooms: MockRoom[];
 	active: string | null;
@@ -85,11 +84,23 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
-	/** `mockLogic`: the first of your slots' logic. */
-	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | "Stuck" | null;
-	/** `mockSetPackError`: set_slot_pack fails. */
-	setPackError?: boolean;
-	/** `mockSetPrefsError`: set_slot_muted, set_slot_goal and set_notify_types fail. */
+	/** `mockLogic` (see `seedMock`). */
+	logic: MockLogic | null;
+	/** `mockDetail`: what goes with the reason in `logic`. */
+	detail?: string | null;
+	/** `mockRetry=fail`: a retry ends in the same reason. */
+	retryFails?: boolean;
+	/** Retried: the slots without logic load until the next tick. */
+	retrying?: boolean;
+	/** `mockGoalDone`: your first slot reached its goal. */
+	goalDone?: boolean;
+	/** `mockYamlOptions`, or a YAML was chosen: your first slot uses one, also for its options. */
+	yamlOptions?: boolean;
+	/** `mockYaml`: what each choose_slot_yaml finds; the last one stays. */
+	yamls?: string[];
+	/** `mockRegions`; absent means the usual MISSING. */
+	regions?: number;
+	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
 	setPrefsError?: boolean;
 	/** `mockGetPrefsError`: get_notify_types fails. */
 	getPrefsError?: boolean;
@@ -97,18 +108,44 @@ export type MockState = {
 	localeError?: boolean;
 	/** `mockHintError`: request_hint fails with this HintError, or throws (`throw`). */
 	hintError?: string | null;
-	/** Saved pack choices by slot name; absent means Auto. */
-	choices: Record<string, PackChoice>;
-	/** Silenced slots and picked goals by slot name; absent in state saved before they existed. */
-	prefs?: Record<string, { muted?: boolean; goal?: string | null }>;
+	/** Silenced slots by name; absent until one is. */
+	muted?: Record<string, boolean>;
 	/** Which types of notification are on; absent means all. */
 	notifyTypes?: NotifyTypes;
-	/** The invented pack's state (src/mock/pack.ts); absent in state saved before it existed. */
-	pack?: MockPackState;
 	/** Hints about your slots, unsorted; absent in state saved before they existed. */
 	hints?: HintRow[];
 	/** Your slots' hint points by name. */
 	hintPoints?: Record<string, number>;
+	/** The user's Archipelago, null when none is found; absent in state saved before it existed. */
+	setup?: LogicSetup | null;
+	/** `mockSetup=error`: choose_archipelago and set_up_helper fail. */
+	setupError?: boolean;
+};
+
+const READY_SETUP: LogicSetup = {
+	path: "/home/player/Applications/Archipelago_0.6.8_linux-x86_64.AppImage",
+	version: "0.6.8",
+	chosen: true,
+	worlds: "/home/player/.local/share/Archipelago/worlds",
+	helper: "Ready",
+	tracker: true,
+};
+const FOUND_SETUP: LogicSetup = {
+	...READY_SETUP,
+	chosen: false,
+	helper: "Missing",
+	tracker: false,
+};
+/** By `mockSetup`, else by `mockLogic` for the reasons that Settings can fix. */
+const SETUPS: Record<string, LogicSetup | null> = {
+	none: null,
+	found: FOUND_SETUP,
+	outdated: { ...READY_SETUP, helper: "Outdated" },
+	no_tracker: { ...READY_SETUP, tracker: false },
+	ready: READY_SETUP,
+	error: FOUND_SETUP,
+	no_archipelago: null,
+	not_set_up: { ...FOUND_SETUP, tracker: true },
 };
 
 const BANNERS: Overview["banner"][] = [
@@ -123,33 +160,6 @@ const MOCK_TRACKER: WebTracker = {
 	tracker_id: "MOCKTRACKER",
 };
 
-// Like pack/catalog.rs: `ap` variants only, in manifest order.
-const PACKS: PackInfo[] = [
-	{
-		uid: "ap_emerald",
-		name: "Pokémon Emerald AP Tracker",
-		game_name: "Pokémon Emerald",
-		version: "2.1.1",
-		variants: [
-			{ uid: "standard", display_name: "Map Tracker (Horizontal)" },
-			{ uid: "v_vertical", display_name: "Map Tracker (Vertical)" },
-			{ uid: "var_items_only", display_name: "Item Tracker" },
-		],
-	},
-	{
-		uid: "pokemon_platinum_ap",
-		name: "Pokemon Platinum Archipelago",
-		game_name: "Pokemon Platinum",
-		version: "2.2.1",
-		variants: [
-			{ uid: "standard", display_name: "Map Tracker (Horizontal)" },
-			{ uid: "var_vertical", display_name: "Map Tracker (Vertical)" },
-		],
-	},
-];
-const PACK_DIRS = ["/home/player/PopTracker/packs"];
-const LOAD_ERROR =
-	"scripts/logic.lua:42: attempt to index a nil value (global 'SLOT_DATA')";
 const PLACES = [
 	"Granite Cave",
 	"Meteor Falls",
@@ -160,21 +170,26 @@ const PLACES = [
 	"Rusturf Tunnel",
 	"Safari Zone",
 ];
-/** A slot's missing locations, sorted by name like Rust. */
+/** A slot's missing locations, sorted by name like Rust; the last one has no region. */
 const MISSING = PLACES.flatMap((place, i) =>
 	[1, 2, 3].map((n) => ({
 		id: 1000 + i * 10 + n,
 		name: `${place} - Item ${n}`,
+		region: place === "Safari Zone" && n === 3 ? null : place,
 	})),
 );
-const NOT_NORMAL: SlotDetail["missing"][number]["level"][] = [
-	null,
-	"None",
-	"Partial",
-	"Inspect",
-	"SequenceBreak",
-	"Cleared",
-];
+/** For `mockRegions`: 4 checks per region, 5 in the first 60 (700 regions have 2,860), and a first
+ * region with a long name. */
+const manyMissing = (regions: number) =>
+	Array.from({ length: regions }, (_, i) => {
+		const n = String(i + 1).padStart(3, "0");
+		const region = i ? `Region ${n}` : `Region ${n} ${"LongName".repeat(20)}`;
+		return Array.from({ length: i < 60 ? 5 : 4 }, (_, j) => ({
+			id: 10_000 + i * 10 + j,
+			name: `${region} - Item ${j + 1}`,
+			region,
+		}));
+	}).flat();
 const ITEMS: Record<string, SlotDetail["items"]> = {
 	"Pokemon Emerald": [
 		{ name: "Acro Bike", count: 1 },
@@ -188,17 +203,13 @@ const ITEMS: Record<string, SlotDetail["items"]> = {
 		{ name: "Rupees (20)", count: 3 },
 	],
 };
-/** Each game's goal location known without a pick (Rust reads it from `slot_data`). */
-const KNOWN_GOAL: Record<string, string> = {
-	"Pokemon Emerald": "Ever Grande City - Champion Wallace",
-};
 /** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
 const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
 const HINT_POINTS: Record<string, number> = {
 	Gravi_Emerald: 12,
 	Gravi_Zelda: 2,
 };
-/** Hint autocomplete per game, sorted like Rust; your Emerald slot's locations are its goal and its MISSING. */
+/** Hint autocomplete per game, sorted like Rust; your Emerald slot's locations are its MISSING. */
 const HINT_NAMES: Record<string, HintNames> = {
 	"Pokemon Emerald": {
 		items: [
@@ -210,7 +221,7 @@ const HINT_NAMES: Record<string, HintNames> = {
 			"Super Potion",
 			"Surf",
 		],
-		locations: [KNOWN_GOAL["Pokemon Emerald"], ...MISSING.map((x) => x.name)],
+		locations: MISSING.map((x) => x.name),
 	},
 	"A Link to the Past": {
 		items: [
@@ -291,10 +302,6 @@ const isStuck = (
 	logic.detail.in_logic === 0 &&
 	goal !== 30 &&
 	checked < total;
-
-// Like pack/mod.rs normalize_game_name: "Pokémon Emerald" matches "Pokemon Emerald".
-const norm = (g: string) =>
-	g.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 // Chat parts, as ap/print.rs renders them.
 const text = (t: string): ChatPart => ({ kind: "text", text: t });
@@ -386,22 +393,34 @@ const SEED_CHAT: ChatLine[] = [
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
- * Logic: your Pokemon Emerald slot auto-matches a pack and is Ready (in_logic grows with ticks),
- * your other games have none (NoPack); others' rows have no logic. `mockLogic=Loading|Failed`
- * sets your first slot's logic; `ManyErrors` makes it Ready with 143 errors (20 listed), and
- * `NoPackLoaded` makes its pack load but map nothing (NoPack with a pack), and `Stuck` makes it Ready
- * with 0 in logic for good (a stuck slot).
+ * Logic: your slots are Ready. Your first one's in_logic is 5 and grows with ticks, its goal out of
+ * logic; the other's stays at 3, its goal in logic. Others' rows have none. `mockLogic=Loading`,
+ * `Stuck` (Ready with 0 in logic for good) and the reasons about one slot (`needs_yaml`…) change your
+ * first slot only; `no_archipelago`, `not_set_up`, `no_tracker`, `no_start` and `stopped` all yours.
+ * `mockDetail=<text>` is that reason's detail: a code for the YAML ones (`several`, `wrong_name`…),
+ * else any text. retry_logic (also run by set_up_helper and choose_archipelago) makes the slots without
+ * logic load until the next tick, then gives them what `mockSetup` allows; `mockRetry=fail`: the same
+ * reason again. `mockGoalDone=1`: your first slot's goal is done. `mockYamlOptions=1`: it uses a
+ * YAML, also for its options.
+ * `mockYaml=<a,b…>` is what each choose_slot_yaml finds, by default `wrong_game,ok`; the last one stays.
+ * `ok`: your first slot uses it, and loads like after a retry if it had no logic; `cancel`; `gone`: the
+ * room is no longer running; else the code of a refusal.
+ * `mockRegions=<n>`: your slots' missing locations are in n regions, about 4 in each.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
  * received by the slot; Location: found by the slot there) and takes the cost.
  * `mockHintError=<HintError>` makes request_hint fail with it once its checks pass (no hint, no
  * points spent); `mockHintError=throw` makes it throw instead.
- * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
- * set_slot_muted and set_slot_goal save without a restart; `mockSetPrefsError=1` makes both fail once
- * their checks pass. Gravi_Emerald's goal is known (out of logic), Gravi_Zelda's is not.
+ * set_slot_muted saves without a restart; `mockSetPrefsError=1` makes it fail once its checks pass.
  * set_notify_types saves which types of notification are on (all at first) and fails with
  * `mockSetPrefsError=1` too; `mockGetPrefsError=1` makes get_notify_types fail.
  * `mockLocaleError=1` makes set_locale fail.
+ * `mockSetup=none|found|outdated|no_tracker|ready|error` (by default ready, or what `mockLogic` says is
+ * missing; then only the helper is for `not_set_up`): the user's Archipelago.
+ * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
+ * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
+ * set_up_helper can't write.
+ * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -427,6 +446,7 @@ export function seedMock(params: URLSearchParams): MockState {
 	);
 	const banner = params.get("mockBanner") as Overview["banner"];
 	const now = Date.now();
+	const logic = MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null;
 	return {
 		rooms,
 		active: params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null,
@@ -447,25 +467,25 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		logic: [
-			"Loading",
-			"Failed",
-			"ManyErrors",
-			"NoPackLoaded",
-			"Stuck",
-		].includes(params.get("mockLogic") ?? "")
-			? (params.get("mockLogic") as MockState["logic"])
-			: null,
-		setPackError: params.get("mockSetPackError") === "1",
+		logic,
+		detail: params.get("mockDetail"),
+		retryFails: params.get("mockRetry") === "fail",
+		goalDone: params.get("mockGoalDone") === "1",
+		yamlOptions: params.get("mockYamlOptions") === "1",
+		yamls: (params.get("mockYaml") ?? "wrong_game,ok").split(","),
+		regions: Number(params.get("mockRegions")) || undefined,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
-		choices: {},
-		pack: seedPack(),
 		hints:
 			params.get("mockHints") === "0" ? [] : SEED_HINTS.map((h) => ({ ...h })),
 		hintPoints: { ...HINT_POINTS },
+		setup:
+			SETUPS[
+				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
+			],
+		setupError: params.get("mockSetup") === "error",
 	};
 }
 
@@ -480,6 +500,7 @@ export function createMock(
 	/** Chat ids below this were already emitted (or loaded with get_chat). */
 	let emittedId = s.chatNextId;
 
+	const setup = () => (s.setup === undefined ? READY_SETUP : s.setup);
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
 
 	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0. */
@@ -501,19 +522,39 @@ export function createMock(
 		if (s.chat.length > 500) s.chat.shift();
 	}
 
-	/** The pack a slot runs: its choice, else the one matched to its game. */
-	function packOf(name: string, game: string) {
-		const choice = s.choices?.[name] ?? { kind: "Auto" };
-		if (choice.kind === "None") return { choice, pack: null };
-		const info =
-			choice.kind === "Pack"
-				? PACKS.find((p) => p.uid === choice.detail.uid)
-				: PACKS.find((p) => norm(p.game_name) === norm(game));
-		if (!info) return { choice, pack: null };
-		const variant =
-			choice.kind === "Pack" ? choice.detail.variant : info.variants[0].uid;
-		const { uid, name: packName, version } = info;
-		return { choice, pack: { uid, name: packName, version, variant } };
+	const goalStatus = (i: number) =>
+		i === 7 ? null : i === 5 || (i === 0 && s.goalDone) ? 30 : 20;
+
+	/** Like Rust's `restart_logic`, but only slots without logic change. See `endRetry`. */
+	function retryLogic() {
+		if (s.logic && s.logic !== "Loading" && s.logic !== "Stuck")
+			s.retrying = true;
+	}
+
+	/** Like Rust's choose_yaml, with `mockYaml` for the user and the helper. */
+	function chooseYaml(name: string) {
+		const mine = activeRoom()?.my_slots;
+		const yamls = s.yamls ?? ["ok"];
+		const found = (yamls.length > 1 ? yamls.shift() : yamls[0]) ?? "ok";
+		if (!mine?.includes(name) || found === "gone") throw { kind: "NotRunning" };
+		if (found === "cancel") return false;
+		if (found !== "ok") throw { kind: "Refused", detail: found };
+		s.yamlOptions = true;
+		retryLogic();
+		return true;
+	}
+
+	/** What Rust's `helper_command` says is missing, else logic. */
+	function endRetry() {
+		if (!s.retrying) return;
+		s.retrying = false;
+		const now = setup();
+		const before = s.logic;
+		if (!now) s.logic = "no_archipelago";
+		else if (!now.chosen || now.helper !== "Ready") s.logic = "not_set_up";
+		else if (!now.tracker) s.logic = "no_tracker";
+		else if (!s.retryFails) s.logic = null;
+		if (s.logic !== before) s.detail = null;
 	}
 
 	/** One of your slots, like Rust's slot_detail; the logic is its overview row's. */
@@ -521,113 +562,50 @@ export function createMock(
 		const i = room.slots.findIndex((x) => x.name === name);
 		if (i < 0 || !room.my_slots.includes(name)) return null;
 		const { game } = room.slots[i];
-		const { choice, pack } = packOf(name, game);
 		const first = name === room.my_slots[0];
+		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
+		const missing = s.regions ? manyMissing(s.regions) : MISSING;
+		// Some never come into logic.
+		const max = missing.length - 6;
 		const inLogic =
-			first && s.logic === "Stuck"
-				? 0
-				: Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
-		const failed = pack && first && s.logic === "Failed";
-		const many = pack && first && s.logic === "ManyErrors";
-		// Like Rust: the first 20 distinct messages, the total in the logic. One repeat anyway,
-		// so the page can't rely on them being distinct.
-		const errors = failed
-			? [LOAD_ERROR]
-			: many
-				? Array.from({ length: 20 }, (_, k) =>
-						k === 19
-							? "scripts/items.lua:1: error 0"
-							: `scripts/items.lua:1: error ${k}`,
-					)
-				: pack
-					? ["AutoTracker:AddMemoryWatch is not supported"]
-					: [];
-		const logic: SlotLogic = !pack
-			? { kind: "NoPack", detail: { errors: 0 } }
-			: first && s.logic === "NoPackLoaded"
-				? { kind: "NoPack", detail: { errors: errors.length } }
-				: first && s.logic === "Loading"
-					? { kind: "Loading" }
-					: failed
-						? { kind: "Failed", detail: LOAD_ERROR }
-						: {
-								kind: "Ready",
-								detail: {
-									in_logic: inLogic,
-									pack: pack.name,
-									errors: many ? 143 : errors.length,
-								},
-							};
-		// Levels only once the pack has evaluated: the first `inLogic` are Normal, then every other level.
-		const missing = MISSING.map((x, j) => ({
-			...x,
-			level:
-				logic.kind !== "Ready"
-					? null
-					: j < inLogic
-						? ("Normal" as const)
-						: NOT_NORMAL[(j - inLogic) % NOT_NORMAL.length],
-		}));
-		const prefs = s.prefs?.[name];
-		const goal = prefs?.goal ?? KNOWN_GOAL[game];
+			special === "Stuck" ? 0 : first ? Math.min(max, 5 + s.ticks) : 3;
+		const logic: SlotLogic =
+			special === "Loading" || (special !== null && s.retrying)
+				? { kind: "Loading" }
+				: special === null || special === "Stuck"
+					? { kind: "Ready", detail: { in_logic: inLogic, goal: !first } }
+					: {
+							kind: "Unavailable",
+							detail: { why: special, detail: s.detail || null },
+						};
 		return {
 			name,
 			game,
 			logic,
-			pack,
-			choice,
-			muted: prefs?.muted ?? false,
-			goal: goal
-				? {
-						location: goal,
-						picked: !!prefs?.goal,
-						level:
-							logic.kind === "Ready" && goal === KNOWN_GOAL[game]
-								? "None"
-								: (missing.find((x) => x.name === goal)?.level ?? null),
-					}
-				: null,
-			pack_dirs: PACK_DIRS,
-			errors,
+			goal_status: goalStatus(i),
+			options_from_yaml:
+				first && logic.kind === "Ready" && s.yamlOptions === true,
+			uses_yaml: first && logic.kind !== "Loading" && s.yamlOptions === true,
+			muted: s.muted?.[name] ?? false,
 			items: ITEMS[game] ?? [],
-			missing,
+			// Without a ready logic Rust knows no region.
+			missing: missing.map((x, j) => ({
+				...x,
+				...(logic.kind === "Ready"
+					? { in_logic: j < inLogic }
+					: { in_logic: null, region: null }),
+			})),
 		};
 	}
 
-	/** Like Rust's set_muted and set_goal: the same checks and messages, then the save. No restart. */
-	function setPrefs(
-		cmd: string,
-		name: string,
-		change: { muted: boolean } | { goal: string | null },
-	) {
+	/** Like Rust's set_muted: the same checks and messages, then the save. No restart. */
+	function setMuted(name: string, muted: boolean) {
 		const room = activeRoom();
 		if (!room) throw "no active room";
-		const slot = room.slots.find((x) => x.name === name);
-		if (!slot || !room.my_slots.includes(name)) throw `unknown slot ${name}`;
-		if ("goal" in change && change.goal !== null) {
-			// An unreadable password connects nothing, so no name is loaded.
-			const names = HINT_NAMES[slot.game];
-			if (!names || s.banner === "PasswordUnavailable")
-				throw `the location names of ${name} are not loaded yet`;
-			if (!names.locations.includes(change.goal))
-				throw `unknown location ${change.goal}`;
-		}
-		if (s.setPrefsError) throw `mock: ${cmd} failed`;
-		s.prefs = { ...s.prefs, [name]: { ...s.prefs?.[name], ...change } };
+		if (!room.my_slots.includes(name)) throw `unknown slot ${name}`;
+		if (s.setPrefsError) throw "mock: set_slot_muted failed";
+		s.muted = { ...s.muted, [name]: muted };
 		return null;
-	}
-
-	/** Like Rust's pack commands: null until the pack is Ready or NoPack (it has no report yet).
-	 * ponytail: one pack state shared by every slot running a pack; per slot if a test needs two. */
-	function packStateOf(name: string): MockPackState | null {
-		const room = activeRoom();
-		if (!room) throw "no active room";
-		const d = slotDetail(room, name);
-		if (!d) throw "not one of your slots";
-		if (!d.pack) throw "no pack";
-		if (d.logic.kind !== "Ready" && d.logic.kind !== "NoPack") return null;
-		s.pack ??= seedPack();
-		return s.pack;
 	}
 
 	function overview(): Overview | null {
@@ -650,7 +628,7 @@ export function createMock(
 				const mine = room.my_slots.includes(slot.name);
 				const total = 100 + i * 10;
 				const checked = Math.min(total, i * 7 + s.ticks * (i % 3));
-				const goal_status = i === 7 ? null : i === 5 ? 30 : 20;
+				const goal_status = goalStatus(i);
 				const logic = mine
 					? (slotDetail(room, slot.name)?.logic ?? null)
 					: null;
@@ -843,52 +821,8 @@ export function createMock(
 				const room = activeRoom();
 				return room ? slotDetail(room, String(a.name)) : null;
 			}
-			case "list_packs":
-				return PACKS;
-			case "set_slot_pack": {
-				const room = activeRoom();
-				const name = String(a.name);
-				if (!room || !slotDetail(room, name)) throw `unknown slot ${name}`;
-				if (s.setPackError) throw "mock: set_slot_pack failed";
-				s.choices = { ...s.choices, [name]: a.choice as PackChoice };
-				restart();
-				return null;
-			}
 			case "set_slot_muted":
-				return setPrefs(cmd, String(a.name), { muted: a.muted === true });
-			case "set_slot_goal":
-				return setPrefs(cmd, String(a.name), {
-					goal: a.location as string | null,
-				});
-			case "get_pack_ui": {
-				const st = packStateOf(String(a.name));
-				return st && mockPackUi(st);
-			}
-			case "get_pack_state": {
-				const st = packStateOf(String(a.name));
-				return st && st.rev !== a.since ? mockPackState(st) : null;
-			}
-			case "click_item": {
-				const st = packStateOf(String(a.name));
-				if (st) mockClickItem(st, String(a.code), a.button as ItemButton);
-				return null;
-			}
-			case "click_section": {
-				const st = packStateOf(String(a.name));
-				if (st)
-					mockClickSection(
-						st,
-						String(a.location),
-						Number(a.section),
-						a.button as "Left" | "Right",
-					);
-				return null;
-			}
-			case "reset_overrides": {
-				const st = packStateOf(String(a.name));
-				if (st) mockResetOverrides(st);
-				return null;
-			}
+				return setMuted(String(a.name), a.muted === true);
 			case "get_chat":
 				emittedId = s.chatNextId;
 				return s.active ? s.chat : [];
@@ -929,6 +863,30 @@ export function createMock(
 			case "set_locale":
 				if (s.localeError) throw "mock: set_locale failed";
 				return null;
+			case "get_logic_setup":
+				return setup();
+			case "choose_archipelago":
+				if (s.setupError) throw { kind: "NotArchipelago" };
+				s.setup = { ...(setup() ?? FOUND_SETUP), chosen: true };
+				retryLogic();
+				return s.setup;
+			case "set_up_helper": {
+				const shown = setup();
+				if (!shown || shown.path !== a.path) throw { kind: "Changed" };
+				if (s.setupError)
+					throw {
+						kind: "WriteFailed",
+						detail: "Permission denied (os error 13)",
+					};
+				s.setup = { ...shown, chosen: true, helper: "Ready" };
+				retryLogic();
+				return s.setup;
+			}
+			case "retry_logic":
+				retryLogic();
+				return null;
+			case "choose_slot_yaml":
+				return chooseYaml(String(a.name));
 			case "get_notify_types":
 				if (s.getPrefsError) throw `mock: ${cmd} failed`;
 				return (
@@ -952,9 +910,11 @@ export function createMock(
 	return {
 		calls,
 		handle,
+		overview,
 		/** Advances the counts, adds one ItemSend and returns the active room's overview. */
 		tick() {
 			s.ticks++;
+			endRetry();
 			const room = activeRoom();
 			if (room && s.banner !== "PasswordUnavailable") {
 				// Every third send is a self-find.
@@ -975,19 +935,10 @@ export function createMock(
 			if (lines.length) await emit("chat", { runner: s.runner, lines });
 		},
 		restart,
-		/** Like `Tracker:UiHint`: appends a hint to the pack state. */
-		hint(name: string, value: string) {
-			s.pack ??= seedPack();
-			mockPushHint(s.pack, name, value);
-		},
-		/** The ruins' vault becomes reachable (src/mock/pack.ts). Only explicit ticks do it, so
-		 * tests see the pin before and after. */
-		reach() {
-			s.pack ??= seedPack();
-			if (!s.pack.reached) {
-				s.pack.reached = true;
-				s.pack.rev++;
-			}
+		/** The user installs Universal Tracker. */
+		installTracker() {
+			const now = setup();
+			if (now) s.setup = { ...now, tracker: true };
 		},
 		async emitTick() {
 			const o = this.tick();
@@ -997,6 +948,13 @@ export function createMock(
 	};
 }
 
+/** The commands after which Rust loads the logic again. */
+const LOADS_LOGIC = [
+	"retry_logic",
+	"choose_archipelago",
+	"set_up_helper",
+	"choose_slot_yaml",
+];
 const STORAGE_KEY = "amethyst-mock-ipc";
 
 /** The state saved before a reload, or before opening a URL without `mock*` params; opening one with
@@ -1028,6 +986,7 @@ export function installMockIpc() {
 			try {
 				const res = await mock.handle(cmd, args);
 				if (cmd === "send_chat") void mock.emitChat();
+				if (LOADS_LOGIC.includes(cmd)) void emit("overview", mock.overview());
 				return res;
 			} finally {
 				try {
@@ -1039,28 +998,14 @@ export function installMockIpc() {
 		},
 		{ shouldMockEvents: true },
 	);
-	// Pack images are data URIs from src/mock/pack.ts (mockIPC leaves convertFileSrc unset).
-	Object.assign(
-		(window as unknown as { __TAURI_INTERNALS__: object }).__TAURI_INTERNALS__,
-		{
-			convertFileSrc: (path: string, protocol = "asset") =>
-				protocol === "pack"
-					? mockPackImage(path)
-					: `${protocol}://localhost/${encodeURIComponent(path)}`,
-		},
-	);
 	Object.assign(window, {
 		__mockIpcCalls: mock.calls,
 		/** Restarts the active room in place, like Rust's automatic port refresh. */
 		__mockRestart: mock.restart,
-		/** One tick now, without waiting for the 2 s interval: e2e tests use it. It also makes a
-		 * mock pack location reachable. */
-		__mockTick: () => {
-			mock.reach();
-			return mock.emitTick();
-		},
-		/** Pushes a `Tracker:UiHint` (ActivateTab, Zoom, Pan, reset) into the pack state. */
-		__mockHint: (name: string, value: string) => mock.hint(name, value),
+		/** Universal Tracker appears in the worlds folder. */
+		__mockInstallTracker: mock.installTracker,
+		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
+		__mockTick: () => mock.emitTick(),
 	});
-	setInterval(() => mock.emitTick(), 2000);
+	if (params.get("mockTicks") !== "0") setInterval(() => mock.emitTick(), 2000);
 }

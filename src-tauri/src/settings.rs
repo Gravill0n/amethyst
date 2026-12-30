@@ -1,9 +1,10 @@
-//! App-wide settings: `settings.json` (in the app config dir), beside `rooms.json`. For now, which
-//! types of notification are on.
+//! App-wide settings: `settings.json` (in the app config dir), beside `rooms.json`. Which types of
+//! notification are on, and the user's Archipelago.
 
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
@@ -41,41 +42,77 @@ struct SettingsFile {
     version: u32,
     #[serde(default)]
     notify: NotifyTypes,
+    /// The Archipelago the user chose or set up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    archipelago: Option<PathBuf>,
 }
+
+impl Default for SettingsFile {
+    fn default() -> Self {
+        SettingsFile {
+            version: VERSION,
+            notify: NotifyTypes::default(),
+            archipelago: None,
+        }
+    }
+}
+
+/// Every write is a read-modify-write of the whole file under this lock, so no part drops another's
+/// change.
+static WRITE: Mutex<()> = Mutex::new(());
 
 fn path(config_dir: &Path) -> PathBuf {
     config_dir.join("settings.json")
 }
 
-/// The saved types. A missing file reads as defaults; an unreadable, corrupt or unknown-version one
-/// is logged and read as defaults too (the next save replaces it), like a slot's file.
-pub fn load(config_dir: &Path) -> NotifyTypes {
+/// The saved settings. A missing file reads as defaults; an unreadable, corrupt or unknown-version
+/// one is logged and read as defaults too (the next save replaces it), like a slot's file.
+fn read(config_dir: &Path) -> SettingsFile {
     let path = path(config_dir);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return NotifyTypes::default(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return SettingsFile::default(),
         Err(e) => {
             eprintln!("could not read {}: {e}", path.display());
-            return NotifyTypes::default();
+            return SettingsFile::default();
         }
     };
     let why = match serde_json::from_str::<SettingsFile>(&text) {
-        Ok(file) if file.version == VERSION => return file.notify,
+        Ok(file) if file.version == VERSION => return file,
         Ok(file) => format!("unknown version {}", file.version),
         Err(e) => e.to_string(),
     };
     eprintln!("ignoring {} ({why})", path.display());
-    NotifyTypes::default()
+    SettingsFile::default()
 }
 
-/// Saves `types` (atomic).
-pub fn save(config_dir: &Path, types: NotifyTypes) -> io::Result<()> {
-    let file = SettingsFile {
-        version: VERSION,
-        notify: types,
-    };
-    let text = serde_json::to_string_pretty(&file).expect("SettingsFile always serialises");
+/// Applies `change` to the saved settings (atomic).
+fn update(config_dir: &Path, change: impl FnOnce(&mut SettingsFile)) -> io::Result<()> {
+    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
+    let mut file = read(config_dir);
+    change(&mut file);
+    let text = serde_json::to_string_pretty(&file)?;
     crate::write_atomic(&path(config_dir), text.as_bytes())
+}
+
+/// The saved types of notification.
+pub fn load(config_dir: &Path) -> NotifyTypes {
+    read(config_dir).notify
+}
+
+/// Saves `types`.
+pub fn save(config_dir: &Path, types: NotifyTypes) -> io::Result<()> {
+    update(config_dir, |file| file.notify = types)
+}
+
+/// The Archipelago the user chose or set up. It may be gone since.
+pub fn archipelago(config_dir: &Path) -> Option<PathBuf> {
+    read(config_dir).archipelago
+}
+
+/// Saves the user's Archipelago.
+pub fn save_archipelago(config_dir: &Path, path: &Path) -> io::Result<()> {
+    update(config_dir, |file| file.archipelago = Some(path.to_owned()))
 }
 
 #[cfg(test)]
@@ -149,6 +186,30 @@ mod tests {
             assert_eq!(fs::read_to_string(path(&dir)).unwrap(), text, "untouched");
             save(&dir, NO_HINT).unwrap();
             assert_eq!(load(&dir), NO_HINT);
+        }
+    }
+
+    #[test]
+    fn saving_a_part_keeps_the_other() {
+        let dir = temp_dir("parts");
+        // As M5 wrote it, with a field of a later version.
+        let old = r#"{"version": 1, "notify": {"hint": false}, "later": 1}"#;
+        fs::write(path(&dir), old).unwrap();
+        assert_eq!(archipelago(&dir), None);
+        save_archipelago(&dir, Path::new("/a/ArchipelagoLauncher")).unwrap();
+        assert_eq!(load(&dir), NO_HINT);
+        for _ in 0..20 {
+            std::thread::scope(|s| {
+                s.spawn(|| save(&dir, NotifyTypes::default()).unwrap());
+                s.spawn(|| save_archipelago(&dir, Path::new("/b/ArchipelagoLauncher")).unwrap());
+            });
+            assert_eq!(load(&dir), NotifyTypes::default());
+            assert_eq!(
+                archipelago(&dir).unwrap(),
+                Path::new("/b/ArchipelagoLauncher")
+            );
+            save(&dir, NO_HINT).unwrap();
+            save_archipelago(&dir, Path::new("/a/ArchipelagoLauncher")).unwrap();
         }
     }
 }

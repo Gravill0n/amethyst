@@ -1,4 +1,4 @@
-//! Developer CLI for the M0 PopTracker compat spike.
+//! Developer CLI: looks at a room from a terminal and records the test fixtures.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -11,42 +11,27 @@ use amethyst::ap::run_uuid;
 use amethyst::ap::session::{HandlerEvent, Session};
 use amethyst::ap::slot::ConnState;
 use amethyst::ap::ws::Client;
-use amethyst::dump;
-use amethyst::engine::PackEngine;
-use amethyst::pack::Pack;
 use amethyst::room::{self, Overview, RoomRunner, SlotRow};
 use amethyst::rooms::Room;
-use serde_json::json;
+use serde_json::{Value, json};
 
-const USAGE: &str = "amethyst-dev — M0 PopTracker compat spike
+const USAGE: &str = "amethyst-dev — look at a room from a terminal, record test fixtures
 
 USAGE:
-    amethyst-dev connect --server HOST:PORT --slot NAME [--cache-dir DIR]
-    amethyst-dev ds-set  --server HOST:PORT --slot NAME [--cache-dir DIR] KEY=INT...
-    amethyst-dev dump    --pack DIR [--variant UID] --server HOST:PORT --slot NAME
-                         [--cache-dir DIR] [--record OUT.jsonl] [--record-datapackage OUT.json]
-    amethyst-dev dump    --pack DIR [--variant UID] --replay IN.jsonl --datapackage IN.json
-                         [--cache-dir DIR]
-    amethyst-dev expected POPTRACKER.LOG
-    amethyst-dev ui-codes --pack DIR [--variant UID]
-    amethyst-dev expected-ui POPTRACKER.LOG
+    amethyst-dev connect  --server HOST:PORT --slot NAME [--cache-dir DIR] [--record FILE.jsonl]
+    amethyst-dev ds-set   --server HOST:PORT --slot NAME [--cache-dir DIR] KEY=INT...
     amethyst-dev overview --server HOST:PORT --slot NAME [--cache-dir DIR]
                           [--mine A,B] [--for SECS]
 
 The password comes from AMETHYST_AP_PASSWORD (never a flag: it would show in process lists).
 ws:// only, except overview (wss, then ws; wss only with a password).
+connect prints what the slot received. --record writes the server's frames to FILE.jsonl, without its
+data packages; that of the slot's game goes to datapackage.json beside it (docs/fixtures.md).
 overview probes the room, connects every slot (--mine ones full, the others status-only), prints
 a table every 10 s and, after --for SECS (default: until killed), a connection summary.
-The data package cache defaults to $XDG_CACHE_HOME/amethyst/datapackage.
-dump/expected print {\"sections\": {\"@code\": {\"level\", \"available\"} | null}} on stdout;
-dump prints the pack's API usage on stderr. --record writes inbound frames only.
-ui-codes prints the Lua chunk for make-override.sh's 5th argument (every section and location ID)
-and its counts on stderr; expected-ui prints {\"ui\", \"pins\"} from the log's last
-AMETHYST_UI / AMETHYST_PINS lines (docs/m3-fixtures.md).";
+The data package cache defaults to $XDG_CACHE_HOME/amethyst/datapackage.";
 
 const QUIET: Duration = Duration::from_secs(2);
-/// Like the PopTracker dump script's idle delay.
-const DUMP_QUIET: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq)]
 struct Conn {
@@ -57,42 +42,15 @@ struct Conn {
 }
 
 #[derive(Debug, PartialEq)]
-enum Source {
-    Live {
-        conn: Conn,
-        record: Option<PathBuf>,
-        record_datapackage: Option<PathBuf>,
-    },
-    Replay {
-        frames: PathBuf,
-        datapackage: PathBuf,
-        cache_dir: Option<PathBuf>,
-    },
-}
-
-#[derive(Debug, PartialEq)]
-struct Dump {
-    pack: PathBuf,
-    variant: Option<String>,
-    source: Source,
-}
-
-#[derive(Debug, PartialEq)]
 enum Cmd {
-    Connect(Conn),
+    /// Connection and the file to record to.
+    Connect(Conn, Option<PathBuf>),
     DsSet(Conn, Vec<(String, i64)>),
-    Dump(Dump),
-    Expected(PathBuf),
-    /// Pack dir and variant.
-    UiCodes(PathBuf, Option<String>),
-    ExpectedUi(PathBuf),
     /// Connection, your slots, run time in seconds.
     Overview(Conn, Vec<String>, Option<u64>),
 }
 
 const CONN_FLAGS: [&str; 3] = ["--server", "--slot", "--cache-dir"];
-const LIVE_FLAGS: [&str; 2] = ["--record", "--record-datapackage"];
-const REPLAY_FLAGS: [&str; 2] = ["--replay", "--datapackage"];
 
 /// `env_password` is `AMETHYST_AP_PASSWORD`.
 fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, String> {
@@ -110,37 +68,16 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
             positional.push(arg.as_str());
         }
     }
-    let replay = flags.contains_key("--replay");
     let allowed: Vec<&str> = match cmd.as_str() {
-        "connect" | "ds-set" => CONN_FLAGS.to_vec(),
+        "connect" => [&CONN_FLAGS[..], &["--record"]].concat(),
+        "ds-set" => CONN_FLAGS.to_vec(),
         "overview" => [&CONN_FLAGS[..], &["--mine", "--for"]].concat(),
-        "dump" if replay => [&REPLAY_FLAGS[..], &["--pack", "--variant", "--cache-dir"]].concat(),
-        "dump" => [&CONN_FLAGS[..], &LIVE_FLAGS, &["--pack", "--variant"]].concat(),
-        "expected" | "expected-ui" => vec![],
-        "ui-codes" => vec!["--pack", "--variant"],
         c => return Err(format!("unknown command {c:?}")),
     };
     if let Some(f) = flags.keys().find(|f| !allowed.contains(f)) {
         return Err(format!("unexpected argument {f:?}"));
     }
     let mut take = |f: &str| flags.remove(f);
-    let path = |v: Option<String>| v.map(PathBuf::from);
-    if cmd == "expected" || cmd == "expected-ui" {
-        return match positional[..] {
-            [log] if cmd == "expected" => Ok(Cmd::Expected(log.into())),
-            [log] => Ok(Cmd::ExpectedUi(log.into())),
-            _ => Err(format!("{cmd} needs exactly one LOG")),
-        };
-    }
-    if cmd == "ui-codes" {
-        if let Some(a) = positional.first() {
-            return Err(format!("unexpected argument {a:?}"));
-        }
-        return Ok(Cmd::UiCodes(
-            path(take("--pack")).ok_or("--pack is required")?,
-            take("--variant"),
-        ));
-    }
     let mut sets = Vec::new();
     for a in positional {
         if cmd != "ds-set" {
@@ -154,25 +91,13 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
             .map_err(|_| format!("{k}: not an integer: {v:?}"))?;
         sets.push((k.to_owned(), v));
     }
-    if cmd == "dump" && replay {
-        return Ok(Cmd::Dump(Dump {
-            pack: path(take("--pack")).ok_or("--pack is required")?,
-            variant: take("--variant"),
-            source: Source::Replay {
-                frames: path(take("--replay")).expect("replay flag present"),
-                datapackage: path(take("--datapackage")).ok_or("--datapackage is required")?,
-                cache_dir: path(take("--cache-dir")),
-            },
-        }));
-    }
     let conn = Conn {
         server: take("--server").ok_or("--server is required")?,
         slot: take("--slot").ok_or("--slot is required")?,
         password: env_password.unwrap_or_default(),
-        cache_dir: path(take("--cache-dir")),
+        cache_dir: take("--cache-dir").map(PathBuf::from),
     };
     match cmd.as_str() {
-        "connect" => Ok(Cmd::Connect(conn)),
         "overview" => {
             let mine: Vec<String> = take("--mine")
                 .map(|m| m.split(',').map(String::from).collect())
@@ -187,15 +112,7 @@ fn parse_args(args: &[String], env_password: Option<String>) -> Result<Cmd, Stri
         }
         "ds-set" if sets.is_empty() => Err("ds-set needs at least one KEY=INT".into()),
         "ds-set" => Ok(Cmd::DsSet(conn, sets)),
-        _ => Ok(Cmd::Dump(Dump {
-            pack: path(take("--pack")).ok_or("--pack is required")?,
-            variant: take("--variant"),
-            source: Source::Live {
-                conn,
-                record: path(take("--record")),
-                record_datapackage: path(take("--record-datapackage")),
-            },
-        })),
+        _ => Ok(Cmd::Connect(conn, take("--record").map(PathBuf::from))),
     }
 }
 
@@ -217,8 +134,8 @@ fn cache_dir(given: &Option<PathBuf>) -> Result<PathBuf, String> {
     }
 }
 
-/// Connects the slot and pumps until quiet; counts received items.
-fn open(conn: &Conn) -> Result<(Client, Session, usize), String> {
+/// Connects the slot and pumps until quiet, handing each server frame to `on_frame`.
+fn open(conn: &Conn, mut on_frame: impl FnMut(&str)) -> Result<(Client, Session), String> {
     let mut session = Session::new(
         &conn.slot,
         &conn.password,
@@ -226,20 +143,25 @@ fn open(conn: &Conn) -> Result<(Client, Session, usize), String> {
         cache_dir(&conn.cache_dir)?,
     );
     let mut client = Client::connect(&conn.server)?;
-    let mut items = 0;
-    client.run_until_quiet(&mut session, QUIET, |e| {
-        if matches!(e, HandlerEvent::Item { .. }) {
-            items += 1;
-        }
+    client.run_frames_until_quiet(&mut session, QUIET, |s, frame| {
+        on_frame(frame);
+        s.handle_frame(frame, |_, _| {})
     })?;
-    Ok((client, session, items))
+    Ok((client, session))
 }
 
-fn connect(conn: &Conn) -> Result<(), String> {
-    let (client, session, items) = open(conn)?;
+fn connect(conn: &Conn, record: Option<&Path>) -> Result<(), String> {
+    let mut recorded = String::new();
+    let (client, session) = open(conn, |frame| {
+        if let Some(line) = record_line(frame) {
+            recorded += &line;
+            recorded.push('\n');
+        }
+    })?;
+    client.close();
     let s = session.slot().expect("pump returns Ok only once connected");
     println!("team {} slot {} game {:?}", s.team, s.slot, s.game);
-    println!("received items: {items}");
+    println!("received items: {}", session.items().len());
     println!(
         "checked locations: {}  missing: {}",
         s.checked.len(),
@@ -251,12 +173,37 @@ fn connect(conn: &Conn) -> Result<(), String> {
         .map(|o| o.keys().collect())
         .unwrap_or_default();
     println!("slot_data keys ({}): {keys:?}", keys.len());
-    client.close();
+    if let Some(path) = record {
+        let data = session
+            .datapackage(&s.game)
+            .ok_or("no data package for the slot's game")?;
+        write(path, &recorded)?;
+        write(
+            &path.with_file_name("datapackage.json"),
+            &json!({ &s.game: data }).to_string(),
+        )?;
+    }
     Ok(())
 }
 
+/// What `--record` keeps of a server frame: all but its `DataPackage` packets (`None` if nothing
+/// is left). Unchanged frames are kept byte for byte.
+fn record_line(frame: &str) -> Option<String> {
+    let packets: Vec<Value> = serde_json::from_str(frame).ok()?;
+    let is_dp = |p: &Value| p["cmd"] == "DataPackage";
+    if !packets.iter().any(is_dp) && !frame.contains('\n') {
+        return Some(frame.to_owned());
+    }
+    let kept: Vec<Value> = packets.into_iter().filter(|p| !is_dp(p)).collect();
+    (!kept.is_empty()).then(|| Value::Array(kept).to_string())
+}
+
+fn write(path: &Path, text: &str) -> Result<(), String> {
+    fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
 fn ds_set(conn: &Conn, sets: &[(String, i64)]) -> Result<(), String> {
-    let (mut client, mut session, _) = open(conn)?;
+    let (mut client, mut session) = open(conn, |_| {})?;
     let msgs: Vec<ClientMessage> = sets
         .iter()
         .map(|(k, v)| {
@@ -289,102 +236,6 @@ fn ds_set(conn: &Conn, sets: &[(String, i64)]) -> Result<(), String> {
         Some((k, _)) => Err(format!("no matching SetReply for {k}")),
         None => Ok(()),
     }
-}
-
-fn read(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))
-}
-
-fn write(path: &Path, text: &str) -> Result<(), String> {
-    fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
-}
-
-fn load(dir: &Path, variant: &Option<String>) -> Result<PackEngine, String> {
-    let mut pack = Pack::open(dir).map_err(|e| format!("open pack {}: {e}", dir.display()))?;
-    if let Some(v) = variant {
-        pack = pack.with_variant(v).map_err(|e| e.to_string())?;
-    }
-    PackEngine::load(pack).map_err(|e| format!("lua: {e}"))
-}
-
-fn dump(d: &Dump) -> Result<(), String> {
-    let engine = load(&d.pack, &d.variant)?;
-    match &d.source {
-        Source::Replay {
-            frames,
-            datapackage,
-            cache_dir: dir,
-        } => dump::replay(
-            &engine,
-            &read(frames)?,
-            &read(datapackage)?,
-            &cache_dir(dir)?,
-        )?,
-        Source::Live {
-            conn,
-            record,
-            record_datapackage,
-        } => {
-            let mut session = Session::new(
-                &conn.slot,
-                &conn.password,
-                &run_uuid(),
-                cache_dir(&conn.cache_dir)?,
-            );
-            let mut client = Client::connect(&conn.server)?;
-            let mut recorded = String::new();
-            client.run_frames_until_quiet(&mut session, DUMP_QUIET, |s, frame| {
-                if let Some(line) = dump::record_line(frame) {
-                    recorded.push_str(&line);
-                    recorded.push('\n');
-                }
-                dump::step(s, &engine, frame)
-            })?;
-            client.close();
-            if let Some(path) = record {
-                write(path, &recorded)?;
-            }
-            if let Some(path) = record_datapackage {
-                let dp = dump::slot_datapackage(&session)
-                    .ok_or("no data package for the slot's game")?;
-                write(path, &dp)?;
-            }
-        }
-    }
-    let out = dump::Dump::of(&engine)?;
-    eprintln!("API usage:\n{}", engine.api_usage());
-    for e in engine.errors() {
-        eprintln!("pack error: {e}");
-    }
-    println!("{}", out.to_json());
-    Ok(())
-}
-
-fn expected(log: &Path) -> Result<(), String> {
-    println!(
-        "{}",
-        dump::Dump::from_poptracker_log(&read(log)?)?.to_json()
-    );
-    Ok(())
-}
-
-fn ui_codes(dir: &Path, variant: &Option<String>) -> Result<(), String> {
-    let engine = load(dir, variant)?;
-    let (chunk, [sections, locations, pins]) = dump::ui_codes(&engine);
-    for e in engine.errors() {
-        eprintln!("pack error: {e}");
-    }
-    eprintln!("{sections} sections, {locations} locations, {pins} map locations");
-    print!("{chunk}");
-    Ok(())
-}
-
-fn expected_ui(log: &Path) -> Result<(), String> {
-    println!(
-        "{}",
-        dump::UiExpected::from_poptracker_log(&read(log)?)?.to_json()
-    );
-    Ok(())
 }
 
 fn now_ms() -> u64 {
@@ -580,12 +431,8 @@ fn main() -> ExitCode {
         }
     };
     let result = match &cmd {
-        Cmd::Connect(c) => connect(c),
+        Cmd::Connect(c, record) => connect(c, record.as_deref()),
         Cmd::DsSet(c, sets) => ds_set(c, sets),
-        Cmd::Dump(d) => dump(d),
-        Cmd::Expected(log) => expected(log),
-        Cmd::UiCodes(dir, variant) => ui_codes(dir, variant),
-        Cmd::ExpectedUi(log) => expected_ui(log),
         Cmd::Overview(c, mine, secs) => overview(c, mine, *secs),
     };
     match result {
@@ -600,6 +447,9 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+    use std::thread;
+    use tungstenite::Message;
 
     fn args(s: &str) -> Vec<String> {
         s.split_whitespace().map(String::from).collect()
@@ -617,18 +467,23 @@ mod tests {
     #[test]
     fn parses_connect_and_password_sources() {
         let a = args("connect --server localhost:38281 --slot Gravi_Emerald");
-        assert_eq!(parse_args(&a, None), Ok(Cmd::Connect(conn(""))));
+        assert_eq!(parse_args(&a, None), Ok(Cmd::Connect(conn(""), None)));
         assert_eq!(
             parse_args(&a, Some("env".into())),
-            Ok(Cmd::Connect(conn("env")))
+            Ok(Cmd::Connect(conn("env"), None))
         );
         let a = args("connect --password flag --server localhost:38281 --slot Gravi_Emerald");
         assert!(parse_args(&a, Some("env".into())).is_err());
         let a = args("connect --server localhost:38281 --slot Gravi_Emerald --cache-dir /x");
-        let Ok(Cmd::Connect(c)) = parse_args(&a, None) else {
+        let Ok(Cmd::Connect(c, None)) = parse_args(&a, None) else {
             panic!()
         };
         assert_eq!(c.cache_dir, Some(PathBuf::from("/x")));
+        let a = args("connect --server localhost:38281 --slot Gravi_Emerald --record x.jsonl");
+        assert_eq!(
+            parse_args(&a, None),
+            Ok(Cmd::Connect(conn(""), Some("x.jsonl".into())))
+        );
     }
 
     #[test]
@@ -658,23 +513,9 @@ mod tests {
             "frob --server h:1 --slot X",
             "connect --server h:1 --slot X --slot Y",
             "connect --server h:1 --slot X --pack /p",
-            "dump --server h:1 --slot X",
-            "dump --pack /p --slot X",
-            "dump --pack /p --server h:1 --slot X x",
-            "dump --pack /p --server h:1 --slot X --datapackage d",
-            "dump --pack /p --replay r",
-            "dump --pack /p --replay r --datapackage d --server h:1",
-            "dump --pack /p --replay r --datapackage d --record x",
-            "dump --replay r --datapackage d",
-            "expected",
-            "expected a b",
-            "expected a --server h:1",
-            "expected-ui",
-            "expected-ui a b",
-            "ui-codes",
-            "ui-codes --variant v",
-            "ui-codes --pack /p x",
-            "ui-codes --pack /p --server h:1",
+            "connect --server h:1 --slot X --record",
+            "ds-set --server h:1 --slot X k=1 --record x",
+            "overview --server h:1 --slot X --record x",
         ] {
             assert!(parse_args(&args(bad), None).is_err(), "{bad:?}");
         }
@@ -836,52 +677,96 @@ mod tests {
         assert!(sum.contains("reconnects 1"), "{sum}");
     }
 
+    /// One connection: `RoomInfo`, then `replies` to each packet by its `cmd`.
+    fn server(room_info: Value, replies: fn(&str) -> Value) -> String {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap().to_string();
+        thread::spawn(move || {
+            let mut ws = tungstenite::accept(listener.accept().unwrap().0).unwrap();
+            ws.send(Message::text(json!([room_info]).to_string()))
+                .unwrap();
+            while let Ok(Message::Text(t)) = ws.read() {
+                for packet in serde_json::from_str::<Vec<Value>>(&t).unwrap() {
+                    let reply = replies(packet["cmd"].as_str().unwrap());
+                    ws.send(Message::text(reply.to_string())).unwrap();
+                }
+            }
+        });
+        addr
+    }
+
     #[test]
-    fn parses_dump_live_and_replay_and_expected() {
-        let a = args(
-            "dump --pack /p --server localhost:38281 --slot Gravi_Emerald --record x.jsonl \
-             --record-datapackage dp.json",
-        );
+    fn a_recording_replays_the_connection_without_the_password() {
+        let room_info = json!({
+            "cmd": "RoomInfo", "password": true, "games": ["Clique", "Other"], "tags": ["AP"],
+            "version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+            "generator_version": {"major": 0, "minor": 6, "build": 8, "class": "Version"},
+            "permissions": {}, "hint_cost": 10, "location_check_points": 1,
+            "datapackage_checksums": {"Archipelago": "a1", "Clique": "c1", "Other": "e1"},
+            "seed_name": "1", "time": 1.5
+        });
+        let addr = server(room_info, |cmd| match cmd {
+            "GetDataPackage" => json!([{"cmd": "DataPackage", "data": {"games": {
+                "Archipelago": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "a1"},
+                "Clique": {"item_name_to_id": {"Button": 13}, "location_name_to_id": {"Press": 1},
+                    "checksum": "c1"},
+                "Other": {"item_name_to_id": {}, "location_name_to_id": {}, "checksum": "e1"}}}}]),
+            "Connect" => json!([
+                {"cmd": "Connected", "team": 0, "slot": 4,
+                    "players": [{"team": 0, "slot": 4, "alias": "Ann", "name": "Ann"}],
+                    "missing_locations": [2], "checked_locations": [1],
+                    "slot_info": {"4": {"name": "Ann", "game": "Clique", "type": 1}},
+                    "slot_data": {"z": 1, "a": 2}},
+                {"cmd": "ReceivedItems", "index": 0,
+                    "items": [{"item": 13, "location": 1, "player": 4, "flags": 1}]}
+            ]),
+            _ => panic!("{cmd}"),
+        });
+        let dir = std::env::temp_dir().join(format!("amethyst-dev-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let conn = Conn {
+            server: addr,
+            slot: "Ann".into(),
+            password: "s3cr3t".into(),
+            cache_dir: Some(dir.join("cache")),
+        };
+        connect(&conn, Some(&dir.join("start.jsonl"))).unwrap();
+        let frames = fs::read_to_string(dir.join("start.jsonl")).unwrap();
+        let package = fs::read_to_string(dir.join("datapackage.json")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(!frames.contains("s3cr3t"));
+        let cmds: Vec<Vec<Value>> = frames
+            .lines()
+            .map(|l| serde_json::from_str::<Vec<Value>>(l).unwrap())
+            .map(|packets| packets.iter().map(|p| p["cmd"].clone()).collect())
+            .collect();
+        assert_eq!(cmds, [vec!["RoomInfo"], vec!["Connected", "ReceivedItems"]]);
+        // Only the slot's own game.
         assert_eq!(
-            parse_args(&a, Some("env".into())),
-            Ok(Cmd::Dump(Dump {
-                pack: "/p".into(),
-                variant: None,
-                source: Source::Live {
-                    conn: conn("env"),
-                    record: Some("x.jsonl".into()),
-                    record_datapackage: Some("dp.json".into()),
-                },
-            }))
+            serde_json::from_str::<Value>(&package).unwrap(),
+            json!({"Clique": {"item_name_to_id": {"Button": 13},
+                "location_name_to_id": {"Press": 1}, "checksum": "c1"}})
         );
-        let a = args("dump --pack /p --variant alt --replay x.jsonl --datapackage dp.json");
+        let mut replay = Session::new("", "", "", &dir);
+        for line in frames.lines() {
+            replay.handle_frame(line, |_, _| {}).unwrap();
+        }
+        let slot = replay.slot().unwrap();
+        assert_eq!((slot.slot, slot.game.as_str()), (4, "Clique"));
+        assert_eq!(slot.slot_data.to_string(), r#"{"z":1,"a":2}"#);
+        assert_eq!(replay.items().len(), 1);
+    }
+
+    #[test]
+    fn record_line_drops_datapackage_packets_only() {
+        let room = r#"[{"cmd":"RoomInfo","time":1.25}]"#;
+        assert_eq!(record_line(room).as_deref(), Some(room));
+        assert_eq!(record_line(r#"[{"cmd":"DataPackage","data":{}}]"#), None);
         assert_eq!(
-            parse_args(&a, None),
-            Ok(Cmd::Dump(Dump {
-                pack: "/p".into(),
-                variant: Some("alt".into()),
-                source: Source::Replay {
-                    frames: "x.jsonl".into(),
-                    datapackage: "dp.json".into(),
-                    cache_dir: None,
-                },
-            }))
-        );
-        assert_eq!(
-            parse_args(&args("expected a.log"), None),
-            Ok(Cmd::Expected("a.log".into()))
-        );
-        assert_eq!(
-            parse_args(&args("expected-ui a.log"), None),
-            Ok(Cmd::ExpectedUi("a.log".into()))
-        );
-        assert_eq!(
-            parse_args(&args("ui-codes --pack /p --variant standard"), None),
-            Ok(Cmd::UiCodes("/p".into(), Some("standard".into())))
-        );
-        assert_eq!(
-            parse_args(&args("ui-codes --pack /p"), None),
-            Ok(Cmd::UiCodes("/p".into(), None))
+            record_line("[{\"cmd\":\"DataPackage\"},\n{\"cmd\":\"Bounced\"}]").as_deref(),
+            Some(r#"[{"cmd":"Bounced"}]"#)
         );
     }
 }

@@ -15,9 +15,9 @@ use serde_json::{Map, Value};
 
 use crate::ap::datapackage::GameNames;
 use crate::ap::slot::HintRow;
-use crate::room::{CLIENT_GOAL, CaughtUp, Goal, LogicView, PackId, SlotView, hint_key};
+use crate::logic::LogicId;
+use crate::room::{CLIENT_GOAL, CaughtUp, LogicView, SlotView, hint_key};
 use crate::settings::NotifyTypes;
-use crate::slots::Overrides;
 
 /// A remote name longer than this is cut.
 const VALUE_MAX_CHARS: usize = 80;
@@ -105,9 +105,8 @@ fn in_gap(noted_at: Option<Instant>, now: Instant) -> bool {
 struct Slot {
     /// Its hints. None until its first list is read.
     hints: Option<Arc<Vec<HintRow>>>,
-    /// Its logic. None until it is first caught up and quiet, and after a click made while a
-    /// replay was settling, or an unmute without a state to compare: the next quiet state is then
-    /// adopted.
+    /// Its logic. None until it is first caught up and quiet, and after an unmute without a state to
+    /// compare: the next quiet state is then adopted.
     logic: Option<Base>,
     /// Whether `hints` or `logic` is an earlier run's and was not compared yet, with no note about
     /// that time shown either.
@@ -115,8 +114,7 @@ struct Slot {
     logic_saved: bool,
     /// When it was first seen connected.
     connected_at: Option<Instant>,
-    /// The last caught-up logic seen: what is pending, while the slot is behind or once a click
-    /// has mixed with it.
+    /// The last caught-up logic seen: what is pending, while the slot is behind.
     last: Option<CaughtUp>,
     /// The types whose baseline can be compared. One that was off waits for a state of the
     /// baseline's connection, or for the next baseline, to be adopted from.
@@ -140,8 +138,6 @@ struct Base {
     /// The connection it comes from. None when that was in an earlier run, whose epochs count from
     /// the start too.
     epoch: Option<u64>,
-    /// See [`CaughtUp::manual`]: 0, as at the start of a run, for an earlier run's.
-    manual: u64,
     state: LogicBaseline,
 }
 
@@ -149,15 +145,13 @@ impl From<&CaughtUp> for Base {
     fn from(l: &CaughtUp) -> Base {
         Base {
             epoch: Some(l.epoch),
-            manual: l.manual,
             state: LogicBaseline {
-                pack: l.pack.clone(),
-                overrides: l.overrides.clone(),
+                id: l.id.clone(),
                 in_logic: Some(l.in_logic.clone()),
                 items: l.items.len(),
                 checked: l.checked,
                 stuck: l.stuck,
-                goal: l.goal,
+                goal: Some(l.goal),
             },
         }
     }
@@ -205,11 +199,7 @@ impl Slot {
             hints_saved: saved.hints.is_some(),
             logic_saved: saved.logic.is_some(),
             hints: (saved.hints).map(|hints| Arc::new(hints.into_iter().map(row).collect())),
-            logic: saved.logic.map(|state| Base {
-                epoch: None,
-                manual: 0,
-                state,
-            }),
+            logic: saved.logic.map(|state| Base { epoch: None, state }),
             last: None,
             comparable: NotifyTypes::default(),
             seen: v.clone(),
@@ -241,7 +231,7 @@ impl Slot {
 
 /// What a room's notifications last reported, or adopted silently, for the next run to compare with.
 /// The file `last_seen` saves holds it as it is, so its fields keep their names. It has nothing that
-/// only makes sense within a run (epochs, click counts), and nothing secret.
+/// only makes sense within a run (epochs), and nothing secret.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RoomBaseline {
     /// Each player's last known `ClientStatus`. A goal not reported yet leaves the one before it.
@@ -255,7 +245,8 @@ pub struct RoomBaseline {
 struct SlotBaseline {
     #[serde(skip_serializing_if = "Option::is_none")]
     hints: Option<BTreeSet<HintId>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Up to M5, `logic` had a pack's: such a key is ignored.
+    #[serde(rename = "apworld", skip_serializing_if = "Option::is_none")]
     logic: Option<LogicBaseline>,
 }
 
@@ -271,8 +262,7 @@ struct HintId {
 /// See [`CaughtUp`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct LogicBaseline {
-    pack: PackId,
-    overrides: Arc<Overrides>,
+    id: LogicId,
     /// None when it can't be compared, like `goal`. `stuck` is false then.
     #[serde(skip_serializing_if = "Option::is_none")]
     in_logic: Option<BTreeSet<i64>>,
@@ -281,7 +271,7 @@ struct LogicBaseline {
     checked: usize,
     stuck: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    goal: Option<Goal>,
+    goal: Option<bool>,
 }
 
 /// Compares a room's slots with the last state it reported. One per runner: it starts from what an
@@ -333,9 +323,9 @@ impl Notifier {
         }
     }
 
-    /// Whether, since the last call, something was reported (even if muted), a click, pin or reset
-    /// was adopted, a slot was unmuted, or a slot's first state was adopted (or dropped):
-    /// [`Self::baseline`] is then worth saving at once.
+    /// Whether, since the last call, something was reported (even if muted), a slot was unmuted, or
+    /// a slot's first state was adopted (or dropped): [`Self::baseline`] is then worth saving at
+    /// once.
     pub fn take_urgent(&mut self) -> bool {
         std::mem::take(&mut self.urgent)
     }
@@ -378,8 +368,7 @@ impl Notifier {
     /// note.
     ///
     /// Lines due within [`MIN_GAP`] of the slot's last note wait for it to end. A state without a
-    /// line is still adopted then. Only a click doesn't wait: what was pending before it could not
-    /// be told from what it opens later, and no server can click.
+    /// line is still adopted then.
     ///
     /// A muted slot follows the same rules without its note, so without a gap either. Unmuting it
     /// adopts at once what is pending, or the next quiet logic while there is none to compare.
@@ -436,20 +425,10 @@ impl Notifier {
             LogicView::CaughtUp(l) => Some(l),
             LogicView::Unavailable | LogicView::Behind => None,
         };
-        // A new pick is adopted at once, so that it is news if it comes into logic right after. Not
-        // during a replay, whose partial states say nothing about it.
-        if let (Some(base), Some(l)) = (&mut slot.logic, current)
-            && base.epoch == Some(l.epoch)
-            && base.state.goal.map(|g| g.location) != l.goal.map(|g| g.location)
-        {
-            base.state.goal = l.goal;
-        }
         let base = slot.logic.as_ref();
-        // A view after a click mixes the click with what was pending: use the last one before it.
-        let clicked = current.is_some_and(|l| base.is_some_and(|b| b.manual != l.manual));
         let same_connection =
             current.is_some_and(|l| base.is_some_and(|b| b.epoch == Some(l.epoch)));
-        let pending = current.filter(|_| !clicked).or(slot.last.as_ref());
+        let pending = current.or(slot.last.as_ref());
         let logic_lines = match (base, pending) {
             (Some(base), Some(pending)) => logic_lines(locale, on, v, &base.state, pending),
             _ => Vec::new(),
@@ -467,9 +446,8 @@ impl Notifier {
         let late = slot.connected_at.is_some_and(|t| now >= t + FIRST_WAIT);
         let known = !behind && (v.hints.is_some() || !types.hint);
         let waiting = (slot.hints_saved || slot.logic_saved) && !late && !(known && quiet);
-        let at_once = unmuted || (clicked && !logic_lines.is_empty());
-        let held = !at_once && !v.muted && in_gap(slot.noted_at, now);
-        let due = at_once
+        let held = !unmuted && !v.muted && in_gap(slot.noted_at, now);
+        let due = unmuted
             || (!waiting
                 && !held
                 && ((quiet && !behind)
@@ -484,8 +462,7 @@ impl Notifier {
                 base.epoch = Some(l.epoch);
             }
         }
-        let logic_due =
-            unmuted || (current.is_some() && (settled || clicked || (due && same_connection)));
+        let logic_due = unmuted || (current.is_some() && (settled || (due && same_connection)));
 
         let mut lines = Vec::new();
         // Whether a line is about what came before this run.
@@ -509,7 +486,7 @@ impl Notifier {
                     state.stuck = l.stuck;
                 }
                 if !on.goal_achievable {
-                    state.goal = l.goal;
+                    state.goal = Some(l.goal);
                 }
                 slot.comparable = types;
             }
@@ -534,7 +511,7 @@ impl Notifier {
             // The late part, if any, is not a second summary.
             (slot.hints_saved, slot.logic_saved) = (false, false);
         }
-        self.urgent |= !lines.is_empty() || clicked || unmuted || slot.known() != known_before;
+        self.urgent |= !lines.is_empty() || unmuted || slot.known() != known_before;
         if lines.is_empty() || v.muted || unmuted {
             return None;
         }
@@ -616,8 +593,8 @@ fn title(locale: Locale, title: &str, since: bool) -> String {
 }
 
 /// The lines of the types `on` about what `now` has that `before` had not: "No longer stuck", then
-/// the goal, then the new checks. None when the server lost progress in between, or when the pack or
-/// the overrides are not the same.
+/// the goal, then the new checks. None when the server lost progress in between, or when the logic
+/// comes from other versions or another YAML.
 fn logic_lines(
     locale: Locale,
     on: NotifyTypes,
@@ -629,23 +606,18 @@ fn logic_lines(
     let Some(items) = now.items.get(before.items..) else {
         return lines;
     };
-    if now.checked < before.checked || now.pack != before.pack || now.overrides != before.overrides
-    {
+    if now.checked < before.checked || now.id != before.id {
         return lines;
     }
     if on.unstuck && before.stuck && !now.in_logic.is_empty() {
         lines.push(text(locale, "notify_unstuck", &[]));
     }
-    // Another goal than before is not news.
-    if let (Some(was), Some(goal)) = (before.goal, now.goal)
-        && on.goal_achievable
-        && was.location == goal.location
-        && !was.in_logic
-        && goal.in_logic
+    if on.goal_achievable
+        && before.goal == Some(false)
+        && now.goal
         && view.goal_status != Some(CLIENT_GOAL)
     {
-        let name = view.names.location_name(goal.location);
-        lines.push(text(locale, "notify_goal_in_logic", &[("goal", &name)]));
+        lines.push(text(locale, "notify_goal_in_logic", &[]));
     }
     let Some(in_logic) = before.in_logic.as_ref().filter(|_| on.unlocked) else {
         return lines;
@@ -702,33 +674,6 @@ fn hint_line(
             "notify_hint_many",
             &[("count", &new.len().to_string())],
         )),
-    }
-}
-
-/// The location of the goal that `slot_data` gives a slot of `game`, for the goals checked against
-/// a pack and its game's data package. None for any other.
-pub fn known_goal(game: &str, slot_data: &Value) -> Option<&'static str> {
-    match game {
-        // Emerald pack 2.1.1, scripts/autotracking/setting_mapping.lua:3-11 (`goal`) and
-        // location_mapping.lua:177, 214 and 30. Goal 3, the Legendary Hunt, has no location.
-        "Pokemon Emerald" => match slot_data["goal"].as_i64()? {
-            0 => Some("Ever Grande City - Champion Wallace"),
-            1 => Some("Meteor Falls 1F - Rival Steven"),
-            2 => Some("Petalburg Gym - Leader Norman"),
-            _ => None,
-        },
-        // Platinum pack 2.2.1, items/settings.json:526-537 (stage 0 of `opt_goal`, which
-        // option_mapping.lua:25 sets from `goal`) and location_mapping.lua:946.
-        "Pokemon Platinum" => {
-            (slot_data["goal"] == 0).then_some("Pokemon League - Champion Cynthia")
-        }
-        // Celeste pack 2.1.3, scripts/autotracking/ap_mapping/slot_data_mapping.lua:4-17 and
-        // scripts/logic/item_locations.lua:166-169. With `lock_goal_area` off, the pack leaves the
-        // strawberries the goal needs out of its level (scripts/logic/logic.lua:94-97).
-        "Celeste (Open World)" => (slot_data["goal_area"] == "7a"
-            && slot_data["lock_goal_area"] == 1)
-            .then_some("The Summit A - Level Clear"),
-        _ => None,
     }
 }
 
@@ -817,7 +762,7 @@ mod tests {
         let ids = [("Potion", 13), ("Surf", 21), ("Cut", 22)];
         let game = GameData {
             item_name_to_id: ids.map(|(n, id)| (n.to_owned(), id)).into(),
-            location_name_to_id: [("Hall & Fame".to_owned(), HALL)].into(),
+            location_name_to_id: Default::default(),
             checksum: "c1".into(),
         };
         let mut cache = DataPackageCache::new("");
@@ -1173,7 +1118,6 @@ mod tests {
         assert_eq!(titles(run.after(1500, &v(&one, &one))), ["Bob"]);
     }
 
-    const HALL: i64 = 99;
     const POTION: i64 = 13;
     const SURF: i64 = 21;
     const CUT: i64 = 22;
@@ -1187,26 +1131,18 @@ mod tests {
             in_logic,
             items: Arc::new(items.to_vec()),
             checked: 10,
-            manual: 0,
-            goal: None,
-            pack: PackId {
-                uid: "pack".into(),
-                variant: "standard".into(),
-                version: "1.0".into(),
+            goal: false,
+            id: LogicId {
+                archipelago: "0.6.8".into(),
+                tracker: Some("0.3.9".into()),
+                world: "1.0".into(),
+                yaml: Some("d1".into()),
             },
-            overrides: Arc::default(),
         }
     }
 
-    /// `logic` with the Hall & Fame as the slot's goal.
-    fn with_goal(in_logic: bool, logic: CaughtUp) -> CaughtUp {
-        CaughtUp {
-            goal: Some(Goal {
-                location: HALL,
-                in_logic,
-            }),
-            ..logic
-        }
+    fn with_goal(goal: bool, logic: CaughtUp) -> CaughtUp {
+        CaughtUp { goal, ..logic }
     }
 
     /// Your slot Alice with this logic and these hints.
@@ -1389,7 +1325,7 @@ mod tests {
     fn changes_made_during_a_reconnect_give_one_note() {
         let mut run = run_from(&logic([], &[POTION]));
         assert_eq!(run.after(0, &behind()), []);
-        // The hints are read again before the pack catches up.
+        // The hints are read again before the logic catches up.
         let cave = [hint("Cave")];
         assert_eq!(run.after(60_000, &alice(LogicView::Behind, &cave)), []);
         assert_eq!(run.after(4000, &alice(LogicView::Behind, &cave)), []);
@@ -1449,74 +1385,6 @@ mod tests {
     }
 
     #[test]
-    fn a_click_gives_no_note() {
-        let mut run = run_from(&logic([], &[POTION]));
-        let mut l = logic([1, 2, 3], &[POTION]);
-        l.manual = 1;
-        assert_eq!(run.settle(&at(&l)), [], "a click");
-        l.in_logic.insert(4);
-        l.manual = 2;
-        assert_eq!(run.after(0, &at(&l)), []);
-        // Adopted at once: an item right after it is still reported.
-        l.in_logic.insert(5);
-        l.items = Arc::new(vec![POTION, SURF]);
-        assert_eq!(run.settle(&at(&l)), [alices("Surf → 1 new check")]);
-        l.in_logic.clear();
-        l.manual = 3;
-        assert_eq!(run.settle(&at(&l)), [], "a reset");
-    }
-
-    #[test]
-    fn a_click_reports_what_was_pending_before_it() {
-        // At once, or through a moment when the engine is behind.
-        for lag in [false, true] {
-            let mut run = run_from(&logic([1], &[]));
-            assert_eq!(run.after(0, &at(&logic([1, 2], &[SURF]))), []);
-            if lag {
-                assert_eq!(run.after(500, &behind()), []);
-            }
-            // The click opens 3 to 5, and closes what Surf opened.
-            let mut l = logic([1, 3, 4, 5], &[SURF]);
-            l.manual = 1;
-            assert_eq!(run.after(500, &at(&l)), [alices("Surf → 1 new check")]);
-            assert_eq!(run.settle(&at(&l)), []);
-        }
-    }
-
-    #[test]
-    fn a_click_leaves_a_pending_hint_to_its_own_window() {
-        let mut run = run_from(&logic([1], &[]));
-        let cave = [hint("Cave")];
-        let mut l = logic([1], &[]);
-        assert_eq!(
-            run.after(0, &alice(LogicView::CaughtUp(l.clone()), &cave)),
-            []
-        );
-        l.manual = 1;
-        l.in_logic.insert(2);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
-        let clicked = alice(LogicView::CaughtUp(l), &cave);
-        assert_eq!(run.after(500, &clicked), []);
-        assert_eq!(run.settle(&clicked), [alices(body)]);
-    }
-
-    #[test]
-    fn a_click_during_a_reconnect_gives_no_note() {
-        let mut run = run_from(&logic([1], &[POTION, SURF]));
-        assert_eq!(run.after(0, &behind()), []);
-        // The replay is seen halfway, with the click already in.
-        let replay = |in_logic: &[i64], items: &[i64]| CaughtUp {
-            epoch: 2,
-            manual: 1,
-            ..logic(in_logic.iter().copied(), items)
-        };
-        assert_eq!(run.after(5000, &at(&replay(&[], &[]))), []);
-        let done = replay(&[1, 2, 3], &[POTION, SURF]);
-        assert_eq!(run.settle(&at(&done)), []);
-        assert_eq!(run.settle(&at(&done)), []);
-    }
-
-    #[test]
     fn a_server_that_lost_progress_gives_no_note() {
         let before = logic([5], &[POTION, SURF]);
         let mut fewer_items = logic([1, 2], &[POTION]);
@@ -1535,41 +1403,29 @@ mod tests {
 
     #[test]
     fn a_goal_that_comes_into_logic_gives_one_line_after_no_longer_stuck() {
-        let amp = if cfg!(target_os = "linux") {
-            "&amp;"
-        } else {
-            "&"
-        };
         for (locale, body) in [
             (
                 Locale::En,
-                format!("No longer stuck\nGoal in logic: Hall {amp} Fame\nSurf → 2 new checks"),
+                "No longer stuck\nGoal in logic\nSurf → 2 new checks",
             ),
             (
                 Locale::Fr,
-                format!(
-                    "N'est plus bloqué\nObjectif en logique : Hall {amp} Fame\n\
-                     Surf → 2 nouvelles vérifications"
-                ),
+                "N'est plus bloqué\nObjectif en logique\nSurf → 2 nouvelles vérifications",
             ),
         ] {
             let mut run = Run::new(locale);
             assert_eq!(run.settle(&at(&with_goal(false, logic([], &[])))), []);
             let after = at(&with_goal(true, logic([1, 2], &[SURF])));
-            assert_eq!(run.settle(&after), [alices(&body)]);
+            assert_eq!(run.settle(&after), [alices(body)]);
             assert_eq!(run.settle(&after), [], "reported once");
         }
     }
 
-    /// The goal is not one of the slot's locations here: nothing else changes with it.
     #[test]
-    fn a_goal_outside_the_slots_locations_is_reported_alone() {
+    fn a_goal_that_opens_no_check_is_reported_alone() {
         let mut run = run_from(&with_goal(false, logic([1], &[])));
         let after = at(&with_goal(true, logic([1], &[SURF])));
-        let [note] = &run.settle(&after)[..] else {
-            panic!("not one note");
-        };
-        assert!(note.body.starts_with("Goal in logic: ") && !note.body.contains('\n'));
+        assert_eq!(run.settle(&after), [alices("Goal in logic")]);
     }
 
     #[test]
@@ -1579,24 +1435,29 @@ mod tests {
         let mut run = run_from(&on);
         assert_eq!(run.settle(&at(&on)), [], "in logic at first connect");
         assert_eq!(run.settle(&at(&off)), [], "out of logic again");
+    }
 
-        let mut clicked = on.clone();
-        clicked.manual = 1;
-        assert_eq!(run_from(&off).settle(&at(&clicked)), [], "a click");
+    /// Its logic can fail, or load again, on the same connection.
+    #[test]
+    fn a_slot_that_recovers_is_compared_with_its_logic_from_before() {
+        let (before, after) = every_line(1);
+        let cave = [hint("Cave")];
+        for gone in [LogicView::Unavailable, LogicView::Behind] {
+            let gone = alice(gone, &cave);
+            let mut run = run_from(&before);
+            assert_eq!(run.after(0, &gone), []);
+            assert_eq!(types_of(&run.after(60_000, &gone)), ["hint"]);
+            run.now += MIN_GAP;
+            assert_eq!(types_of(&run.settle(&after)), all_but("hint"));
+            assert_eq!(run.settle(&gone), []);
+            assert_eq!(run.settle(&after), [], "reported once");
 
-        let other = CaughtUp {
-            goal: Some(Goal {
-                location: 98,
-                in_logic: false,
-            }),
-            ..on.clone()
-        };
-        assert_eq!(run_from(&other).settle(&at(&on)), [], "another goal");
-        assert_eq!(
-            run_from(&logic([1], &[])).settle(&at(&on)),
-            [],
-            "a goal known only now"
-        );
+            // It had none before: whatever it has now is not news.
+            let mut run = Run::new(Locale::En);
+            assert_eq!(run.after(0, &gone), []);
+            assert_eq!(run.after(60_000, &gone), []);
+            assert_eq!(run.settle(&after), []);
+        }
     }
 
     #[test]
@@ -1609,79 +1470,6 @@ mod tests {
         let mut run = Run::new(Locale::En);
         assert_eq!(run.settle(&done(&with_goal(false, logic([1], &[])))), []);
         assert_eq!(run.settle(&done(&with_goal(true, logic([1], &[])))), []);
-    }
-
-    /// `logic` with `location` picked as the slot's goal.
-    fn picked(location: i64, in_logic: bool, logic: &CaughtUp) -> CaughtUp {
-        CaughtUp {
-            goal: Some(Goal { location, in_logic }),
-            ..logic.clone()
-        }
-    }
-
-    fn is_goal_line(notes: &[Note]) -> bool {
-        matches!(notes, [n] if n.body.starts_with("Goal in logic: ") && !n.body.contains('\n'))
-    }
-
-    #[test]
-    fn picking_a_goal_already_in_logic_gives_no_note() {
-        let l = logic([1], &[]);
-        for before in [l.clone(), picked(HALL, false, &l), picked(HALL, true, &l)] {
-            let on = picked(98, true, &l);
-            // Caught up.
-            let mut run = run_from(&before);
-            assert_eq!(run.settle(&at(&on)), []);
-            assert_eq!(run.settle(&at(&before)), [], "the pick cleared");
-
-            // While the engine is behind.
-            let mut run = run_from(&before);
-            assert_eq!(run.after(0, &behind()), []);
-            assert_eq!(run.settle(&at(&on)), []);
-
-            // While offline: the replay goes through a state without it.
-            let mut run = run_from(&before);
-            assert_eq!(run.after(0, &behind()), []);
-            let replay = |l| CaughtUp { epoch: 2, ..l };
-            let halfway = replay(picked(98, false, &logic([], &[])));
-            assert_eq!(run.after(5000, &at(&halfway)), []);
-            assert_eq!(run.settle(&at(&replay(on))), []);
-        }
-    }
-
-    #[test]
-    fn picking_a_goal_keeps_the_other_pending_lines() {
-        for lag in [false, true] {
-            let mut run = run_from(&with_goal(false, logic([], &[])));
-            // Surf opens 1 and the known goal. The new pick is already in logic.
-            let opened = logic([1], &[SURF]);
-            let cave = [hint("Cave")];
-            let v = |goal: CaughtUp| alice(LogicView::CaughtUp(goal), &cave);
-            assert_eq!(run.after(0, &v(picked(HALL, true, &opened))), []);
-            if lag {
-                assert_eq!(run.after(500, &alice(LogicView::Behind, &cave)), []);
-            }
-            let body = "No longer stuck\nSurf → 1 new check\n\
-                        New hint: Alice's Potion is at Cave in Bob's world";
-            assert_eq!(
-                run.settle(&v(picked(98, true, &opened))),
-                [alices(body)],
-                "lag: {lag}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_picked_goal_that_comes_into_logic_later_is_reported() {
-        let l = logic([1], &[]);
-        for before in [l.clone(), picked(HALL, true, &l)] {
-            for wait in [250, 60_000] {
-                let mut run = run_from(&before);
-                assert_eq!(run.after(0, &at(&picked(98, false, &l))), []);
-                assert_eq!(run.after(wait, &at(&picked(98, false, &l))), []);
-                let notes = run.settle(&at(&picked(98, true, &l)));
-                assert!(is_goal_line(&notes), "{wait} ms after the pick: {notes:?}");
-            }
-        }
     }
 
     /// `views`, the slot `name` silenced.
@@ -2024,22 +1812,6 @@ mod tests {
     }
 
     #[test]
-    fn a_click_right_after_a_type_is_turned_on_keeps_the_other_lines_only() {
-        let (before, after) = every_line(1);
-        let mut run = run_from(&before);
-        run.types = without(&["unlocked"]);
-        assert_eq!(run.after(0, &after), []);
-        run.types = without(&[]);
-        let mut clicked = after.clone();
-        if let LogicView::CaughtUp(l) = &mut clicked[0].logic {
-            l.manual = 1;
-            l.in_logic.insert(2);
-        }
-        assert_eq!(types_of(&run.after(500, &clicked)), all_but("unlocked"));
-        assert_eq!(run.settle(&clicked), []);
-    }
-
-    #[test]
     fn an_uneventful_reconnect_does_not_report_the_goal_again() {
         let mut run = run_from(&with_goal(true, logic([1], &[SURF])));
         assert_eq!(run.after(0, &behind()), []);
@@ -2051,8 +1823,8 @@ mod tests {
     }
 
     impl Run {
-        /// The app closes, then starts again on the baseline as saved. Epochs and clicks are
-        /// counted from the start again.
+        /// The app closes, then starts again on the baseline as saved. Epochs are counted
+        /// from the start again.
         fn restart(&self) -> Run {
             let saved = serde_json::to_string(&self.notifier.baseline()).unwrap();
             Run {
@@ -2090,7 +1862,7 @@ mod tests {
             run.locale = locale;
             assert_eq!(run.after(0, &offline()), []);
             assert_eq!(run.after(300_000, &offline()), [], "a server that is down");
-            // The pack loads slowly.
+            // The logic loads slowly.
             for ms in [1000, 10_000, 30_000] {
                 assert_eq!(run.after(ms, &alice(LogicView::Behind, &cave)), []);
             }
@@ -2140,60 +1912,145 @@ mod tests {
         }
     }
 
+    /// Every way in which a slot's logic can come from something else than `logic`'s.
+    fn other_ids() -> [LogicId; 6] {
+        let LogicView::CaughtUp(l) = every_line(1).1[0].logic.clone() else {
+            unreachable!()
+        };
+        let mut ids = [(); 6].map(|()| l.id.clone());
+        ids[0].archipelago = "0.6.9".into();
+        ids[1].tracker = Some("0.4.0".into());
+        ids[2].world = "1.1".into();
+        ids[3].world = String::new();
+        ids[4].yaml = Some("d2".into());
+        ids[5].yaml = None;
+        ids
+    }
+
     #[test]
-    fn another_pack_or_other_overrides_silence_the_logic_only() {
-        type Change = fn(&mut CaughtUp);
-        let changes: [Change; 4] = [
-            |l| l.pack.uid = "other".into(),
-            |l| l.pack.variant = "other".into(),
-            |l| l.pack.version = String::new(),
-            |l| {
-                l.overrides = Arc::new(Overrides {
-                    sections: [("Cave/A".to_owned(), 1)].into(),
-                    ..Default::default()
-                });
-            },
-        ];
-        let (before, after) = every_line(1);
-        for change in changes {
-            let mut now = after.clone();
-            let LogicView::CaughtUp(l) = &mut now[0].logic else {
-                unreachable!()
+    fn another_version_or_yaml_silences_the_logic_of_its_slot_only() {
+        let (before, [after]) = every_line(1);
+        // Alice's and Bob's views, Bob's logic always from the same versions.
+        let both = |alice: &SlotView, bob: &SlotView| {
+            let bob = SlotView {
+                name: "Bob".into(),
+                ..bob.clone()
             };
-            change(l);
-            let mut run = run_from(&before).restart();
-            let notes = run.settle(&now);
-            assert_eq!(types_of(&notes), ["hint"]);
-            // The next change is compared with the new state, in the next run too.
-            let mut run = run.restart();
-            let LogicView::CaughtUp(l) = &mut now[0].logic else {
-                unreachable!()
+            [alice.clone(), bob]
+        };
+        let [quiet] = at(&before);
+        for id in other_ids() {
+            for next_launch in [false, true] {
+                let mut now = after.clone();
+                let LogicView::CaughtUp(l) = &mut now.logic else {
+                    unreachable!()
+                };
+                l.id = id.clone();
+                let mut run = Run::new(Locale::En);
+                assert_eq!(run.settle(&both(&quiet, &quiet)), []);
+                if next_launch {
+                    run = run.restart();
+                }
+                let notes = run.settle(&both(&now, &after));
+                assert_eq!(types_of(&notes[..1]), ["hint"], "{id:?}");
+                assert_eq!(types_of(&notes[1..]), TYPES, "{id:?}");
+                // The next change is compared with the new state, in the next run too.
+                let LogicView::CaughtUp(l) = &mut now.logic else {
+                    unreachable!()
+                };
+                l.in_logic.insert(9);
+                let mut next = run.restart();
+                let more = both(&now, &after);
+                assert_eq!(next.settle(&more), [since("Alice", "1 new check")]);
+                assert_eq!(run.settle(&more), [alices("1 new check")]);
+            }
+        }
+    }
+
+    /// The new logic goes through partial states, or changes before it is adopted.
+    #[test]
+    fn a_logic_from_another_version_is_adopted_once_quiet() {
+        let (before, _) = every_line(1);
+        for id in other_ids() {
+            let with = |l: CaughtUp| {
+                at(&CaughtUp {
+                    id: id.clone(),
+                    ..l
+                })
             };
-            l.in_logic.insert(9);
-            assert_eq!(run.settle(&now), [since("Alice", "1 new check")]);
+            let mut run = run_from(&before);
+            assert_eq!(run.after(0, &with(logic([1], &[]))), []);
+            assert_eq!(run.after(1000, &with(logic([1, 2], &[SURF]))), []);
+            let all = with_goal(true, logic([1, 2, 3], &[SURF, CUT]));
+            assert_eq!(run.settle(&with(all.clone())), []);
+            let more = CaughtUp {
+                in_logic: [1, 2, 3, 4].into(),
+                ..all
+            };
+            assert_eq!(run.settle(&with(more)), [alices("1 new check")]);
         }
     }
 
     #[test]
-    fn packs_without_a_version_are_the_same_pack() {
-        let unversioned = |mut l: CaughtUp| {
-            l.pack.version.clear();
-            l
+    fn a_world_without_a_version_or_a_yaml_is_compared_with_itself() {
+        let bare = |mut l: CaughtUp| {
+            (l.id.world, l.id.yaml) = (String::new(), None);
+            at(&l)
         };
-        let mut run = run_from(&unversioned(logic([1], &[]))).restart();
+        let mut run = Run::new(Locale::En);
+        assert_eq!(run.settle(&bare(logic([1], &[]))), []);
         assert_eq!(
-            run.settle(&at(&unversioned(logic([1, 2], &[])))),
+            run.restart().settle(&bare(logic([1, 2], &[]))),
             [since("Alice", "1 new check")]
         );
     }
 
+    /// The packs of M5 and the apworlds don't agree on what is in logic.
     #[test]
-    fn another_goal_silences_the_goal_line_only() {
-        let (before, _) = every_line(1);
-        let now = picked(98, true, &logic([1], &[SURF]));
-        let mut run = run_from(&before).restart();
-        let notes = run.settle(&alice(LogicView::CaughtUp(now), &[hint("Cave")]));
-        assert_eq!(types_of(&notes), all_but("goal_achievable"));
+    fn a_state_saved_by_m5_has_its_goals_and_hints_compared_but_not_its_logic() {
+        let m5 = json!({
+            "goals": {"Alice": 20, "Bob": 20},
+            "slots": {"Alice": {
+                "hints": [{
+                    "receiving": "Alice", "item": "Potion",
+                    "finding": "Bob", "location": "Cave",
+                }],
+                "logic": {
+                    "pack": {"uid": "pack", "variant": "standard", "version": "1.0"},
+                    "in_logic": [],
+                    "items": 0,
+                    "checked": 0,
+                    "stuck": true,
+                    "goal": {"location": 99, "in_logic": false},
+                },
+            }},
+        });
+        let [_, bob] = <[_; 2]>::try_from(views(&[("Alice", None), ("Bob", Some(30))])).unwrap();
+        let l = with_goal(true, logic([1, 2], &[SURF]));
+        let now = |l: &CaughtUp, hints: &[HintRow]| {
+            let [alice] = alice(LogicView::CaughtUp(l.clone()), hints);
+            [alice, bob.clone()]
+        };
+        let start = || Run {
+            notifier: Notifier::new(Some(serde_json::from_value(m5.clone()).unwrap())),
+            ..Run::new(Locale::En)
+        };
+        let goal = || since("Goal reached", "Bob");
+        assert_eq!(
+            start().settle(&now(&l, &[hint("Cave")])),
+            [goal()],
+            "nothing about the logic"
+        );
+
+        let mut run = start();
+        let body = "New hint: Alice's Potion is at Lab in Bob's world";
+        let hints = [hint("Cave"), hint("Lab")];
+        assert_eq!(run.settle(&now(&l, &hints)), [since("Alice", body), goal()]);
+        let more = CaughtUp {
+            in_logic: [1, 2, 3].into(),
+            ..l
+        };
+        assert_eq!(run.settle(&now(&more, &hints)), [alices("1 new check")]);
     }
 
     #[test]
@@ -2309,7 +2166,7 @@ mod tests {
         assert_eq!(run.after(0, &offline()), []);
         assert_eq!(run.settle(&after), [], "unmuted");
 
-        // Unmuted while the pack loads: what comes next is about this run.
+        // Unmuted while the logic loads: what comes next is about this run.
         let mut run = run_from(&before).restart();
         let read = |hints: &[HintRow]| alice(LogicView::Behind, hints);
         assert_eq!(run.after(0, &mute("Alice", read(&[]))), []);
@@ -2400,9 +2257,9 @@ mod tests {
         );
     }
 
-    /// Without its pack, a slot sums up its hints, and keeps the logic for a run that has it.
+    /// Without logic, a slot sums up its hints, and keeps the saved one for a run that has it.
     #[test]
-    fn a_pack_that_fails_in_a_new_run_leaves_the_logic_to_a_later_one() {
+    fn logic_that_fails_in_a_new_run_is_left_to_a_later_one() {
         let (before, after) = every_line(1);
         let failed = alice(LogicView::Unavailable, &[hint("Cave")]);
         let mut run = run_from(&before).restart();
@@ -2421,55 +2278,6 @@ mod tests {
         assert_eq!(run.settle(&offline()), []);
         assert_eq!(run.notifier.baseline(), saved);
         assert_eq!(types_of(&run.restart().settle(&after)), TYPES);
-    }
-
-    #[test]
-    fn a_click_before_the_first_report_adopts_the_logic() {
-        // As many clicks as in the run that was saved, or not.
-        for (saved, manual) in [(0, 1), (1, 1), (2, 1)] {
-            let before = CaughtUp {
-                manual: saved,
-                ..logic([1], &[])
-            };
-            let mut run = run_from(&before).restart();
-            assert_eq!(run.after(0, &behind()), []);
-            let clicked = CaughtUp {
-                manual,
-                ..logic([1, 2, 3], &[SURF])
-            };
-            assert_eq!(run.settle(&at(&clicked)), [], "{saved} then {manual}");
-            let mut next = clicked;
-            next.in_logic.insert(4);
-            assert_eq!(run.settle(&at(&next)), [alices("1 new check")]);
-        }
-        // Halfway through the first replay, on a connection numbered like the saved one.
-        let mut run = run_from(&logic([1], &[POTION, SURF])).restart();
-        let replay = |in_logic: &[i64], items: &[i64]| CaughtUp {
-            manual: 1,
-            ..logic(in_logic.iter().copied(), items)
-        };
-        assert_eq!(run.after(0, &at(&replay(&[], &[]))), []);
-        let done = replay(&[1, 2, 3], &[POTION, SURF]);
-        assert_eq!(run.settle(&at(&done)), []);
-
-        // What was seen before the click is reported at once.
-        let mut run = run_from(&logic([1], &[])).restart();
-        assert_eq!(run.after(0, &at(&logic([1, 2], &[SURF]))), []);
-        let mut clicked = logic([1, 2, 3], &[SURF]);
-        clicked.manual = 1;
-        let body = "Surf → 1 new check";
-        assert_eq!(run.after(500, &at(&clicked)), [since("Alice", body)]);
-        assert_eq!(run.settle(&at(&clicked)), []);
-
-        // Clicks of the last run are none of this one's.
-        let before = CaughtUp {
-            manual: 3,
-            ..logic([1], &[])
-        };
-        assert_eq!(
-            run_from(&before).restart().settle(&at(&logic([1, 2], &[]))),
-            [since("Alice", "1 new check")]
-        );
     }
 
     /// The first connection of each run has the same number.
@@ -2507,7 +2315,7 @@ mod tests {
     }
 
     #[test]
-    fn a_report_or_a_click_makes_the_baseline_urgent_to_save() {
+    fn a_report_makes_the_baseline_urgent_to_save() {
         let (before, after) = every_line(1);
         for muted in [false, true] {
             let mut run = run_from(&before);
@@ -2520,17 +2328,6 @@ mod tests {
             assert!(run.notifier.take_urgent(), "muted: {muted}");
             assert!(!run.notifier.take_urgent(), "once");
         }
-        let mut run = run_from(&before);
-        run.notifier.take_urgent();
-        let clicked = CaughtUp {
-            manual: 1,
-            ..before.clone()
-        };
-        run.after(0, &at(&clicked));
-        assert!(run.notifier.take_urgent(), "a click");
-        run.settle(&at(&clicked));
-        assert!(!run.notifier.take_urgent());
-
         let goals = |status| views(&[("Alice", Some(status))]);
         let mut run = Run::new(Locale::En);
         run.settle(&goals(20));
@@ -2554,10 +2351,10 @@ mod tests {
         run.settle(&at(&logic([1], &[SURF])));
         assert!(!run.notifier.take_urgent(), "an item that opens nothing");
 
-        // Another pack than the last run's is adopted silently.
+        // The logic of another version than the last run's is adopted silently.
         let mut run = run.restart();
         let mut other = before.clone();
-        other.pack.variant = "other".into();
+        other.id.world = "1.1".into();
         assert_eq!(run.settle(&at(&other)), []);
         assert!(run.notifier.take_urgent(), "the first logic of a run");
 
@@ -2716,44 +2513,6 @@ mod tests {
         }
     }
 
-    /// Only you can click, so a server can't use this to show more notes.
-    #[test]
-    fn a_click_within_10_s_of_a_note_reports_at_once_what_was_pending() {
-        let mut run = just_noted();
-        let mut l = with_goal(false, logic([1, 2, 3], &[SURF]));
-        assert_eq!(run.after(1000, &at(&l)), []);
-        assert_eq!(run.after(3000, &at(&l)), []);
-        l.manual = 1;
-        l.in_logic.insert(4);
-        assert_eq!(run.after(250, &at(&l)), [alices("Surf → 1 new check")]);
-        // What comes after the click is news, 10 s after that note.
-        l.in_logic.insert(5);
-        assert_eq!(run.after(250, &at(&l)), []);
-        assert_eq!(run.after(9749, &at(&l)), []);
-        assert_eq!(run.after(1, &at(&l)), [alices("1 new check")]);
-
-        // With nothing pending, the click is adopted and shows nothing.
-        let mut run = just_noted();
-        let mut l = with_goal(false, logic([1, 2, 3], &[]));
-        l.manual = 1;
-        assert_eq!(run.after(250, &at(&l)), []);
-        assert!(!run.notifier.is_pending());
-        assert_eq!(run.after(20_000, &at(&l)), []);
-    }
-
-    #[test]
-    fn a_goal_picked_within_10_s_of_a_note_is_reported_only_if_it_comes_into_logic_later() {
-        let l = logic([1, 2], &[]);
-        for at_once in [true, false] {
-            let mut run = just_noted();
-            assert_eq!(run.after(1000, &at(&picked(98, at_once, &l))), []);
-            assert_eq!(run.after(1000, &at(&picked(98, true, &l))), []);
-            assert_eq!(run.after(7999, &at(&picked(98, true, &l))), []);
-            let notes = run.after(1, &at(&picked(98, true, &l)));
-            assert_eq!(is_goal_line(&notes), !at_once, "{notes:?}");
-        }
-    }
-
     #[test]
     fn muting_and_unmuting_within_10_s_of_a_note_drops_what_was_pending() {
         // Unmuted at once, or once quiet.
@@ -2819,26 +2578,16 @@ mod tests {
         assert_eq!(run.after(1999, &at(&done)), []);
         assert_eq!(run.after(1, &at(&done)), [alices("Surf → 1 new check")]);
 
-        // Once quiet, it is a connection like any other for a pick or a click.
-        let reconnected = || {
-            let mut run = just_noted();
-            assert_eq!(run.after(250, &behind()), []);
-            assert_eq!(run.after(250, &at(&done)), []);
-            assert_eq!(run.after(2000, &at(&done)), []);
-            run
-        };
-        let mut run = reconnected();
-        assert_eq!(run.after(250, &at(&picked(98, false, &done))), []);
-        assert_eq!(run.after(250, &at(&picked(98, true, &done))), []);
-        let notes = run.after(7000, &at(&picked(98, true, &done)));
-        assert!(notes[0].body.starts_with("Goal in logic: "), "{notes:?}");
-        let mut run = reconnected();
-        let mut l = done.clone();
-        l.manual = 1;
-        assert_eq!(run.after(250, &at(&l)), [alices("Surf → 1 new check")]);
-        l.in_logic.insert(4);
-        assert_eq!(run.after(250, &at(&l)), []);
-        assert_eq!(run.after(10_000, &at(&l)), [alices("1 new check")]);
+        // Once quiet, it is a connection like any other: a line waits 10 s at most, whatever comes.
+        let mut run = just_noted();
+        assert_eq!(run.after(250, &behind()), []);
+        assert_eq!(run.after(250, &at(&done)), []);
+        assert_eq!(run.after(2000, &at(&done)), []);
+        let done = at(&with_goal(true, done));
+        assert_eq!(run.after(7500, &done), [], "not quiet yet");
+        assert_eq!(run.after(499, &done), []);
+        let body = "Goal in logic\nSurf → 1 new check";
+        assert_eq!(run.after(1, &done), [alices(body)]);
     }
 
     /// The hints can come so late that this run already had a note.
@@ -2912,12 +2661,7 @@ mod tests {
     /// A file format: a change here needs a new version of the file.
     #[test]
     fn a_baseline_is_saved_as_this_json() {
-        let mut l = with_goal(true, logic([2, 7], &[POTION, SURF]));
-        l.manual = 4;
-        l.overrides = Arc::new(Overrides {
-            sections: [("Cave/A".to_owned(), 1)].into(),
-            ..Default::default()
-        });
+        let l = with_goal(true, logic([2, 7], &[POTION, SURF]));
         let mut run = Run::new(Locale::En);
         run.settle(&alice(LogicView::CaughtUp(l), &[hint("Cave")]));
         let saved = run.notifier.baseline();
@@ -2928,14 +2672,15 @@ mod tests {
                     "receiving": "Alice", "item": "Potion",
                     "finding": "Bob", "location": "Cave",
                 }],
-                "logic": {
-                    "pack": {"uid": "pack", "variant": "standard", "version": "1.0"},
-                    "overrides": {"sections": {"Cave/A": 1}},
+                "apworld": {
+                    "id": {
+                        "archipelago": "0.6.8", "tracker": "0.3.9", "world": "1.0", "yaml": "d1",
+                    },
                     "in_logic": [2, 7],
                     "items": 2,
                     "checked": 10,
                     "stuck": false,
-                    "goal": {"location": HALL, "in_logic": true},
+                    "goal": true,
                 },
             }},
         });
@@ -2948,66 +2693,6 @@ mod tests {
             serde_json::to_value(run.notifier.baseline()).unwrap(),
             json!({"goals": {}, "slots": {"Alice": {}}})
         );
-    }
-
-    #[test]
-    fn a_goal_is_known_only_from_the_values_seen_in_the_packs() {
-        let (emerald, platinum) = ("Pokemon Emerald", "Pokemon Platinum");
-        let celeste = "Celeste (Open World)";
-        for (game, slot_data, goal) in [
-            (
-                emerald,
-                json!({"goal": 1}),
-                Some("Meteor Falls 1F - Rival Steven"),
-            ),
-            (
-                emerald,
-                json!({"goal": 2}),
-                Some("Petalburg Gym - Leader Norman"),
-            ),
-            (emerald, json!({"goal": 3}), None),
-            (emerald, json!({"goal": -1}), None),
-            (emerald, json!({"goal": "0"}), None),
-            (emerald, json!({}), None),
-            (emerald, Value::Null, None),
-            (emerald, json!([0]), None),
-            (platinum, json!({"goal": 1}), None),
-            (
-                celeste,
-                json!({"goal_area": "7a", "lock_goal_area": 0}),
-                None,
-            ),
-            (celeste, json!({"goal_area": "7a"}), None),
-            (
-                celeste,
-                json!({"goal_area": "9a", "lock_goal_area": 1}),
-                None,
-            ),
-            ("Pokemon FireRed and LeafGreen", json!({"goal": 0}), None),
-        ] {
-            assert_eq!(known_goal(game, &slot_data), goal, "{game} {slot_data}");
-        }
-    }
-
-    /// `tests/parity_emerald.rs` checks the same levels against PopTracker's.
-    #[test]
-    #[ignore = "needs AMETHYST_EMERALD_PACK"]
-    fn emeralds_goal_comes_into_logic_between_mid_and_near_goal() {
-        use crate::engine::PackEngine;
-        use crate::pack::{Pack, rules::AccessibilityLevel};
-        let pack = std::env::var_os("AMETHYST_EMERALD_PACK").expect("set AMETHYST_EMERALD_PACK");
-        let fixtures =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/emerald");
-        let read = |file: &str| std::fs::read_to_string(fixtures.join(file)).unwrap();
-        for (point, in_logic) in [("mid", false), ("near_goal", true)] {
-            let goal = crate::ap::slot::tests::recorded("emerald", point).goal;
-            let engine = PackEngine::load(Pack::open(pack.as_ref()).unwrap()).unwrap();
-            let frames = read(&format!("{point}.jsonl"));
-            crate::dump::replay(&engine, &frames, &read("datapackage.json"), "".as_ref()).unwrap();
-            engine.settle();
-            let level = crate::logic::location_levels(&engine).unwrap().0[&goal.unwrap()];
-            assert_eq!(level == AccessibilityLevel::Normal, in_logic, "{point}");
-        }
     }
 
     #[test]

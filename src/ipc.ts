@@ -1,7 +1,7 @@
 // IPC contract with the Rust side (src-tauri/src/{rooms,room}.rs, ap/slot.rs).
 // Fields are snake_case and enums are serde-tagged `{kind, detail}`, exactly as Rust serialises them.
 // Commands: https://v2.tauri.app/develop/calling-rust/  Events: https://v2.tauri.app/develop/calling-frontend/
-import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { z } from "zod";
 
@@ -52,6 +52,39 @@ export const SaveError = z.discriminatedUnion("kind", [
 ]);
 export type SaveError = z.infer<typeof SaveError>;
 
+/** The user's Archipelago and what it still needs for logic (archipelago.rs `Setup`). */
+export const LogicSetup = z.object({
+	path: z.string(),
+	version: z.string().nullable(),
+	/** False: it was only found. Nothing runs it before `setUpHelper` or `chooseArchipelago`. */
+	chosen: z.boolean(),
+	/** Its folder for added apworlds, where `setUpHelper` writes. */
+	worlds: z.string(),
+	helper: z.enum(["Missing", "Outdated", "Ready"]),
+	/** Universal Tracker is installed. */
+	tracker: z.boolean(),
+});
+export type LogicSetup = z.infer<typeof LogicSetup>;
+
+export const LogicSetupError = z.discriminatedUnion("kind", [
+	z.object({ kind: z.literal("NotArchipelago") }),
+	z.object({ kind: z.literal("NotExecutable") }),
+	/** The Archipelago to set up is no longer the one shown. */
+	z.object({ kind: z.literal("Changed") }),
+	z.object({ kind: z.literal("WriteFailed"), detail: z.string() }),
+	z.object({ kind: z.literal("SaveFailed"), detail: z.string() }),
+]);
+export type LogicSetupError = z.infer<typeof LogicSetupError>;
+
+/** Why a chosen YAML isn't used (helper.rs `YamlError`). The slot keeps its YAML and its logic. */
+export const YamlError = z.discriminatedUnion("kind", [
+	/** A code, as in the detail of `bad_yaml`. */
+	z.object({ kind: z.literal("Refused"), detail: z.string() }),
+	/** The slot isn't one of yours in the running room, or no longer. */
+	z.object({ kind: z.literal("NotRunning") }),
+]);
+export type YamlError = z.infer<typeof YamlError>;
+
 export const ConnState = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("Connecting") }),
 	z.object({ kind: z.literal("Connected") }),
@@ -67,23 +100,36 @@ export const ConnState = z.discriminatedUnion("kind", [
 ]);
 export type ConnState = z.infer<typeof ConnState>;
 
-/** Your slot's pack engine (room.rs `SlotLogic`). `in_logic`: missing locations at `Normal`;
- * `errors`: how many errors the pack logged (a pack that maps nothing is `NoPack`). */
+/** Why a slot has no logic (helper.rs `Why`, which says more about each). */
+export const LogicWhy = z.enum([
+	"no_archipelago",
+	"not_set_up",
+	"no_tracker",
+	"no_start",
+	"timeout",
+	"stopped",
+	"no_apworld",
+	"needs_yaml",
+	"bad_yaml",
+	"disabled",
+	"generator",
+	"crash",
+]);
+export type LogicWhy = z.infer<typeof LogicWhy>;
+
+/** Your slot's logic (room.rs `SlotLogic`). */
 export const SlotLogic = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("Loading") }),
 	z.object({
 		kind: z.literal("Ready"),
-		detail: z.object({
-			in_logic: z.int(),
-			pack: z.string(),
-			errors: z.int(),
-		}),
+		/** How many missing locations are in logic, and whether the goal is. */
+		detail: z.object({ in_logic: z.int(), goal: z.boolean() }),
 	}),
 	z.object({
-		kind: z.literal("NoPack"),
-		detail: z.object({ errors: z.int() }),
+		kind: z.literal("Unavailable"),
+		/** `detail`: a code for the YAML reasons, else text from outside, not translated. */
+		detail: z.object({ why: LogicWhy, detail: z.string().nullable() }),
 	}),
-	z.object({ kind: z.literal("Failed"), detail: z.string() }),
 ]);
 export type SlotLogic = z.infer<typeof SlotLogic>;
 
@@ -102,7 +148,7 @@ export const SlotRow = z.object({
 	/** Your slots' hint points and what one hint costs; null for the others'. */
 	hint_points: z.int().nullable(),
 	hint_cost: z.int().nullable(),
-	/** Ready pack with 0 checks in logic, goal not done, locations left (room.rs `is_stuck`). */
+	/** Ready logic with 0 checks in it, goal not done, locations left (room.rs `is_stuck`). */
 	stuck: z.boolean(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
@@ -145,81 +191,34 @@ export const Overview = z.object({
 });
 export type Overview = z.infer<typeof Overview>;
 
-/** A slot's saved pack choice (room.rs `SlotChoice`); also `set_slot_pack`'s argument. */
-export const PackChoice = z.discriminatedUnion("kind", [
-	z.object({ kind: z.literal("Auto") }),
-	z.object({ kind: z.literal("None") }),
-	z.object({
-		kind: z.literal("Pack"),
-		detail: z.object({ uid: z.string(), variant: z.string() }),
-	}),
-]);
-export type PackChoice = z.infer<typeof PackChoice>;
-
-/** pack/rules.rs `AccessibilityLevel`. */
-export const AccessibilityLevel = z.enum([
-	"None",
-	"Partial",
-	"Inspect",
-	"SequenceBreak",
-	"Normal",
-	"Cleared",
-]);
-export type AccessibilityLevel = z.infer<typeof AccessibilityLevel>;
-
 /** One of your slots, for its page (room.rs `SlotDetail`). */
 export const SlotDetail = z.object({
 	name: z.string(),
 	game: z.string(),
 	logic: SlotLogic,
-	/** The pack the slot runs; null with none. */
-	pack: z
-		.object({
-			uid: z.string(),
-			name: z.string(),
-			version: z.string(),
-			variant: z.string(),
-		})
-		.nullable(),
-	choice: PackChoice,
+	/** See `SlotRow`; 30 is a reached goal. */
+	goal_status: z.int().nullable(),
+	/** The logic takes the game's options from the slot's YAML, not from the room. */
+	options_from_yaml: z.boolean(),
+	/** The slot has a YAML of its own for its logic. */
+	uses_yaml: z.boolean(),
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
-	/** The location that is its goal: your pick, else the known one; null with neither. `location` is
-	 * "Unknown" for a pick until the slot connects; `level` is what the pack's rules give it, checked or
-	 * not (never "Cleared"), and null without a pack level for it. */
-	goal: z
-		.object({
-			location: z.string(),
-			picked: z.boolean(),
-			level: AccessibilityLevel.nullable(),
-		})
-		.nullable(),
-	/** The folders searched for packs. */
-	pack_dirs: z.array(z.string()),
-	/** The pack's first errors (at most 20). */
-	errors: z.array(z.string()),
 	/** Received items grouped by name, sorted by name. */
 	items: z.array(z.object({ name: z.string(), count: z.int() })),
-	/** Missing locations sorted by name; `level` is null without a pack level for it. */
+	/** Missing locations sorted by name. */
 	missing: z.array(
 		z.object({
 			id: z.int(),
 			name: z.string(),
-			level: AccessibilityLevel.nullable(),
+			/** In the game's world; null when unknown. */
+			region: z.string().nullable(),
+			/** Null unless `logic` is Ready. */
+			in_logic: z.boolean().nullable(),
 		}),
 	),
 });
 export type SlotDetail = z.infer<typeof SlotDetail>;
-
-/** An installed pack (pack/catalog.rs `PackInfo`); `variants` are its `ap` ones, in manifest order. */
-export const PackInfo = z.object({
-	uid: z.string(),
-	name: z.string(),
-	game_name: z.string(),
-	version: z.string(),
-	variants: z.array(z.object({ uid: z.string(), display_name: z.string() })),
-});
-export type PackInfo = z.infer<typeof PackInfo>;
 
 // ap/print.rs: `flags` and `mine` are omitted when unset.
 export const ChatPart = z.object({
@@ -305,103 +304,6 @@ export const WebTrackerError = z.enum([
 ]);
 export type WebTrackerError = z.infer<typeof WebTrackerError>;
 
-/** packui.rs `PackUi`: a slot pack's static UI, rebuilt only when its `rev` changes. */
-const Shape = z.enum(["rect", "diamond", "trapezoid"]).nullable();
-export const PackUi = z.object({
-	rev: z.int(),
-	/** The first of `tracker_default`, `tracker_horizontal`, `tracker_vertical` the pack has. */
-	root: z.string().nullable(),
-	/** `settings_popup` when the pack has it. */
-	settings: z.string().nullable(),
-	/** Raw PopTracker layouts reachable from `root` and `settings`, by key. */
-	layouts: z.record(z.string(), z.unknown()),
-	smooth: z.object({ items: z.boolean(), maps: z.boolean() }),
-	/** `settings.json` `disabled_image_filter` (default `grey`): what `@disabled` stands for. */
-	disabled_filter: z.string(),
-	maps: z.record(
-		z.string(),
-		z.object({
-			img: z.string(),
-			location_size: z.int(),
-			location_border_thickness: z.int(),
-			location_shape: Shape,
-		}),
-	),
-	/** Per map, its pins with the map's defaults applied. */
-	pins: z.record(
-		z.string(),
-		z.array(
-			z.object({
-				location: z.string(),
-				x: z.int(),
-				y: z.int(),
-				size: z.int(),
-				border: z.int(),
-				shape: Shape,
-			}),
-		),
-	),
-	/** By location ID; `sections` index is what `clickSection` takes. */
-	locations: z.record(
-		z.string(),
-		z.object({
-			name: z.string(),
-			sections: z.array(
-				z.object({
-					name: z.string(),
-					count: z.int(),
-					hosted: z.array(z.string()),
-					img: z.string().nullable(),
-					opened_img: z.string().nullable(),
-					overlay_bg: z.string().nullable(),
-					/** Index into `PackState.sections` (a `ref` points at its target). */
-					real: z.int(),
-				}),
-			),
-		}),
-	),
-});
-export type PackUi = z.infer<typeof PackUi>;
-
-/** An item as PopTracker shows it; `icon` is `path` or `path:mods`, an empty `overlay` is none. */
-export const ItemUi = z.object({
-	name: z.string(),
-	icon: z.string(),
-	overlay: z.string(),
-	overlay_color: z.string(),
-	overlay_bg: z.string(),
-	overlay_align: z.enum(["left", "center", "right"]),
-	/** 0 or less: that much off the default size. */
-	overlay_font_size: z.int(),
-	overridden: z.boolean(),
-});
-export type ItemUi = z.infer<typeof ItemUi>;
-
-/** `Tracker:UiHint`; apply those with a higher `seq` than the last applied, in order. */
-export const Hint = z.object({
-	seq: z.int(),
-	name: z.string(),
-	value: z.string(),
-});
-export type Hint = z.infer<typeof Hint>;
-
-/** packui.rs `PackState`: a slot pack's dynamic state, per evaluation. */
-export const PackState = z.object({
-	rev: z.int(),
-	/** The `PackUi.rev` it goes with: refetch the UI when it changes. */
-	ui_rev: z.int(),
-	/** By item code. */
-	items: z.record(z.string(), ItemUi),
-	/** Per section index: [available, level, visible, highlight, reach]; levels as rules.rs numbers
-	 * them. `reach` is `Tracker::isReachable`'s rule level, which `level` replaces with Cleared. */
-	sections: z.array(z.tuple([z.int(), z.int(), z.boolean(), z.int(), z.int()])),
-	/** Per map, [state, highlight] aligned with `PackUi.pins`; state −1 is hidden. */
-	pins: z.record(z.string(), z.array(z.tuple([z.int(), z.int()]))),
-	overrides: z.int(),
-	hints: z.array(Hint),
-});
-export type PackState = z.infer<typeof PackState>;
-
 /** settings.rs `NotifyTypes`: which types of notification are on, for every slot. */
 export const NotifyTypes = z.object({
 	/** New checks in logic. */
@@ -415,8 +317,6 @@ export const NotifyTypes = z.object({
 	goal_reached: z.boolean(),
 });
 export type NotifyTypes = z.infer<typeof NotifyTypes>;
-
-export type ItemButton = "Left" | "Right" | "Middle" | "Back" | "Forward";
 
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
 export type DeleteResult = z.infer<typeof DeleteResult>;
@@ -539,34 +439,13 @@ export async function getSlot(name: string): Promise<SlotDetail | null> {
 	return SlotDetail.nullable().parse(await invoke("get_slot", { name }));
 }
 
-export async function listPacks(): Promise<PackInfo[]> {
-	return z.array(PackInfo).parse(await invoke("list_packs"));
-}
-
-/** Saves the slot's pack choice and restarts the room. */
-export async function setSlotPack(
-	name: string,
-	choice: PackChoice,
-): Promise<void> {
-	await invoke("set_slot_pack", { name, choice });
-}
-
-/** Silences your slot's notifications, or not; no restart. Like `setSlotGoal`, rejects with a
- * message and changes nothing for others' slots, no active room or a failed save. */
+/** Silences your slot's notifications, or not; no restart. Rejects with a message and
+ * changes nothing for others' slots, no active room or a failed save. */
 export async function setSlotMuted(
 	name: string,
 	muted: boolean,
 ): Promise<void> {
 	await invoke("set_slot_muted", { name, muted });
-}
-
-/** Picks your slot's goal: one of `getHintNames`' locations, exactly. Null goes back to the known
- * goal. Also rejects an unknown location, or any before the slot first connects. */
-export async function setSlotGoal(
-	name: string,
-	location: string | null,
-): Promise<void> {
-	await invoke("set_slot_goal", { name, location });
 }
 
 export function onOverview(cb: (o: Overview) => void): Promise<UnlistenFn> {
@@ -603,6 +482,45 @@ export function resolveRoomPage(
 	return call("resolve_room_page", { url }, RoomPage, WebTrackerError);
 }
 
+/** Null: no Archipelago was found. */
+export async function getLogicSetup(): Promise<LogicSetup | null> {
+	return LogicSetup.nullable().parse(await invoke("get_logic_setup"));
+}
+
+/** Opens a file dialog; a cancelled one gives the current setup. */
+export function chooseArchipelago(): Promise<
+	Result<LogicSetup | null, LogicSetupError>
+> {
+	return call("choose_archipelago", {}, LogicSetup.nullable(), LogicSetupError);
+}
+
+/** Installs the helper file in `worlds`. `path`: the Archipelago shown to the user. */
+export function setUpHelper(
+	path: string,
+): Promise<Result<LogicSetup | null, LogicSetupError>> {
+	return call(
+		"set_up_helper",
+		{ path },
+		LogicSetup.nullable(),
+		LogicSetupError,
+	);
+}
+
+/** Loads all your slots' logic again, on what is set up now, without a reconnection. Those with none
+ * show `Loading`, then what comes of it, in the next `overview` events. `setUpHelper` and
+ * `chooseArchipelago` do it too. */
+export async function retryLogic(): Promise<void> {
+	await invoke("retry_logic");
+}
+
+/** Asks for your slot's YAML with a file dialog, which only Rust sees; false if it is cancelled. Resolves
+ * once the helper has taken the file: the logic it gives comes in the next `overview` events. */
+export function chooseSlotYaml(
+	name: string,
+): Promise<Result<boolean, YamlError>> {
+	return call("choose_slot_yaml", { name }, z.boolean(), YamlError);
+}
+
 /** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */
 export async function setLocale(locale: "en" | "fr"): Promise<void> {
 	await invoke("set_locale", { locale });
@@ -631,61 +549,4 @@ export function setNotifyTypes(types: NotifyTypes): Promise<void> {
  */
 export function onChat(cb: (e: ChatEvent) => void): Promise<UnlistenFn> {
 	return listen("chat", (e) => cb(ChatEvent.parse(e.payload)));
-}
-
-// Pack UI commands reject with "no active room", "not one of your slots" or "no pack".
-
-/** Null until the slot's pack has evaluated once. */
-export async function getPackUi(name: string): Promise<PackUi | null> {
-	return PackUi.nullable().parse(await invoke("get_pack_ui", { name }));
-}
-
-/** Null before the first evaluation, or while its `rev` is still `since`. */
-export async function getPackState(
-	name: string,
-	since: number | null,
-): Promise<PackState | null> {
-	return PackState.nullable().parse(
-		await invoke("get_pack_state", { name, since }),
-	);
-}
-
-/** A manual click on item `code`, pinned until `resetOverrides`. */
-export async function clickItem(
-	name: string,
-	code: string,
-	button: ItemButton,
-): Promise<void> {
-	await invoke("click_item", { name, code, button });
-}
-
-/** Left clears one chest of section `section` (its index in the location), Right un-clears one. */
-export async function clickSection(
-	name: string,
-	location: string,
-	section: number,
-	button: "Left" | "Right",
-): Promise<void> {
-	await invoke("click_section", { name, location, section, button });
-}
-
-/** Drops the slot's manual overrides and replays its AP data. */
-export async function resetOverrides(name: string): Promise<void> {
-	await invoke("reset_overrides", { name });
-}
-
-/**
- * A pack image of `runner`'s (`Overview.runner`) slot `slot`, served by the `pack:` scheme
- * (`pack_file` in src-tauri/src/app.rs). `convertFileSrc` encodes the whole path once; the slot is
- * encoded once more since slot names may hold `/`.
- */
-export function packImageUrl(
-	runner: number,
-	slot: string,
-	path: string,
-): string {
-	return convertFileSrc(
-		`${runner}/${encodeURIComponent(slot)}/${path}`,
-		"pack",
-	);
 }

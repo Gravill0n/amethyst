@@ -310,7 +310,7 @@ impl std::fmt::Debug for Connect {
 }
 
 impl Connect {
-    /// Connect like PopTracker: all items, Tracker + NoText, no game, with slot_data.
+    /// Connect as a tracker: all items, Tracker + NoText, no game, with slot_data.
     pub fn tracker(name: &str, password: &str, uuid: &str) -> Self {
         Connect {
             password: password.to_owned(),
@@ -709,7 +709,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_serialises_like_poptracker() {
+    fn tracker_connect_asks_for_items_and_slot_data() {
         let frame = encode_frame(&[ClientMessage::Connect(Connect::tracker(
             "Gravi_Emerald",
             "",

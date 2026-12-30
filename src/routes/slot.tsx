@@ -1,23 +1,26 @@
 import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
-import { type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import {
-	type AccessibilityLevel,
-	getHintNames,
+	memo,
+	useDeferredValue,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
+import {
+	chooseSlotYaml,
 	getSlot,
-	listPacks,
+	type LogicWhy,
 	onOverview,
-	type PackChoice,
-	type PackInfo,
+	retryLogic,
 	type SlotDetail,
-	setSlotGoal,
+	type SlotLogic,
 	setSlotMuted,
-	setSlotPack,
 } from "../ipc.ts";
-import { logicCell } from "../overview.ts";
-import { PackView } from "../pack/PackView.tsx";
+import { WHY_TEXT } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { loadOverview } from "./room.tsx";
-import { input, primary, secondary } from "./room-form.tsx";
+import { Alert, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
@@ -30,277 +33,275 @@ export async function loadSlot(
 	return getSlot(slot);
 }
 
-export type SlotView = "tracker" | "details";
+type Check = SlotDetail["missing"][number];
+type Group = {
+	/** Null for the checks without a region. */
+	region: string | null;
+	/** Counts of the whole region, whatever the filter. */
+	inLogic: number;
+	left: number;
+	/** The checks the filter keeps. */
+	checks: Check[];
+};
 
-/** The slot page's `?view=`; absent or unknown means the default (`viewOf`). */
-export function validateSlotSearch(search: Record<string, unknown>): {
-	view?: SlotView;
-} {
-	return search.view === "tracker" || search.view === "details"
-		? { view: search.view }
-		: {};
-}
+const byName = new Intl.Collator(undefined, { numeric: true });
+/** For comparing without case and accents. */
+const fold = (s: string) =>
+	s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-/** The tab shown: the one in the URL, else Tracker for a slot with a pack and Details without. */
-export function viewOf(view: SlotView | undefined, hasPack: boolean): SlotView {
-	return view ?? (hasPack ? "tracker" : "details");
-}
-
-/** A missing location's badge; null without a level. `Cleared` never reaches a missing
- * location from Rust (engine.rs `Snapshot::locations`), so it gets none either. */
-export function levelBadge(
-	level: AccessibilityLevel | null,
-): { text: string; tone: string } | null {
-	switch (level) {
-		case "Normal":
-			return {
-				text: m.slot_level_in_logic(),
-				tone: "bg-emerald-100 text-emerald-800",
-			};
-		case "SequenceBreak":
-			return {
-				text: m.slot_level_sequence_break(),
-				tone: "bg-amber-100 text-amber-800",
-			};
-		case "Inspect":
-			return { text: m.slot_level_inspect(), tone: "bg-sky-100 text-sky-800" };
-		case "None":
-		case "Partial":
-			return {
-				text: m.slot_level_out_of_logic(),
-				tone: "bg-neutral-100 text-neutral-700",
-			};
-		default:
-			return null;
+/** The checks by region, sorted by region with the checks without one last. `filter` keeps those
+ * with it in their name or their region's; a group it leaves empty stays in the result. */
+export function groupChecks(missing: Check[], filter: string): Group[] {
+	const query = fold(filter.trim());
+	const groups = new Map<string | null, Group & { all: boolean }>();
+	for (const c of missing) {
+		const region = c.region || null;
+		let g = groups.get(region);
+		if (!g) {
+			const all = fold(region ?? "").includes(query);
+			g = { region, inLogic: 0, left: 0, checks: [], all };
+			groups.set(region, g);
+		}
+		g.left++;
+		if (c.in_logic) g.inLogic++;
+		if (g.all || fold(c.name).includes(query)) g.checks.push(c);
 	}
-}
-
-// Like pack/mod.rs normalize_game_name: "Pokémon Emerald" matches "Pokemon Emerald".
-const norm = (g: string) =>
-	g.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-/** `packs` (catalog order) with the ones for `game` first, and the one `Auto` picks: the first
- * match, like pack/catalog.rs `for_game`. */
-export function packsFor(
-	packs: PackInfo[],
-	game: string,
-): { auto: PackInfo | null; sorted: PackInfo[] } {
-	const g = norm(game);
-	const matching = packs.filter((p) => norm(p.game_name) === g);
-	const rest = packs.filter((p) => norm(p.game_name) !== g);
-	return { auto: matching[0] ?? null, sorted: [...matching, ...rest] };
-}
-
-/** The pack choice a "Pack" select value and variant stand for. */
-export function choiceOf(pack: string, variant: string): PackChoice {
-	if (pack === "auto") return { kind: "Auto" };
-	if (pack === "none") return { kind: "None" };
-	return { kind: "Pack", detail: { uid: pack, variant } };
+	return [...groups.values()].sort((a, b) =>
+		a.region === null
+			? 1
+			: b.region === null
+				? -1
+				: byName.compare(a.region, b.region),
+	);
 }
 
 const badge = "rounded px-1.5 py-0.5 text-xs";
-const noLogic = `${badge} bg-slate-100 text-slate-800`;
 
-/** The "Pack" and "Variant" selects and their Save button; saving restarts the room. */
-function PackChooser({
+/** After `WHY_TEXT`: more about the reason, and what to do. */
+const HELP_TEXT: Record<LogicWhy, () => string> = {
+	no_archipelago: m.slot_help_no_archipelago,
+	not_set_up: m.slot_help_not_set_up,
+	no_tracker: m.slot_help_no_tracker,
+	no_start: m.slot_help_no_start,
+	timeout: m.slot_help_timeout,
+	stopped: m.slot_help_stopped,
+	no_apworld: m.slot_help_no_apworld,
+	needs_yaml: m.slot_help_needs_yaml,
+	bad_yaml: m.slot_help_bad_yaml,
+	disabled: m.slot_help_disabled,
+	generator: m.slot_help_generator,
+	crash: m.slot_help_crash,
+};
+/** Instead of it for a detail that is a code, by `why:detail`. */
+const CODE_TEXT: Record<string, (() => string) | undefined> = {
+	"needs_yaml:several": m.slot_help_needs_yaml_several,
+	"bad_yaml:wrong_name": m.slot_help_bad_yaml_wrong_name,
+	"bad_yaml:wrong_game": m.slot_help_bad_yaml_wrong_game,
+	"bad_yaml:unreadable": m.slot_help_bad_yaml_unreadable,
+	"bad_yaml:too_large": m.slot_help_bad_yaml_too_large,
+	"bad_yaml:several": m.slot_help_bad_yaml_several,
+	"bad_yaml:not_saved": m.slot_help_bad_yaml_not_saved,
+};
+const IN_SETTINGS: LogicWhy[] = [
+	"no_archipelago",
+	"not_set_up",
+	"no_tracker",
+	"no_start",
+];
+const RETRIABLE: LogicWhy[] = [
+	"no_start",
+	"timeout",
+	"stopped",
+	"no_apworld",
+	"needs_yaml",
+	"generator",
+	"crash",
+];
+
+/** The button that chooses the slot's YAML; null where another one would change nothing. */
+function yamlButton({ logic, uses_yaml }: SlotDetail): string | null {
+	const why = logic.kind === "Unavailable" ? logic.detail.why : null;
+	if (why === "needs_yaml" || why === "bad_yaml") return m.slot_yaml_choose();
+	const loads =
+		logic.kind === "Ready" ||
+		why === "generator" ||
+		why === "timeout" ||
+		why === "crash";
+	return uses_yaml && loads ? m.slot_yaml_choose_another() : null;
+}
+
+/** Whether the goal is in logic, or why nothing is and what to do about it. */
+function Logic({
 	slot,
-	packs,
+	hold,
 }: {
 	slot: SlotDetail;
-	packs: PackInfo[] | null;
+	/** `true`: the slot's data stays as it is, until `false` reads it again. */
+	hold: (on: boolean) => void;
 }) {
-	const router = useRouter();
-	const ids = useId();
-	const c = slot.choice;
-	const [pack, setPack] = useState(
-		c.kind === "Pack" ? c.detail.uid : c.kind.toLowerCase(),
-	);
-	const [variant, setVariant] = useState(
-		c.kind === "Pack" ? c.detail.variant : "",
-	);
-	const [pending, setPending] = useState(false);
+	const section = useRef<HTMLElement>(null);
+	// The logic you retried: loading, until newer data replaces it.
+	const [retried, setRetried] = useState<SlotLogic | null>(null);
 	const [error, setError] = useState<string | null>(null);
+	/** From the click on the YAML button until the file is taken, refused or not chosen. */
+	const [choosing, setChoosing] = useState(false);
+	const [chosen, setChosen] = useState(false);
+	const logic: SlotLogic =
+		slot.logic === retried ? { kind: "Loading" } : slot.logic;
+	const none = logic.kind === "Unavailable" ? logic.detail : null;
+	const code = none && CODE_TEXT[`${none.why}:${none.detail}`];
+	const yaml = yamlButton({ ...slot, logic });
 
-	const { auto, sorted } = packsFor(packs ?? [], slot.game);
-	// A saved pack or variant that is no longer installed still shows as itself.
-	const options = sorted.map((p) => ({ uid: p.uid, name: p.name }));
-	if (c.kind === "Pack" && !options.some((o) => o.uid === c.detail.uid))
-		options.push({ uid: c.detail.uid, name: c.detail.uid });
-	const chosen = packs?.find((p) => p.uid === pack);
-	const variants = (chosen?.variants ?? []).map((v) => ({
-		uid: v.uid,
-		name: v.display_name || v.uid,
-	}));
-	if (variant && !variants.some((v) => v.uid === variant))
-		variants.push({ uid: variant, name: variant });
+	// The YAML button goes once its slot loads, and the focus with it. As for `retry`.
+	useEffect(() => {
+		if (chosen && !yaml && document.activeElement === document.body)
+			section.current?.focus();
+	}, [chosen, yaml]);
 
-	const choice = choiceOf(pack, variant);
-	const unchanged = JSON.stringify(choice) === JSON.stringify(c);
-
-	async function save() {
-		setPending(true);
+	async function chooseYaml() {
+		if (choosing) return;
+		setChoosing(true);
+		setChosen(false);
 		setError(null);
 		try {
-			await setSlotPack(slot.name, choice);
-			await router.invalidate();
-		} catch (e) {
-			setError(String(e));
+			const res = await chooseSlotYaml(slot.name);
+			if (res.ok) {
+				setChosen(res.value);
+				if (res.value) hold(false);
+			} else if (res.error.kind === "Refused") {
+				const why = CODE_TEXT[`bad_yaml:${res.error.detail}`];
+				const reason = (why ?? m.slot_help_bad_yaml)();
+				setError(m.slot_yaml_refused({ reason }));
+			} else setError(m.setup_error_unexpected());
+		} catch {
+			setError(m.setup_error_unexpected());
 		} finally {
-			setPending(false);
+			setChoosing(false);
 		}
 	}
 
+	async function retry() {
+		if (choosing) return;
+		// The button is about to go. Not to the status, which would be read twice.
+		section.current?.focus();
+		setRetried(slot.logic);
+		// The old reason, read once more, would look like the retry's result.
+		hold(true);
+		setChosen(false);
+		setError(null);
+		try {
+			await retryLogic();
+		} catch {
+			setRetried(null);
+			setError(m.setup_error_unexpected());
+		} finally {
+			hold(false);
+		}
+	}
+
+	// Never `disabled`, which would drop the focus.
+	const busy = {
+		type: "button" as const,
+		"aria-disabled": choosing,
+		className: `${secondary} aria-disabled:opacity-50`,
+	};
+
 	return (
-		<section aria-labelledby={`${ids}-h`} className="space-y-2">
-			<h3 id={`${ids}-h`} className="font-semibold">
-				{m.slot_choose_heading()}
-			</h3>
-			<form
-				className="flex flex-wrap items-end gap-3 text-sm"
-				aria-busy={pending}
-				onSubmit={(e) => {
-					e.preventDefault();
-					save();
-				}}
-			>
-				<div className="flex min-w-0 flex-col gap-1">
-					<label htmlFor={`${ids}-pack`}>{m.slot_choose_pack()}</label>
-					<select
-						id={`${ids}-pack`}
-						className={`${input} max-w-full`}
-						value={pack}
-						disabled={pending || !packs}
-						onChange={(e) => {
-							const uid = e.target.value;
-							setPack(uid);
-							setVariant(
-								packs?.find((p) => p.uid === uid)?.variants[0]?.uid ?? "",
-							);
-						}}
-					>
-						<option value="auto">
-							{auto
-								? m.slot_choose_auto({ pack: auto.name })
-								: m.slot_choose_auto_none()}
-						</option>
-						<option value="none">{m.slot_choose_none()}</option>
-						{options.map((o) => (
-							<option key={o.uid} value={o.uid}>
-								{o.name}
-							</option>
-						))}
-					</select>
-				</div>
-				{choice.kind === "Pack" && (
-					<div className="flex min-w-0 flex-col gap-1">
-						<label htmlFor={`${ids}-variant`}>{m.slot_choose_variant()}</label>
-						<select
-							id={`${ids}-variant`}
-							className={`${input} max-w-full`}
-							value={variant}
-							disabled={pending}
-							onChange={(e) => setVariant(e.target.value)}
-						>
-							{variants.map((v) => (
-								<option key={v.uid} value={v.uid}>
-									{v.name}
-								</option>
-							))}
-						</select>
-					</div>
+		<section
+			ref={section}
+			tabIndex={-1}
+			aria-label={m.settings_logic_heading()}
+			className="max-w-prose space-y-2 text-sm"
+		>
+			<div role="status" aria-label={m.settings_logic_heading()}>
+				{logic.kind === "Loading" && (
+					<p className="text-neutral-500">{m.slot_logic_loading()}</p>
 				)}
-				<button
-					type="submit"
-					className={primary}
-					disabled={
-						pending || unchanged || (choice.kind === "Pack" && !variant)
-					}
-				>
-					{pending ? m.slot_choose_saving() : m.slot_choose_save()}
-				</button>
-			</form>
-			{error && (
-				<p role="alert" className="text-sm text-red-700">
-					{m.slot_choose_failed({ error })}
-				</p>
+				{logic.kind === "Ready" && (
+					<p>
+						{slot.goal_status === 30
+							? m.slot_goal_done()
+							: logic.detail.goal
+								? m.slot_goal_in_logic()
+								: m.slot_goal_out_of_logic()}
+					</p>
+				)}
+				{none && (
+					<>
+						<p>
+							<span className={`${badge} mr-1 bg-slate-100 text-slate-800`}>
+								{m.overview_logic_none()}
+							</span>{" "}
+							{WHY_TEXT[none.why]()}
+						</p>
+						<p className="mt-1 text-neutral-600">
+							{(code ?? HELP_TEXT[none.why])()}
+						</p>
+					</>
+				)}
+				{chosen && logic.kind !== "Loading" && (
+					<p className="mt-1">{m.slot_yaml_chosen()}</p>
+				)}
+			</div>
+			{logic.kind === "Ready" && slot.options_from_yaml && (
+				<p className="text-neutral-600">{m.slot_logic_options()}</p>
 			)}
+			{none?.detail && !code && (
+				<details>
+					<summary className="cursor-pointer">{m.slot_logic_detail()}</summary>
+					{/* From outside (a Python error…), cut at 1000 characters by Rust. */}
+					<pre className="mt-1 rounded bg-neutral-100 p-2 text-xs whitespace-pre-wrap wrap-anywhere">
+						{none.detail}
+					</pre>
+				</details>
+			)}
+			{logic.kind !== "Loading" && <Alert text={error} />}
+			{/* One row for all, so that the YAML button keeps the focus when the logic changes. */}
+			<div className="flex flex-wrap gap-2 empty:hidden">
+				{yaml && (
+					<button {...busy} onClick={chooseYaml}>
+						{yaml}
+					</button>
+				)}
+				{none && IN_SETTINGS.includes(none.why) && (
+					<Link to="/settings" className={secondary}>
+						{m.slot_logic_settings()}
+					</Link>
+				)}
+				{none && RETRIABLE.includes(none.why) && (
+					<button {...busy} onClick={retry}>
+						{m.slot_logic_retry()}
+					</button>
+				)}
+			</div>
 		</section>
 	);
 }
 
-/** The slot's mute and, when it has logic, its goal: the current one, a pick and a way back. */
-function Notifications({ slot, none }: { slot: SlotDetail; none: boolean }) {
+/** The slot's mute. */
+function Notifications({ slot }: { slot: SlotDetail }) {
 	const router = useRouter();
 	const ids = useId();
 	// Your last click wins over the slot's data: a reload started before the save is stale.
 	const [clicked, setClicked] = useState<boolean | null>(null);
-	const [text, setText] = useState("");
-	const [names, setNames] = useState<string[] | null>(null);
-	const [saved, setSaved] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const busy = useRef(false);
-	const goalInput = useRef<HTMLInputElement>(null);
-	const { goal } = slot;
 
-	/** Lists the locations once; an empty list (the slot never connected) is asked for again. */
-	function loadNames() {
-		if (names?.length) return;
-		getHintNames(slot.name).then(
-			(n) => setNames(n?.locations ?? []),
-			(e) => {
-				console.warn("get_hint_names failed", e);
-				setNames([]);
-			},
-		);
-	}
-
-	/** Runs one save at a time; true if it worked. */
-	async function save(
-		run: () => Promise<void>,
-		failed: (p: { error: string }) => string,
-	) {
+	async function mute(muted: boolean) {
+		if (busy.current) return;
 		busy.current = true;
-		setSaved(false);
+		setClicked(muted);
 		setError(null);
 		try {
-			await run();
+			await setSlotMuted(slot.name, muted);
 			router.invalidate();
-			return true;
 		} catch (e) {
-			setError(failed({ error: String(e) }));
-			return false;
+			setClicked(!muted);
+			setError(m.slot_mute_failed({ error: String(e) }));
 		} finally {
 			busy.current = false;
 		}
 	}
-
-	async function mute(muted: boolean) {
-		if (busy.current) return;
-		setClicked(muted);
-		if (!(await save(() => setSlotMuted(slot.name, muted), m.slot_mute_failed)))
-			setClicked(!muted);
-	}
-
-	async function pick(location: string | null) {
-		if (busy.current) return;
-		if (
-			!(await save(() => setSlotGoal(slot.name, location), m.slot_goal_failed))
-		)
-			return;
-		setSaved(true);
-		setText((t) => (t === location ? "" : t));
-		// The button just used is about to be disabled or removed.
-		goalInput.current?.focus();
-	}
-
-	const listed = names?.includes(text) ?? false;
-	const reason =
-		!text || !names || listed
-			? null
-			: names.length
-				? m.hints_request_unknown_location()
-				: m.slot_goal_no_names();
-	const level = goal && levelBadge(goal.level);
 
 	return (
 		<section aria-labelledby={`${ids}-h`} className="space-y-2 text-sm">
@@ -321,81 +322,6 @@ function Notifications({ slot, none }: { slot: SlotDetail; none: boolean }) {
 					{m.slot_mute_help()}
 				</p>
 			</div>
-			{!none && (
-				<>
-					<p className="break-words">
-						{!goal
-							? m.slot_goal_none()
-							: !goal.picked
-								? m.slot_goal_automatic({ location: goal.location })
-								: // Rust's placeholder until the slot connects (see `SlotDetail`).
-									goal.location === "Unknown"
-									? m.slot_goal_picked_unnamed()
-									: m.slot_goal_picked({ location: goal.location })}
-						{level && (
-							<span className={`ml-2 ${badge} ${level.tone}`}>
-								{level.text}
-							</span>
-						)}
-					</p>
-					<form
-						className="flex flex-wrap items-end gap-3"
-						onSubmit={(e) => {
-							e.preventDefault();
-							if (listed) pick(text);
-						}}
-					>
-						<div className="flex w-72 max-w-full flex-col gap-1">
-							<label htmlFor={`${ids}-goal`}>{m.slot_goal_location()}</label>
-							<input
-								ref={goalInput}
-								id={`${ids}-goal`}
-								className={input}
-								list={`${ids}-names`}
-								autoComplete="off"
-								value={text}
-								aria-invalid={reason !== null}
-								aria-describedby={`${ids}-goal-help ${ids}-note`}
-								onFocus={loadNames}
-								onChange={(e) => {
-									setText(e.target.value);
-									setSaved(false);
-									if (names?.length === 0) loadNames();
-								}}
-							/>
-							<datalist id={`${ids}-names`}>
-								{names?.map((n) => (
-									<option key={n} value={n} />
-								))}
-							</datalist>
-						</div>
-						<button type="submit" className={primary} disabled={!listed}>
-							{m.slot_goal_set()}
-						</button>
-						{goal?.picked && (
-							<button
-								type="button"
-								className={secondary}
-								onClick={() => pick(null)}
-							>
-								{m.slot_goal_use_automatic()}
-							</button>
-						)}
-					</form>
-					<p id={`${ids}-goal-help`} className="text-neutral-600">
-						{goal && goal.level === null && slot.logic.kind === "Ready"
-							? m.slot_goal_no_level()
-							: m.slot_goal_help()}
-					</p>
-					<p
-						id={`${ids}-note`}
-						role="status"
-						className={reason ? "text-red-700" : ""}
-					>
-						{reason ?? (saved && m.slot_goal_saved())}
-					</p>
-				</>
-			)}
 			{error && (
 				<p role="alert" className="text-red-700">
 					{error}
@@ -405,27 +331,188 @@ function Notifications({ slot, none }: { slot: SlotDetail; none: boolean }) {
 	);
 }
 
-export function SlotPage() {
-	const { id } = route.useParams();
-	const s = route.useLoaderData();
-	const search = route.useSearch();
-	const navigate = route.useNavigate();
-	const ids = useId();
-	const router = useRouter();
-	// Read once per visit: listing rescans the packs folders, and the page reloads on every
-	// overview event.
-	const [packs, setPacks] = useState<PackInfo[] | null>(null);
-	useEffect(() => {
-		listPacks().then(setPacks, (e) => console.warn("list_packs failed", e));
-	}, []);
+function CheckList({ checks }: { checks: Check[] }) {
+	return (
+		<ul className="divide-y divide-neutral-200 text-sm">
+			{checks.map((c) => (
+				<li key={c.id} className="flex items-center justify-between gap-2 py-1">
+					<span className="wrap-anywhere">{c.name}</span>
+					{c.in_logic !== null && (
+						<span
+							className={`${badge} shrink-0 ${c.in_logic ? "bg-emerald-100 text-emerald-800" : "bg-neutral-100 text-neutral-700"}`}
+						>
+							{c.in_logic ? m.slot_in_logic() : m.slot_out_of_logic()}
+						</span>
+					)}
+				</li>
+			))}
+		</ul>
+	);
+}
 
-	// Items, locations and levels change with the room: reload on every overview event.
+/** A region and, when open, its checks. Stays mounted while the filter hides it, for `started`. */
+function Region({
+	group,
+	toggled,
+	filtering,
+	onToggle,
+}: {
+	group: Group;
+	/** Your last click on it, if any. */
+	toggled: boolean | undefined;
+	filtering: boolean;
+	onToggle: (open: boolean) => void;
+}) {
+	const id = useId();
+	// Set once: a region doesn't open or close by itself when its count changes.
+	const [started] = useState(group.inLogic > 0);
+	if (group.checks.length === 0) return null;
+	const open = toggled ?? (filtering || started);
+	return (
+		<details open={open} aria-labelledby={id} className="py-1 text-sm">
+			{/* biome-ignore lint/a11y/noStaticElementInteractions: a summary is interactive, and Enter and Space click it */}
+			<summary
+				className="cursor-pointer py-1"
+				// Not the late `toggle` event: a filter typed at once could lose it.
+				onClick={(e) => {
+					e.preventDefault();
+					onToggle(!open);
+				}}
+			>
+				<h4 id={id} className="inline font-medium wrap-anywhere">
+					{group.region ?? m.slot_region_none()}
+				</h4>{" "}
+				<span className="ml-1 whitespace-nowrap text-neutral-600 tabular-nums">
+					{m.slot_region_counts({ in_logic: group.inLogic, left: group.left })}
+				</span>
+			</summary>
+			{open && (
+				<div className="pl-4">
+					<CheckList checks={group.checks} />
+				</div>
+			)}
+		</details>
+	);
+}
+
+/** What the filter keeps, by region when the logic gives them. */
+const FilteredChecks = memo(function FilteredChecks({
+	missing,
+	filter,
+}: {
+	missing: Check[];
+	filter: string;
+}) {
+	// Regions you opened or closed. Kept per filter, so clearing it brings back what was open.
+	const [toggled, setToggled] = useState<Record<string, boolean>>({});
+	const groups = groupChecks(missing, filter);
+	const query = filter.trim();
+	const shown = groups.reduce((n, g) => n + g.checks.length, 0);
+
+	return (
+		<>
+			<p role="status" className="my-1 text-sm text-neutral-600">
+				{query &&
+					(shown
+						? m.slot_filter_count({ shown, total: missing.length })
+						: m.slot_filter_empty())}
+			</p>
+			{groups.every((g) => g.region === null) ? (
+				<CheckList checks={groups[0].checks} />
+			) : (
+				<div className="divide-y divide-neutral-200">
+					{groups.map((g) => {
+						const key = `${query}\n${g.region ?? ""}`;
+						return (
+							<Region
+								key={g.region ?? ""}
+								group={g}
+								toggled={toggled[key]}
+								filtering={query !== ""}
+								onToggle={(open) => setToggled((t) => ({ ...t, [key]: open }))}
+							/>
+						);
+					})}
+				</div>
+			)}
+		</>
+	);
+});
+
+function MissingChecks({ missing }: { missing: Check[] }) {
+	const ids = useId();
+	const [filter, setFilter] = useState("");
+	// One letter can open thousands of rows: the field shows it first, then the list follows.
+	const deferred = useDeferredValue(filter);
+
+	return (
+		<section aria-labelledby={`${ids}-h`}>
+			<h3 id={`${ids}-h`} className="mb-2 font-semibold">
+				{m.slot_missing_heading()}
+			</h3>
+			{missing.length === 0 ? (
+				<p className="text-sm text-neutral-500">{m.slot_missing_empty()}</p>
+			) : (
+				<>
+					<label htmlFor={`${ids}-filter`} className="mb-1 block text-sm">
+						{m.slot_filter_label()}
+					</label>
+					<input
+						id={`${ids}-filter`}
+						type="search"
+						autoComplete="off"
+						className="w-72 max-w-full rounded border border-neutral-300 px-2 py-1.5 text-sm"
+						value={filter}
+						onChange={(e) => setFilter(e.target.value)}
+					/>
+					<FilteredChecks missing={missing} filter={deferred} />
+				</>
+			)}
+		</section>
+	);
+}
+
+export function SlotPage() {
+	const { id, slot } = route.useParams();
+	const loaded = route.useLoaderData();
+	const [live, setLive] = useState({ after: loaded, detail: loaded });
+	// What was read since the loader ran; newer loader data (or another slot's) replaces it.
+	const s = live.after === loaded ? live.detail : loaded;
+
+	const held = useRef(false);
+	const read = useRef(() => {});
+
+	// Items, locations and logic change with the room: read the slot again on every overview event.
+	// Not with `router.invalidate`, which scrolls to the top. A failed read keeps what is shown.
 	useEffect(() => {
-		const unlisten = onOverview(() => router.invalidate());
+		let active = true;
+		// Only the last read counts: answers can come in another order.
+		let last = 0;
+		read.current = () => {
+			const n = ++last;
+			getSlot(slot).then(
+				(detail) => {
+					if (active && n === last && !held.current)
+						setLive({ after: loaded, detail });
+				},
+				() => {},
+			);
+		};
+		const unlisten = onOverview((o) => {
+			if (active && o.room_id === id) read.current();
+		});
+		// For the events between the loader's read and now.
+		unlisten.then(() => active && read.current());
 		return () => {
+			active = false;
 			unlisten.then((f) => f());
 		};
-	}, [router]);
+	}, [id, slot, loaded]);
+
+	function hold(on: boolean) {
+		held.current = on;
+		if (!on) read.current();
+	}
 
 	const back = (
 		<Link to="/room/$id" params={{ id }} className="text-sm underline">
@@ -446,171 +533,16 @@ export function SlotPage() {
 			</main>
 		);
 
-	// A pack that loaded but maps nothing has no logic either.
-	const none = !s.pack || s.logic.kind === "NoPack";
-	const status =
-		s.logic.kind === "Loading" || s.logic.kind === "Failed"
-			? logicCell(s.logic).text
-			: null;
-	// The logic counts every error the pack logged; `s.errors` lists only the first few.
-	const errorCount =
-		s.logic.kind === "Ready" || s.logic.kind === "NoPack"
-			? Math.max(s.logic.detail.errors, s.errors.length)
-			: s.errors.length;
-
-	const view = viewOf(search.view, !!s.pack);
-	const show = (v: SlotView) =>
-		navigate({ search: { view: v }, replace: true });
-	const tabs: [SlotView, string][] = [
-		["tracker", m.slot_tab_tracker()],
-		["details", m.slot_tab_details()],
-	];
-	// Arrow keys move between the two tabs (ARIA tabs pattern, automatic activation).
-	function onTabKey(e: KeyboardEvent) {
-		if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
-		e.preventDefault();
-		const next = view === "tracker" ? "details" : "tracker";
-		show(next);
-		document.getElementById(`${ids}-tab-${next}`)?.focus();
-	}
-
 	return (
-		<main
-			className={`space-y-6 p-4 ${view === "details" ? "mx-auto max-w-screen-lg" : ""}`}
-		>
+		<main className="mx-auto max-w-screen-lg space-y-6 p-4">
 			<div className="space-y-1">
 				{back}
 				<h2 className="text-xl font-semibold break-words">{s.name}</h2>
 				<p className="text-sm text-neutral-600">{s.game}</p>
-				{s.pack ? (
-					<p className="text-sm break-words">
-						{m.slot_pack({
-							name: s.pack.name,
-							version: s.pack.version,
-							variant:
-								packs
-									?.find((p) => p.uid === s.pack?.uid)
-									?.variants.find((v) => v.uid === s.pack?.variant)
-									?.display_name || s.pack.variant,
-						})}
-						{status && (
-							<span
-								className={`ml-2 ${s.logic.kind === "Failed" ? "text-red-700" : "text-neutral-500"}`}
-							>
-								{status}
-							</span>
-						)}
-						{none && (
-							<span className={`ml-2 ${noLogic}`}>
-								{m.overview_logic_none()}
-							</span>
-						)}
-					</p>
-				) : (
-					<div className="text-sm">
-						<span className={noLogic}>{m.overview_logic_none()}</span>
-						<p className="mt-1 text-neutral-600">{m.slot_no_logic_folders()}</p>
-						<ul className="list-inside list-disc break-all text-neutral-600">
-							{s.pack_dirs.map((d) => (
-								<li key={d}>
-									<code>{d}</code>
-								</li>
-							))}
-						</ul>
-					</div>
-				)}
+				<Logic key={s.name} slot={s} hold={hold} />
 			</div>
 
-			<div
-				role="tablist"
-				aria-label={m.slot_tabs()}
-				className="flex gap-1 border-b border-neutral-200"
-			>
-				{tabs.map(([v, label]) => (
-					<button
-						key={v}
-						type="button"
-						role="tab"
-						id={`${ids}-tab-${v}`}
-						aria-selected={view === v}
-						aria-controls={`${ids}-panel`}
-						tabIndex={view === v ? 0 : -1}
-						onClick={() => show(v)}
-						onKeyDown={onTabKey}
-						className={`-mb-px border-b-2 px-3 py-1.5 text-sm ${view === v ? "border-neutral-900 font-semibold" : "border-transparent text-neutral-600 hover:text-neutral-900"}`}
-					>
-						{label}
-					</button>
-				))}
-			</div>
-
-			<div
-				role="tabpanel"
-				id={`${ids}-panel`}
-				aria-labelledby={`${ids}-tab-${view}`}
-				className="space-y-6"
-			>
-				{view === "tracker" ? (
-					!s.pack ? (
-						<p className="text-sm text-neutral-500">{m.pack_none()}</p>
-					) : s.logic.kind === "Ready" || s.logic.kind === "NoPack" ? (
-						// NoPack with a pack: it maps no AP location but still runs, for manual tracking.
-						<PackView key={s.name} name={s.name} />
-					) : (
-						// Loading or Failed: the pack line above says which.
-						<p role="status" className="text-sm text-neutral-500">
-							{status}
-						</p>
-					)
-				) : (
-					<SlotDetails
-						slot={s}
-						packs={packs}
-						errorCount={errorCount}
-						none={none}
-					/>
-				)}
-			</div>
-		</main>
-	);
-}
-
-/** The M2 page: the pack chooser, the notifications, the pack's errors, received items and missing locations. */
-function SlotDetails({
-	slot: s,
-	packs,
-	errorCount,
-	none,
-}: {
-	slot: SlotDetail;
-	packs: PackInfo[] | null;
-	errorCount: number;
-	none: boolean;
-}) {
-	return (
-		<>
-			<PackChooser key={JSON.stringify(s.choice)} slot={s} packs={packs} />
-
-			<Notifications key={s.name} slot={s} none={none} />
-
-			{s.errors.length > 0 && (
-				<details className="rounded border border-red-200 bg-red-50 p-3 text-sm">
-					<summary className="cursor-pointer font-medium text-red-800">
-						{m.slot_errors({ count: errorCount })}
-					</summary>
-					{errorCount > s.errors.length && (
-						<p className="mt-2 text-red-800">
-							{m.slot_errors_shown({ count: s.errors.length })}
-						</p>
-					)}
-					<ul className="mt-2 space-y-1 break-words font-mono text-xs">
-						{s.errors.map((e, i) => (
-							// biome-ignore lint/suspicious/noArrayIndexKey: a static list; messages may repeat.
-							<li key={i}>{e}</li>
-						))}
-					</ul>
-				</details>
-			)}
+			<Notifications key={s.name} slot={s} />
 
 			<div className="grid gap-6 min-[800px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
 				<section aria-labelledby="slot-items">
@@ -633,38 +565,8 @@ function SlotDetails({
 					)}
 				</section>
 
-				<section aria-labelledby="slot-missing">
-					<h3
-						id="slot-missing"
-						className="mb-2 flex items-center gap-2 font-semibold"
-					>
-						{m.slot_missing_heading()}
-						{none && <span className={noLogic}>{m.overview_logic_none()}</span>}
-					</h3>
-					{s.missing.length === 0 ? (
-						<p className="text-sm text-neutral-500">{m.slot_missing_empty()}</p>
-					) : (
-						<ul className="divide-y divide-neutral-200 text-sm">
-							{s.missing.map((loc) => {
-								const b = s.pack ? levelBadge(loc.level) : null;
-								return (
-									<li
-										key={loc.id}
-										className="flex items-center justify-between gap-2 py-1"
-									>
-										<span className="break-words">{loc.name}</span>
-										{b && (
-											<span className={`${badge} shrink-0 ${b.tone}`}>
-												{b.text}
-											</span>
-										)}
-									</li>
-								);
-							})}
-						</ul>
-					)}
-				</section>
+				<MissingChecks key={s.name} missing={s.missing} />
 			</div>
-		</>
+		</main>
 	);
 }

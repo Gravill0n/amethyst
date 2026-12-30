@@ -135,9 +135,7 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	])
 		await expect(box(page, name)).toBeChecked();
 	await expect(
-		header(page).getByText(
-			"To silence a single slot, use the Details tab of its page.",
-		),
+		header(page).getByText("To silence a single slot, open its page."),
 	).toBeVisible();
 	expect(await main.boundingBox()).toEqual(before);
 	await onTop(page);
@@ -159,10 +157,11 @@ test("the types are on by default; a change is saved at once, survives a reload 
 		header(page).getByRole("checkbox", { checked: true }),
 	).toHaveCount(4);
 
-	// On the tracker view too.
+	// On a slot's page too.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await expect(page.getByRole("tab", { name: "Tracker" })).toBeVisible();
-	await expect(page.locator("img:visible").first()).toBeVisible();
+	await expect(
+		page.getByRole("heading", { name: "Received items" }),
+	).toBeVisible();
 	await summary(page).click();
 	await expect(box(page, "New hints")).not.toBeChecked();
 	await onTop(page);
@@ -181,7 +180,7 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	await expect(box(page, "Nouveaux indices")).not.toBeChecked();
 	await expect(
 		header(page).getByText(
-			"Pour mettre un seul emplacement en sourdine, utilisez l'onglet Détails de sa page.",
+			"Pour mettre un seul emplacement en sourdine, ouvrez sa page.",
 		),
 	).toBeVisible();
 	await onTop(page);

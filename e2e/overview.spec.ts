@@ -53,7 +53,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await expect(slotRows(page)).toHaveCount(12);
 	for (const col of [
@@ -182,7 +182,7 @@ test("French overview", async ({ page }) => {
 
 /** Overview words that must not leak into the French table and summary. */
 const ENGLISH =
-	/\b(Player|Game|Connection|Checks|Status|Last|Your slots|Others|Connected|Connecting|Reconnecting|Refused|Unknown|Ready|Playing|Goal|Web tracker|ago|now|In logic|No logic|Loading|Pack error)\b/;
+	/\b(Player|Game|Connection|Checks|Status|Last|Your slots|Others|Connected|Connecting|Reconnecting|Refused|Unknown|Ready|Playing|Goal|Web tracker|ago|now|In logic|No logic|Loading)\b/;
 
 /** One atomic read of every slot row's cells: [player, game, state, checks, in logic, status, last sent]. */
 async function table(page: Page) {
@@ -227,7 +227,7 @@ test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
 		localStorage.getItem("PARAGLIDE_LOCALE") ??
 			localStorage.setItem("PARAGLIDE_LOCALE", "en");
 	});
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(slotRows(page)).toHaveCount(12);
 
 	const header = (name: string) =>
@@ -372,7 +372,7 @@ function logic(page: Page, player: RegExp) {
 	return page.getByRole("row", { name: player }).getByRole("cell").nth(3);
 }
 
-test("in logic column: count, labels, sort, pack errors, EN then FR", async ({
+test("in logic column: count, labels, sort, reasons, EN then FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -385,8 +385,8 @@ test("in logic column: count, labels, sort, pack errors, EN then FR", async ({
 
 	const emerald = logic(page, /^Gravi_Emerald/);
 	await expect(emerald).toHaveText(/^\d+$/);
-	await expect(emerald.getByTitle("Pokémon Emerald AP Tracker")).toBeVisible();
-	await expect(logic(page, /^Gravi_Zelda/)).toHaveText("No logic");
+	const zelda = logic(page, /^Gravi_Zelda/);
+	await expect(zelda).toHaveText("3");
 	const others = (await table(page)).filter((r) => !r[0].startsWith("Gravi_"));
 	expect(others.map((r) => r[4])).toEqual(others.map(() => "—"));
 
@@ -404,57 +404,48 @@ test("in logic column: count, labels, sort, pack errors, EN then FR", async ({
 		"title",
 		/reach now/,
 	);
-	for (const dir of ["ascending", "descending"]) {
+	for (const [dir, mine] of [
+		["ascending", ["Gravi_Zelda", "Gravi_Emerald"]],
+		["descending", ["Gravi_Emerald", "Gravi_Zelda"]],
+	] as const) {
 		await header.getByRole("button").click();
 		await expect(header).toHaveAttribute("aria-sort", dir);
 		const rows = await table(page);
-		expect(rows.slice(0, 2).map((r) => r[0])).toEqual([
-			"Gravi_Emerald",
-			"Gravi_Zelda",
-		]);
+		expect(rows.slice(0, 2).map((r) => r[0])).toEqual(mine);
 	}
 	await noHorizontalScroll(page);
 
-	// The mock's Emerald pack logs one error: a warning link after the count, to the slot page.
-	const warning = emerald.getByRole("link", {
-		name: "1 pack error",
-		exact: true,
-	});
-	await expect(warning).toHaveAttribute("title", "1 pack error");
-	await expect(emerald).toHaveText(/^\d+$/);
-	await expect(logic(page, /^Gravi_Zelda/).getByRole("link")).toHaveCount(0);
-	await warning.click();
-	await expect(page).toHaveURL(
-		/\/room\/room-1\/slot\/Gravi_Emerald\?view=details$/,
-	);
-	await expect(page.getByText(/^Pack errors \(1\)/)).toBeVisible();
-	await page.goBack();
-	await expect(slotRows(page)).toHaveCount(12);
-
-	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Failed");
-	await expect(emerald).toHaveText("Pack error");
-	await expect(emerald.getByRole("link")).toHaveCount(0);
-	await expect(
-		emerald.getByTitle(/attempt to index a nil value/),
-	).toBeVisible();
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
 	await expect(emerald).toHaveText("Loading…");
+	await expect(zelda).toHaveText("3");
+
+	// One slot's reason: on hover, and in the cell's text for screen readers.
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=needs_yaml");
+	await expect(emerald.getByTitle("This slot's YAML is needed")).toBeVisible();
+	await expect(emerald).toHaveText("No logic (This slot's YAML is needed)");
+	await expect(zelda).toHaveText("3");
+	await expect(page.getByText(/· 1 stuck$/)).toHaveCount(0);
+	await noHorizontalScroll(page);
+
+	// The room's.
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=no_archipelago");
+	for (const cell of [emerald, zelda])
+		await expect(cell).toHaveText("No logic (Archipelago wasn't found)");
 
 	await page.getByRole("button", { name: "FR" }).click();
 	await expect(
 		page.getByRole("columnheader", { name: "En logique", exact: true }),
 	).toBeVisible();
-	await expect(emerald).toHaveText("Chargement…");
-	await expect(logic(page, /^Gravi_Zelda/)).toHaveText("Aucune logique");
-	await page.goto("/?mockRooms=1&mockActive=1");
-	await expect(
-		emerald.getByRole("link", { name: "1 erreur de pack", exact: true }),
-	).toHaveAttribute("title", "1 erreur de pack");
-	await noHorizontalScroll(page);
-	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Failed");
-	await expect(emerald).toHaveText("Erreur de pack");
+	for (const cell of [emerald, zelda]) {
+		await expect(cell).toHaveText(
+			"Aucune logique (Archipelago est introuvable)",
+		);
+		await expect(cell.getByTitle("Archipelago est introuvable")).toBeVisible();
+	}
 	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
 	await noHorizontalScroll(page);
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
+	await expect(emerald).toHaveText("Chargement…");
 
 	expect(errors).toEqual([]);
 });
@@ -503,7 +494,8 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 		localStorage.getItem("PARAGLIDE_LOCALE") ??
 			localStorage.setItem("PARAGLIDE_LOCALE", "en");
 	});
-	await page.goto("/?mockRooms=1&mockActive=1");
+	// Your first slot has no count yet.
+	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
 	await expect(slotRows(page)).toHaveCount(12);
 
 	const show = page.getByLabel("Show", { exact: true });
@@ -512,7 +504,7 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 	await expect(show).toBeFocused();
 	await show.selectOption({ label: "With checks in logic" });
 	await expect(slotRows(page)).toHaveCount(1);
-	await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
+	await expect(slotRows(page)).toHaveText([/^Gravi_Zelda/]);
 	await expect(
 		page.getByRole("columnheader", { name: "Others", exact: true }),
 	).toHaveCount(0);
@@ -524,7 +516,7 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 	for (const dir of ["ascending", "descending"]) {
 		await header.getByRole("button").click();
 		await expect(header).toHaveAttribute("aria-sort", dir);
-		await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
+		await expect(slotRows(page)).toHaveText([/^Gravi_Zelda/]);
 	}
 
 	await page.reload();

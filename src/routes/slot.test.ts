@@ -1,71 +1,97 @@
 import { expect, test } from "vitest";
-import {
-	choiceOf,
-	levelBadge,
-	packsFor,
-	validateSlotSearch,
-	viewOf,
-} from "./slot.tsx";
+import type { SlotDetail } from "../ipc.ts";
+import { groupChecks } from "./slot.tsx";
 
-test("missing location levels map to badges", () => {
+type Check = SlotDetail["missing"][number];
+let id = 0;
+const check = (
+	name: string,
+	region: string | null,
+	in_logic: boolean | null = false,
+): Check => ({ id: ++id, name, region, in_logic });
+
+/** Each group as [region, in logic, left, names of the checks the filter keeps]. */
+const summary = (missing: Check[], filter = "") =>
+	groupChecks(missing, filter).map((g) => [
+		g.region,
+		g.inLogic,
+		g.left,
+		g.checks.map((c) => c.name),
+	]);
+
+test("groups by region in natural order, checks without a region last", () => {
 	expect(
-		(
-			[
-				"Normal",
-				"SequenceBreak",
-				"Inspect",
-				"Partial",
-				"None",
-				"Cleared",
-				null,
-			] as const
-		).map((l) => levelBadge(l)?.text ?? null),
+		summary([
+			check("Ball", "Route 110", true),
+			check("Berry", null, true),
+			check("Coin", "Route 9"),
+			check("Fossil", "Route 110"),
+			check("Gem", ""),
+			check("Orb", "cave", true),
+		]),
 	).toEqual([
-		"In logic",
-		"Sequence break",
-		"Inspect",
-		"Out of logic",
-		"Out of logic",
-		null,
-		null,
+		["cave", 1, 1, ["Orb"]],
+		["Route 9", 0, 1, ["Coin"]],
+		["Route 110", 1, 2, ["Ball", "Fossil"]],
+		[null, 1, 2, ["Berry", "Gem"]],
 	]);
 });
 
-test("packs for the slot's game come first and the first one is automatic", () => {
-	const pack = (uid: string, game_name: string) => ({
-		uid,
-		name: uid,
-		game_name,
-		version: "1",
-		variants: [],
-	});
-	const packs = [
-		pack("a", "Celeste"),
-		pack("b", "Pokémon Emerald"),
-		pack("c", "pokemon emerald"),
+test("counts add up to the slot's totals", () => {
+	const missing = Array.from({ length: 50 }, (_, i) =>
+		check(`Item ${i}`, i % 7 ? `Region ${i % 7}` : null, i % 3 === 0),
+	);
+	const groups = groupChecks(missing, "");
+	expect(groups.reduce((n, g) => n + g.left, 0)).toBe(50);
+	expect(groups.reduce((n, g) => n + g.inLogic, 0)).toBe(
+		missing.filter((c) => c.in_logic).length,
+	);
+});
+
+test("without regions, everything is in one group that has none", () => {
+	expect(
+		summary([check("Ball", null, null), check("Coin", null, null)]),
+	).toEqual([[null, 0, 2, ["Ball", "Coin"]]]);
+	expect(summary([])).toEqual([]);
+});
+
+test("the filter ignores case, accents and outer spaces, and keeps the counts", () => {
+	const missing = [
+		check("Poké Ball", "Route 1", true),
+		check("Potion", "Route 1", true),
+		check("Potion", null),
 	];
-	const { auto, sorted } = packsFor(packs, "Pokemon Emerald");
-	expect(auto?.uid).toBe("b");
-	expect(sorted.map((p) => p.uid)).toEqual(["b", "c", "a"]);
-	expect(packsFor(packs, "Zelda").auto).toBeNull();
+	const kept = [
+		["Route 1", 2, 2, ["Poké Ball"]],
+		[null, 0, 1, []],
+	];
+	expect(summary(missing, "  POKE ")).toEqual(kept);
+	// Typed with a combining accent.
+	expect(summary(missing, "poke\u0301")).toEqual(kept);
+	expect(summary(missing, "   ")).toEqual(summary(missing));
 });
 
-test("select values map to pack choices", () => {
-	expect(choiceOf("auto", "x")).toEqual({ kind: "Auto" });
-	expect(choiceOf("none", "")).toEqual({ kind: "None" });
-	expect(choiceOf("ap_emerald", "v")).toEqual({
-		kind: "Pack",
-		detail: { uid: "ap_emerald", variant: "v" },
-	});
+test("a filter that matches a region keeps all of its checks", () => {
+	expect(
+		summary(
+			[
+				check("Ball", "Forêt"),
+				check("Coin", "Forêt"),
+				check("Foret key", "Cave"),
+				check("Gem", "Cave"),
+			],
+			"foret",
+		),
+	).toEqual([
+		["Cave", 0, 2, ["Foret key"]],
+		["Forêt", 0, 2, ["Ball", "Coin"]],
+	]);
 });
 
-test("the slot view comes from the URL, else Tracker with a pack and Details without", () => {
-	expect(validateSlotSearch({ view: "details" })).toEqual({ view: "details" });
-	expect(validateSlotSearch({ view: "tracker" })).toEqual({ view: "tracker" });
-	expect(validateSlotSearch({ view: "map" })).toEqual({});
-	expect(validateSlotSearch({})).toEqual({});
-	expect(viewOf(undefined, true)).toBe("tracker");
-	expect(viewOf(undefined, false)).toBe("details");
-	expect(viewOf("details", true)).toBe("details");
-	expect(viewOf("tracker", false)).toBe("tracker");
+test("a filter that matches nothing keeps no check", () => {
+	expect(
+		groupChecks([check("Ball", "Cave"), check("Coin", null)], "zzz").flatMap(
+			(g) => g.checks,
+		),
+	).toEqual([]);
 });
