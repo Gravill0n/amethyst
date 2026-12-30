@@ -5,16 +5,19 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Cursor, Write};
+use std::ops::Deref;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
-use std::sync::mpsc;
+use std::process::{Child, ChildStdin, Command};
+use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use amethyst::archipelago;
-use serde_json::Value;
+use serde_json::{Value, json};
+use zip::ZipWriter;
+use zip::write::SimpleFileOptions;
 
 fn launcher() -> PathBuf {
     std::env::var_os("AMETHYST_ARCHIPELAGO")
@@ -33,23 +36,57 @@ impl Drop for Group {
     }
 }
 
-/// An empty home for Archipelago, with the tracker and our helper in its worlds folder.
-fn scratch(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let _ = fs::remove_dir_all(&dir);
-    fs::create_dir_all(dir.join("tmp")).unwrap();
-    let worlds = dir.join("data/Archipelago/worlds");
-    fs::create_dir_all(&worlds).unwrap();
-    let installed = std::env::home_dir()
+/// An empty home for Archipelago, removed when the test ends: it may hold copies of the user's YAMLs.
+struct Scratch(PathBuf);
+
+impl Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let removed = fs::remove_dir_all(&self.0);
+        if !thread::panicking() {
+            removed.unwrap();
+        }
+    }
+}
+
+/// The user's own Archipelago folder, only read.
+fn installed() -> PathBuf {
+    std::env::home_dir()
         .unwrap()
-        .join(".local/share/Archipelago/worlds");
-    fs::copy(
-        installed.join("tracker.apworld"),
-        worlds.join("tracker.apworld"),
-    )
-    .unwrap();
-    archipelago::install(&worlds).unwrap();
-    dir
+        .join(".local/share/Archipelago")
+}
+
+impl Scratch {
+    /// With the tracker, our helper, the invented games and the user's `apworlds` in its worlds folder.
+    fn new(name: &str, apworlds: &[&str]) -> Scratch {
+        let dir = Scratch(Path::new(env!("CARGO_TARGET_TMPDIR")).join(name));
+        let _ = fs::remove_dir_all(&*dir);
+        fs::create_dir_all(dir.join("tmp")).unwrap();
+        fs::create_dir_all(dir.players()).unwrap();
+        let worlds = dir.join("data/Archipelago/worlds");
+        fs::create_dir_all(&worlds).unwrap();
+        for file in [&["tracker.apworld"], apworlds].concat() {
+            fs::copy(installed().join("worlds").join(file), worlds.join(file)).unwrap();
+        }
+        archipelago::install(&worlds).unwrap();
+        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file("amethyst_games/__init__.py", SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(include_bytes!("helper_world.py")).unwrap();
+        let games = zip.finish().unwrap().into_inner();
+        fs::write(worlds.join("amethyst_games.apworld"), games).unwrap();
+        dir
+    }
+
+    fn players(&self) -> PathBuf {
+        self.join("data/Archipelago/Players")
+    }
 }
 
 /// Every variable that says where Archipelago writes, inside `dir`.
@@ -90,53 +127,389 @@ fn left(group: u32, tmp: &Path) -> Vec<String> {
     left
 }
 
+/// A started helper that has said hello.
+struct Helper {
+    group: Group,
+    stdin: Option<ChildStdin>,
+    lines: Receiver<String>,
+    hello: Value,
+}
+
+impl Helper {
+    fn start(dir: &Scratch) -> Helper {
+        let started = Instant::now();
+        let mut command = archipelago::command(&launcher(), vars(dir));
+        // Archipelago logs lines of the YAMLs there: not for the test's output.
+        command.stderr(fs::File::create(dir.join("stderr")).unwrap());
+        let mut group = Group(command.process_group(0).spawn().unwrap());
+        // Read in a thread: without our component, the launcher stays open and says nothing more.
+        let stdout = BufReader::new(group.0.stdout.take().unwrap());
+        let (line, lines) = mpsc::channel();
+        thread::spawn(move || {
+            stdout
+                .lines()
+                .map_while(Result::ok)
+                .try_for_each(|l| line.send(l))
+        });
+        let stdin = group.0.stdin.take();
+        let mut helper = Helper {
+            group,
+            stdin,
+            lines,
+            hello: Value::Null,
+        };
+        helper.hello = helper.answer(Duration::from_secs(90));
+        println!("hello after {:?}", started.elapsed());
+        helper
+    }
+
+    /// The next JSON line: Archipelago logs on stdout before the helper starts.
+    fn answer(&self, limit: Duration) -> Value {
+        let deadline = Instant::now() + limit;
+        loop {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            let line = self.lines.recv_timeout(wait).expect("no answer");
+            if let Ok(answer) = serde_json::from_str(&line) {
+                break answer;
+            }
+        }
+    }
+
+    fn send(&mut self, line: &str) {
+        writeln!(self.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    fn ask(&mut self, message: &Value) -> Value {
+        self.send(&message.to_string());
+        let answer = self.answer(Duration::from_secs(30));
+        assert_eq!(answer["slot"], message["slot"]);
+        answer
+    }
+
+    /// Closes stdin, then waits until nothing is left.
+    fn end(mut self, dir: &Scratch) {
+        drop(self.stdin.take());
+        let ended = Instant::now();
+        loop {
+            // Also reaps our child once it has ended.
+            let exited = self.group.0.try_wait().unwrap().is_some();
+            let left = left(self.group.0.id(), &dir.join("tmp"));
+            if exited && left.is_empty() {
+                break;
+            }
+            assert!(ended.elapsed() < Duration::from_secs(5), "left: {left:#?}");
+            thread::sleep(Duration::from_millis(50));
+        }
+        println!("nothing left after {:?}", ended.elapsed());
+    }
+}
+
+/// `load` for an invented game. Its slot's own folder is `<dir>/yamls/<slot>`.
+fn load(dir: &Scratch, slot: &str, game: &str, name: &str, slot_data: Value) -> Value {
+    json!({
+        "op": "load", "slot": slot, "game": game, "number": 2, "name": name, "team": 0,
+        "slot_data": slot_data, "yaml_dir": dir.join("yamls").join(slot),
+    })
+}
+
+/// `update` for the invented games, whose locations are 1 and 2.
+fn update(slot: &str, items: &[u32]) -> Value {
+    let items: Vec<_> = items.iter().map(|item| json!([item, -1, 1, 1])).collect();
+    json!({"op": "update", "slot": slot, "rev": [1, items.len()], "items": items, "locations": [1, 2]})
+}
+
 #[test]
 #[ignore = "needs AMETHYST_ARCHIPELAGO"]
 fn says_hello_and_leaves_nothing_behind() {
-    let dir = scratch("real-helper-hello");
-    let tmp = dir.join("tmp");
-    let started = Instant::now();
-    let mut command = archipelago::command(&launcher(), vars(&dir));
-    let mut helper = Group(command.process_group(0).spawn().unwrap());
-    let group = helper.0.id();
-
-    // Read in a thread: without our component, the launcher stays open and says nothing more.
-    let stdout = BufReader::new(helper.0.stdout.take().unwrap());
-    let (line, lines) = mpsc::channel();
-    thread::spawn(move || {
-        stdout
-            .lines()
-            .map_while(Result::ok)
-            .try_for_each(|l| line.send(l))
-    });
-    let deadline = started + Duration::from_secs(90);
-    let hello: Value = loop {
-        let wait = deadline.saturating_duration_since(Instant::now());
-        let line = lines.recv_timeout(wait).expect("no hello");
-        println!("{line}");
-        // Archipelago logs on stdout before the helper starts.
-        if let Ok(hello) = serde_json::from_str(&line) {
-            break hello;
-        }
-    };
-    println!("hello after {:?}", started.elapsed());
-    assert_eq!(hello["op"], "hello");
+    let dir = Scratch::new("real-helper-hello", &[]);
+    let helper = Helper::start(&dir);
+    assert_eq!(helper.hello["op"], "hello");
     for program in ["archipelago", "tracker"] {
-        assert!(hello["versions"][program].is_string(), "{hello}");
+        assert!(helper.hello["versions"][program].is_string());
     }
+    helper.end(&dir);
+}
 
-    drop(helper.0.stdin.take());
-    let ended = Instant::now();
-    loop {
-        // Also reaps our child once it has ended.
-        let exited = helper.0.try_wait().unwrap().is_some();
-        let left = left(group, &tmp);
-        if exited && left.is_empty() {
-            break;
+/// A recorded point of a slot: its `Connected`, its items and all its locations.
+fn recorded(game: &str, point: &str) -> (Value, Vec<Value>, Vec<Value>) {
+    let path = format!(
+        "{}/tests/fixtures/{game}/{point}.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let session = fs::read_to_string(path).unwrap();
+    let commands: Vec<Value> = (session.lines())
+        .flat_map(|line| serde_json::from_str::<Vec<Value>>(line).unwrap())
+        .collect();
+    let connected = commands.iter().find(|c| c["cmd"] == "Connected").unwrap();
+    let locations = ["missing_locations", "checked_locations"]
+        .iter()
+        .flat_map(|list| connected[list].as_array().unwrap().clone())
+        .collect();
+    let items = (commands.iter().filter(|c| c["cmd"] == "ReceivedItems"))
+        .flat_map(|c| c["items"].as_array().unwrap())
+        .map(|i| json!([i["item"], i["location"], i["player"], i["flags"]]))
+        .collect();
+    (connected.clone(), items, locations)
+}
+
+/// The spec's nine counts, from one process, the games in turn.
+#[test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO and the user's apworlds and Emerald YAML"]
+fn recorded_slots_have_the_measured_logic() {
+    let dir = Scratch::new(
+        "real-helper-recorded",
+        &[
+            "pokemon_emerald.apworld",
+            "pokemon_platinum.apworld",
+            "celeste_open_world.apworld",
+        ],
+    );
+    for file in fs::read_dir(installed().join("Players")).unwrap() {
+        let file = file.unwrap();
+        if file.file_type().unwrap().is_file() {
+            fs::copy(file.path(), dir.players().join(file.file_name())).unwrap();
         }
-        assert!(ended.elapsed() < Duration::from_secs(5), "left: {left:#?}");
+    }
+    let games = ["emerald", "platinum", "celeste"];
+    let mut helper = Helper::start(&dir);
+    for game in games {
+        let (connected, _, locations) = recorded(game, "start");
+        let info = &connected["slot_info"][connected["slot"].to_string()];
+        let started = Instant::now();
+        let loaded = helper.ask(&json!({
+            "op": "load", "slot": game, "game": info["game"], "number": connected["slot"],
+            "name": info["name"], "team": connected["team"], "slot_data": connected["slot_data"],
+            "yaml_dir": dir.join("yamls").join(game),
+        }));
+        let took = started.elapsed();
+        assert_eq!(loaded["op"], "loaded", "{game}: {}", loaded["why"]);
+        let regions = loaded["regions"].as_object().unwrap();
+        let version = loaded["world_version"].as_str().unwrap();
+        println!("{game} {version}: {} regions in {took:?}", regions.len());
+        let placed: Vec<&Value> = (regions.values())
+            .flat_map(|ids| ids.as_array().unwrap())
+            .collect();
+        assert!(locations.iter().all(|l| placed.contains(&l)), "{game}");
+        assert_eq!(loaded["yaml_digest"].is_string(), game == "emerald");
+        assert_eq!(loaded["restores_options"], game != "emerald");
+    }
+    for (point, counts) in [
+        ("start", [79, 33, 29]),
+        ("near_goal", [568, 34, 51]),
+        ("mid", [423, 34, 29]),
+    ] {
+        for (game, count) in games.into_iter().zip(counts) {
+            let (_, items, locations) = recorded(game, point);
+            let rev = json!([1, items.len()]);
+            let message = json!({
+                "op": "update", "slot": game, "rev": rev, "items": items, "locations": locations,
+            });
+            let started = Instant::now();
+            let logic = helper.ask(&message);
+            let took = started.elapsed();
+            assert_eq!(logic["op"], "logic", "{game} {point}: {}", logic["why"]);
+            let in_logic = logic["in_logic"].as_array().unwrap().len();
+            println!(
+                "{game} {point}: {in_logic}, goal {}, {took:?}",
+                logic["goal"]
+            );
+            assert_eq!(in_logic, count, "{game} {point}");
+            assert_eq!(logic["goal"], false);
+            assert_eq!(logic["rev"], rev);
+        }
+    }
+    helper.end(&dir);
+}
+
+#[test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO"]
+fn a_failure_stays_with_its_slot() {
+    let dir = Scratch::new("real-helper-failures", &[]);
+    let mut helper = Helper::start(&dir);
+    let tiny = |slot, slot_data| load(&dir, slot, "Amethyst Tiny", "Tester", slot_data);
+    let loaded = json!({
+        "op": "loaded", "slot": "good", "world_version": "0.0.0", "regions": {"Menu": [1, 2]},
+        "yaml_digest": null, "restores_options": true,
+    });
+    assert_eq!(helper.ask(&tiny("good", json!({}))), loaded);
+    let mut check = |message: Value, why: &str, detail: Option<&str>| {
+        let failed = helper.ask(&message);
+        assert_eq!(failed["op"], "failed", "{failed}");
+        assert_eq!(failed["why"], why, "{failed}");
+        match detail {
+            Some(text) => assert!(failed["detail"].as_str().unwrap().contains(text)),
+            None => assert!(failed.get("detail").is_none(), "{failed}"),
+        }
+        let logic = helper.ask(&update("good", &[]));
+        assert_eq!(logic["in_logic"], json!([1]), "{logic}");
+    };
+    let game = |game| load(&dir, "other", game, "Tester", json!({}));
+    check(game("No Such Game"), "no_apworld", None);
+    check(game("Amethyst Disabled"), "disabled", None);
+    check(game("Amethyst Yaml"), "needs_yaml", None);
+    let broken = tiny("other", json!({"broken": true}));
+    check(broken, "generator", Some("the options are broken"));
+    let unread = tiny("other", json!({"unread": true}));
+    check(unread, "generator", Some("the slot data is broken"));
+    let refused = tiny("other", json!({"refused": true}));
+    check(refused, "generator", Some("the options are refused"));
+    check(tiny("other", json!({"exits": true})), "crash", Some("Exit"));
+    // A slot that failed to load has no logic, even if it had before.
+    check(update("other", &[]), "crash", Some("KeyError"));
+    check(
+        json!({"op": "load", "slot": "other"}),
+        "crash",
+        Some("game"),
+    );
+    check(update("good", &[2]), "crash", Some("the rule is broken"));
+
+    for line in ["nonsense", "[]", "{}", r#"{"op": "sing", "slot": "good"}"#] {
+        helper.send(line);
+    }
+    let logic =
+        json!({"op": "logic", "slot": "good", "rev": [1, 1], "in_logic": [1, 2], "goal": true});
+    assert_eq!(helper.ask(&update("good", &[1])), logic);
+    helper.end(&dir);
+}
+
+#[test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO"]
+fn a_slot_uses_its_own_yaml() {
+    let dir = Scratch::new("real-helper-yaml", &[]);
+    let yaml = |name: &str, chests: &str| {
+        format!("name: {name}\ngame: Amethyst Yaml\nAmethyst Yaml:\n  chests: {chests}\n")
+    };
+    let players = dir.players();
+    let several = [
+        yaml("Other", "1"),
+        yaml("Tester{number}", "3"),
+        "name: Tester2\ngame: Amethyst Tiny\nAmethyst Tiny: {}\n".into(),
+    ];
+    fs::write(players.join("several.yaml"), several.join("---\n")).unwrap();
+    let weighted = "name: {Weighted: 1, Never: 0}\ngame: {Amethyst Tiny: 5, Amethyst Yaml: 1}\n\
+        quantity: 2\nAmethyst Tiny: {}\nAmethyst Yaml: {chests: 4}\n";
+    fs::write(players.join("weighted.yaml"), weighted).unwrap();
+    fs::write(players.join("twin1.yaml"), yaml("Twin", "1")).unwrap();
+    fs::write(players.join("twin2.yaml"), yaml("Twin", "2")).unwrap();
+    fs::write(players.join("same1.yaml"), yaml("Same", "random")).unwrap();
+    fs::write(players.join("same2.yaml"), yaml("Same", "random")).unwrap();
+    fs::write(players.join("braces.yaml"), yaml("\"{{number}}\"", "6")).unwrap();
+    fs::write(players.join("broken.yaml"), [0xff, 0x00]).unwrap();
+
+    let mut helper = Helper::start(&dir);
+    let slot = |name| load(&dir, name, "Amethyst Yaml", name, json!({}));
+    let picked = |name, file: &Path| {
+        let mut message = slot(name);
+        message["yaml"] = json!(file);
+        message
+    };
+    let copies = |name: &str| -> Vec<String> {
+        (fs::read_dir(dir.join("yamls").join(name))
+            .into_iter()
+            .flatten())
+        .map(|f| fs::read_to_string(f.unwrap().path()).unwrap())
+        .collect()
+    };
+    let room = |loaded: &Value| {
+        assert_eq!(loaded["op"], "loaded", "{loaded}");
+        assert_eq!(loaded["yaml_digest"].as_str().unwrap().len(), 64);
+        assert_eq!(loaded["restores_options"], false);
+        let regions = loaded["regions"].as_object().unwrap();
+        regions.keys().next().unwrap().clone()
+    };
+
+    // Found in `Players`: only the slot's document is copied.
+    let found = helper.ask(&slot("Tester2"));
+    assert_eq!(room(&found), "Room 3");
+    let copy = copies("Tester2");
+    assert_eq!(copy.len(), 1);
+    assert!(!copy[0].contains("Other") && !copy[0].contains("Tiny"));
+    assert_eq!(room(&helper.ask(&slot("Weighted"))), "Room 4");
+    assert_eq!(room(&helper.ask(&slot("{number}"))), "Room 6");
+    let twin = helper.ask(&slot("Twin"));
+    assert_eq!(
+        (&twin["why"], &twin["detail"]),
+        (&json!("needs_yaml"), &json!("several"))
+    );
+    assert_eq!(copies("Twin"), [""; 0]);
+    // A "random" option gives the same checks at each start.
+    let random = helper.ask(&slot("Same"));
+    room(&random);
+    assert_eq!(helper.ask(&slot("Same")), random);
+
+    // The copy stays the slot's YAML, whatever happens in `Players`.
+    fs::remove_file(players.join("several.yaml")).unwrap();
+    assert_eq!(helper.ask(&slot("Tester2")), found);
+
+    // A refused file changes nothing.
+    let file = dir.join("picked.yaml");
+    let tiny = "name: Tester2\ngame: Amethyst Tiny\nAmethyst Tiny: {}\n";
+    for (content, detail) in [
+        (yaml("Other", "5").as_bytes(), "wrong_name"),
+        (tiny.as_bytes(), "wrong_game"),
+        (b"name: [", "unreadable"),
+        (&[0xff, 0x00], "unreadable"),
+        (&vec![b'#'; (1 << 20) + 1], "too_large"),
+    ] {
+        fs::write(&file, content).unwrap();
+        let refused = helper.ask(&picked("Tester2", &file));
+        assert_eq!(refused["why"], "bad_yaml", "{refused}");
+        assert_eq!(refused["detail"], detail, "{refused}");
+        assert_eq!(copies("Tester2"), copy);
+    }
+    let missing = helper.ask(&picked("Tester2", &dir.join("missing.yaml")));
+    assert_eq!(missing["detail"], "unreadable", "{missing}");
+    assert_eq!(helper.ask(&slot("Tester2")), found);
+
+    // A good one replaces the copy, though the slot data is the same.
+    fs::write(&file, yaml("Tester2", "5")).unwrap();
+    let replaced = helper.ask(&picked("Tester2", &file));
+    assert_eq!(room(&replaced), "Room 5");
+    assert_ne!(replaced["yaml_digest"], found["yaml_digest"]);
+    fs::remove_file(&file).unwrap();
+    assert_eq!(helper.ask(&slot("Tester2")), replaced);
+
+    // Also for a world that the tracker generates again from slot data.
+    let restored = |chests, slot_data| {
+        let yaml = yaml("Tester", chests).replace("Amethyst Yaml", "Amethyst Restored");
+        fs::write(&file, yaml).unwrap();
+        let mut message = load(&dir, "restored", "Amethyst Restored", "Tester", slot_data);
+        message["yaml"] = json!(file);
+        message
+    };
+    for (chests, room) in [("7", "Room 7"), ("8", "Room 8")] {
+        let loaded = helper.ask(&restored(chests, json!({"seed": 1})));
+        assert_eq!(loaded["restores_options"], true, "{loaded}");
+        assert_eq!(loaded["regions"], json!({room: [1]}));
+    }
+    let unread = helper.ask(&restored("8", json!({"unread": true})));
+    assert_eq!(unread["why"], "generator", "{unread}");
+    helper.end(&dir);
+}
+
+#[test]
+#[ignore = "needs AMETHYST_ARCHIPELAGO"]
+fn a_looping_game_ends_with_stdin() {
+    let dir = Scratch::new("real-helper-loop", &[]);
+    let mut helper = Helper::start(&dir);
+    helper.send(
+        &load(
+            &dir,
+            "a",
+            "Amethyst Tiny",
+            "Tester",
+            json!({"endless": true}),
+        )
+        .to_string(),
+    );
+    let silent = helper.lines.recv_timeout(Duration::from_secs(3));
+    assert!(silent.is_err(), "{silent:?}");
+    drop(helper.stdin.take());
+    let ended = Instant::now();
+    // The temp files of Archipelago stay in this case.
+    while helper.group.0.try_wait().unwrap().is_none() {
+        assert!(ended.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(50));
     }
-    println!("nothing left after {:?}", ended.elapsed());
-    fs::remove_dir_all(&dir).unwrap();
+    println!("gone after {:?}", ended.elapsed());
 }
