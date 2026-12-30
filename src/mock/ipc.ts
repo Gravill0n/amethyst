@@ -88,6 +88,8 @@ export type MockState = {
 	logic: "Loading" | "Failed" | "ManyErrors" | "NoPackLoaded" | "Stuck" | null;
 	/** `mockSetPackError`: set_slot_pack fails. */
 	setPackError?: boolean;
+	/** `mockLocaleError`: set_locale fails. */
+	localeError?: boolean;
 	/** `mockHintError`: request_hint fails with this HintError, or throws (`throw`). */
 	hintError?: string | null;
 	/** Saved pack choices by slot name; absent means Auto. */
@@ -382,6 +384,7 @@ const SEED_CHAT: ChatLine[] = [
  * `mockHintError=<HintError>` makes request_hint fail with it once its checks pass (no hint, no
  * points spent); `mockHintError=throw` makes it throw instead.
  * set_slot_pack saves a choice and restarts the room; `mockSetPackError=1` makes it fail.
+ * `mockLocaleError=1` makes set_locale fail.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -437,6 +440,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			? (params.get("mockLogic") as MockState["logic"])
 			: null,
 		setPackError: params.get("mockSetPackError") === "1",
+		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
 		choices: {},
 		pack: seedPack(),
@@ -861,6 +865,9 @@ export function createMock(
 					: { web_tracker: MOCK_TRACKER, server: "archipelago.gg:38282" };
 				return page;
 			}
+			case "set_locale":
+				if (s.localeError) throw "mock: set_locale failed";
+				return null;
 			default:
 				throw new Error(`mock ipc: unknown command ${cmd}`);
 		}

@@ -46,6 +46,7 @@ import {
 	SlotRow,
 	saveRoom,
 	sendChat,
+	setLocale,
 	setSlotPack,
 	type UpdateRoomInput,
 	updateRoom,
@@ -774,6 +775,25 @@ test("slot and pack wrappers call get_slot, list_packs and set_slot_pack", async
 		["list_packs", {}],
 		["set_slot_pack", { name: "Gravi_Emerald", choice: { kind: "None" } }],
 	]);
+});
+
+test("setLocale sends the locale and rejects when the command fails", async () => {
+	const calls: [string, unknown][] = [];
+	const mock = createMock(new URLSearchParams());
+	mockIPC((cmd, args) => {
+		calls.push([cmd, args]);
+		return mock.handle(cmd, args);
+	});
+	await setLocale("en");
+	await setLocale("fr");
+	expect(calls).toEqual([
+		["set_locale", { locale: "en" }],
+		["set_locale", { locale: "fr" }],
+	]);
+
+	const failing = createMock(new URLSearchParams("mockLocaleError=1"));
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	await expect(setLocale("en")).rejects.toBe("mock: set_locale failed");
 });
 
 test("sendChat resolves null when sent", async () => {

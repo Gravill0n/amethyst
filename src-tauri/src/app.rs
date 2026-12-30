@@ -41,6 +41,8 @@ pub struct AppState {
     pub runner: Mutex<Option<RoomRunner>>,
     /// When each hosted room's port was last looked up (see `refresh_port`).
     pub port_checked: Mutex<HashMap<RoomId, Instant>>,
+    /// The app's language, for notifications: the page sends it at every load (`set_locale`).
+    pub locale: Mutex<Locale>,
 }
 
 /// Least time between two port lookups of one room.
@@ -913,10 +915,8 @@ async fn watch_notes(state: &AppState, mut changed: watch::Receiver<()>, show: i
         let Some(views) = current_runner(state, &changed, RoomRunner::views) else {
             return;
         };
-        notifier
-            .update(Locale::En, &views)
-            .into_iter()
-            .for_each(&show);
+        let locale = *state.locale.lock().unwrap();
+        notifier.update(locale, &views).into_iter().for_each(&show);
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -1237,6 +1237,12 @@ async fn resolve_room_page(url: String) -> Result<RoomPage, WebTrackerError> {
     webtracker::resolve_room_page(&url).await
 }
 
+/// The language of the next notifications. Sync: it only takes the short `locale` lock.
+#[tauri::command]
+fn set_locale(state: tauri::State<'_, AppState>, locale: Locale) {
+    *state.locale.lock().unwrap() = locale;
+}
+
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
@@ -1251,6 +1257,7 @@ pub fn run() {
                 rooms,
                 runner: Mutex::new(None),
                 port_checked: Mutex::default(),
+                locale: Mutex::default(),
             });
             // Auto-connect the persisted active room, off the main thread (keyring, fsync).
             tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
@@ -1294,7 +1301,8 @@ pub fn run() {
             click_item,
             click_section,
             reset_overrides,
-            resolve_room_page
+            resolve_room_page,
+            set_locale
         ])
         .run(tauri::generate_context!())
         .expect("error while running the Tauri application");
@@ -1600,6 +1608,18 @@ mod tests {
         assert_eq!(current_overview(&file, None).unwrap().runner, 0);
     }
 
+    fn app_state(dir: &Path) -> AppState {
+        AppState {
+            config_dir: dir.into(),
+            cache_dir: dir.into(),
+            secrets: KeyringStore,
+            rooms: Mutex::default(),
+            runner: Mutex::new(None),
+            port_checked: Mutex::default(),
+            locale: Mutex::default(),
+        }
+    }
+
     #[tokio::test]
     async fn a_replaced_runners_watcher_ends_and_the_next_one_starts_from_nothing() {
         use crate::room::tests::{room, set_goal_status, wait_until};
@@ -1616,14 +1636,7 @@ mod tests {
             r
         };
         let first = start([20, 20]);
-        let state = Arc::new(AppState {
-            config_dir: dir.clone(),
-            cache_dir: dir.clone(),
-            secrets: KeyringStore,
-            rooms: Mutex::default(),
-            runner: Mutex::new(None),
-            port_checked: Mutex::default(),
-        });
+        let state = Arc::new(app_state(&dir));
         let shown = Arc::new(Mutex::new(Vec::<String>::new()));
         let watch = |r: &RoomRunner| {
             let (state, shown, changed) = (state.clone(), shown.clone(), r.subscribe());
@@ -1667,6 +1680,52 @@ mod tests {
             .await
             .expect("a disconnected room's watcher ends")
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_language_switch_applies_to_the_next_toast() {
+        use crate::room::tests::{room, set_goal_status, wait_until};
+        let dir = temp_dir("locale");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let runner = RoomRunner::start(&room, "", &dir, BTreeMap::new());
+        set_goal_status(&runner, "P2", Some(20));
+        set_goal_status(&runner, "P3", Some(20));
+        let changed = runner.subscribe();
+        let state = app_state(&dir);
+        *state.runner.lock().unwrap() = Some(runner);
+        let reach_goal = |player| {
+            let runner = state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), player, Some(30));
+        };
+        let titles = Mutex::new(Vec::<String>::new());
+        let switch = async {
+            // Lets the watcher adopt its first state.
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            reach_goal("P2");
+            wait_until("P2's toast", || *titles.lock().unwrap() == ["Goal reached"]).await;
+            *state.locale.lock().unwrap() = Locale::Fr;
+            reach_goal("P3");
+            wait_until("P3's toast", || {
+                *titles.lock().unwrap() == ["Goal reached", "Objectif atteint"]
+            })
+            .await;
+        };
+        tokio::select! {
+            () = watch_notes(&state, changed, |n| titles.lock().unwrap().push(n.title)) => {
+                panic!("the watcher ended")
+            }
+            () = switch => {}
+        }
+    }
+
+    #[test]
+    fn set_locale_takes_only_en_and_fr() {
+        let parse = |s: &str| serde_json::from_value::<Locale>(s.into()).ok();
+        assert_eq!(parse("en"), Some(Locale::En));
+        assert_eq!(parse("fr"), Some(Locale::Fr));
+        for bad in ["", "de", "En", "fr-FR"] {
+            assert_eq!(parse(bad), None, "{bad:?}");
+        }
     }
 
     #[test]

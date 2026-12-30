@@ -9,6 +9,7 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::room::{CLIENT_GOAL, SlotView};
@@ -24,8 +25,10 @@ static EN: LazyLock<Map<String, Value>> =
 static FR: LazyLock<Map<String, Value>> =
     LazyLock::new(|| parse(include_str!("../../messages/fr.json")));
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Locale {
+    #[default]
     En,
     Fr,
 }

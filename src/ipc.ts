@@ -559,6 +559,11 @@ export function resolveRoomPage(
 	return call("resolve_room_page", { url }, RoomPage, WebTrackerError);
 }
 
+/** The language of Rust's notifications. Unlike Paraglide's `setLocale`, the page doesn't change. */
+export async function setLocale(locale: "en" | "fr"): Promise<void> {
+	await invoke("set_locale", { locale });
+}
+
 /**
  * New chat lines, batched (≤ 4/s). Ids restart with each runner: reload with `getChat` when
  * `Overview.runner` changes, ignore events of another runner, and drop ids already shown.

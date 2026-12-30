@@ -9,7 +9,7 @@ import {
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
-import { getRoom, listRooms } from "./ipc.ts";
+import { getRoom, listRooms, setLocale } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
@@ -140,6 +140,9 @@ if (import.meta.env.VITE_MOCK_IPC === "1") {
 	const { installMockIpc } = await import("./mock/ipc.ts");
 	installMockIpc();
 }
+
+// Not awaited: rendering never depends on it. A language switch reloads the page and sends it again.
+setLocale(getLocale()).catch((e) => console.warn("set_locale failed", e));
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root not found");
