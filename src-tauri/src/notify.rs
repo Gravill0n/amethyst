@@ -289,6 +289,7 @@ fn fill(template: &str, args: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::room::LogicView;
 
     /// The slots `names` with their goal statuses; the first one is yours.
     fn views(rows: &[(&str, Option<i64>)]) -> Vec<SlotView> {
@@ -299,6 +300,7 @@ mod tests {
                 mine: i == 0,
                 goal_status: *goal_status,
                 hints: None,
+                logic: LogicView::Unavailable,
             })
             .collect()
     }
@@ -485,6 +487,7 @@ mod tests {
             mine: true,
             goal_status: Some(20),
             hints: Some(Arc::new(hints.to_vec())),
+            logic: LogicView::Unavailable,
         }
     }
 

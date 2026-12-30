@@ -81,6 +81,19 @@ pub enum LogicState {
     Failed(String),
 }
 
+/// What a report's evaluation had taken in.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Seen {
+    /// The connection whose `Clear` ran last (0 before any).
+    pub epoch: u64,
+    /// How many of that connection's items were dispatched.
+    pub items: usize,
+    /// How many data-storage keys the pack asked that connection for and has no answer to yet.
+    pub waiting: usize,
+    /// How many clicks and resets were handled since the start, those without effect included.
+    pub manual: u64,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogicReport {
     pub state: LogicState,
@@ -94,6 +107,7 @@ pub struct LogicReport {
     /// What the Tracker tab shows, as of the last evaluation (none before it).
     pub ui: Option<Arc<PackUi>>,
     pub pack_state: Option<Arc<PackState>>,
+    pub seen: Seen,
 }
 
 impl LogicReport {
@@ -105,6 +119,7 @@ impl LogicReport {
             error_total: 0,
             ui: None,
             pack_state: None,
+            seen: Seen::default(),
         }
     }
 }
@@ -185,6 +200,8 @@ pub(crate) fn spawn_with(
                             save: slot.save,
                             missing: BTreeSet::new(),
                             ui: UiCache::new(smooth, disabled_filter),
+                            seen: Seen::default(),
+                            asked: BTreeMap::new(),
                         };
                         w.run(&load, &rx, &outgoing, &report_tx);
                     }
@@ -214,6 +231,11 @@ struct Worker {
     /// Pinned codes and section IDs the pack doesn't have, logged once.
     missing: BTreeSet<String>,
     ui: UiCache,
+    /// The next report's; `waiting` is set from `asked` as it goes out.
+    seen: Seen,
+    /// The keys the pack asked the current connection for, each with how many of its `Get`s are
+    /// not answered yet.
+    asked: BTreeMap<String, usize>,
 }
 
 impl Worker {
@@ -239,23 +261,34 @@ impl Worker {
                 match msg {
                     Msg::Session { epoch: e, info } => {
                         // What the old connection's handlers queued keeps the old epoch.
-                        flush(&self.engine, epoch, outgoing);
+                        self.flush(epoch, outgoing);
                         epoch = e;
+                        self.seen.items = 0;
+                        self.asked.clear();
                         self.engine.set_session(info.clone());
                         session = Some(info);
                         log.clear();
                     }
                     Msg::Event(ev) => {
+                        match &ev {
+                            // Not at `Session`: a report in between has the old logic.
+                            HandlerEvent::Clear(_) => self.seen.epoch = epoch,
+                            HandlerEvent::Item { .. } => self.seen.items += 1,
+                            HandlerEvent::Retrieved { key, .. } => self.answered(key),
+                            _ => {}
+                        }
                         self.engine.dispatch(&ev);
                         log.push(ev);
                     }
                     Msg::ClickItem { code, action } => {
+                        self.seen.manual += 1;
                         if let Some((key, pin)) = self.engine.click_item(&code, action) {
                             self.pin_item(key, pin);
                             (self.save)(&self.overrides);
                         }
                     }
                     Msg::ClickSection { loc, index, clear } => {
+                        self.seen.manual += 1;
                         let click = self.engine.click_section(&loc, index, clear);
                         if !click.items.is_empty() || click.section.is_some() {
                             for (key, pin) in click.items {
@@ -266,7 +299,8 @@ impl Worker {
                         }
                     }
                     Msg::ResetOverrides => {
-                        flush(&self.engine, epoch, outgoing);
+                        self.seen.manual += 1;
+                        self.flush(epoch, outgoing);
                         self.overrides = Overrides::default();
                         (self.save)(&self.overrides);
                         self.missing.clear();
@@ -302,10 +336,17 @@ impl Worker {
             if let Some(hints) = kept_hints.take() {
                 tracker::set_hints(self.engine.lua(), hints);
             }
-            if !bulk {
-                reports.send_replace(self.report());
+            let report = (!bulk).then(|| self.report());
+            // Counted before the report goes out, sent after it.
+            let packets = self.take_outgoing();
+            if let Some(mut report) = report {
+                self.seen.waiting = self.asked.len();
+                report.seen = self.seen.clone();
+                reports.send_replace(report);
             }
-            flush(&self.engine, epoch, outgoing);
+            for m in packets {
+                let _ = outgoing.send((epoch, m));
+            }
             match rx.recv() {
                 Ok(msg) => first = Some(msg),
                 Err(_) => return,
@@ -340,13 +381,38 @@ impl Worker {
     }
 }
 
-fn flush(engine: &PackEngine, epoch: u64, outgoing: &UnboundedSender<Outgoing>) {
-    for m in engine.take_outgoing() {
-        let _ = outgoing.send((epoch, m));
-    }
-}
-
 impl Worker {
+    /// The packets the pack queued, for the caller to send, with their keys counted in `asked`.
+    /// The server answers each `Get` once, whatever keys it repeats.
+    fn take_outgoing(&mut self) -> Vec<ClientMessage> {
+        let packets = self.engine.take_outgoing();
+        for m in &packets {
+            if let ClientMessage::Get(get) = m {
+                for key in get.keys.iter().collect::<BTreeSet<_>>() {
+                    *self.asked.entry(key.clone()).or_default() += 1;
+                }
+            }
+        }
+        packets
+    }
+
+    fn flush(&mut self, epoch: u64, outgoing: &UnboundedSender<Outgoing>) {
+        for m in self.take_outgoing() {
+            let _ = outgoing.send((epoch, m));
+        }
+    }
+
+    /// Takes one answer to `key` in. Keys only our own session asked for are not in `asked`; one
+    /// both asked for counts as answered at the first answer, which the pack gets too.
+    fn answered(&mut self, key: &str) {
+        if let Some(gets) = self.asked.get_mut(key) {
+            *gets -= 1;
+            if *gets == 0 {
+                self.asked.remove(key);
+            }
+        }
+    }
+
     fn report(&mut self) -> LogicReport {
         let ui = self.ui.get(&self.engine);
         let pack_state = packui::build_state(&self.engine, &ui, &self.overrides);
@@ -374,6 +440,7 @@ fn report(engine: &PackEngine) -> LogicReport {
         error_total: engine.error_count(),
         ui: None,
         pack_state: None,
+        seen: Seen::default(),
     }
 }
 
@@ -837,6 +904,105 @@ mod tests {
         assert_eq!(probe(&h, &mut rx).0, ["item"]);
     }
 
+    fn wait_seen(h: &EngineHandle, want: Seen) {
+        wait_report(h, |r| r.seen == want);
+    }
+
+    #[test]
+    fn seen_follows_the_connection_its_items_and_each_manual_change() {
+        let (go, wait) = mpsc::channel();
+        let (h, mut rx) = handle(wait);
+        // The first load, and the reset's.
+        go.send(()).unwrap();
+        go.send(()).unwrap();
+        let seen = |epoch, items, manual| Seen {
+            epoch,
+            items,
+            waiting: 0,
+            manual,
+        };
+        connect(&h, 1, 3);
+        wait_seen(&h, seen(1, 3, 0));
+
+        // Not before `Clear`: a report in between still shows the old connection's logic. (The
+        // ping's own key is asked for on connection 2, and never answered.)
+        h.send(session(2));
+        ping(&h, &mut rx);
+        assert_eq!(h.reports().borrow().seen.epoch, 1);
+
+        connect(&h, 3, 2);
+        wait_seen(&h, seen(3, 2, 0));
+        click(&h, "sword", Action::Primary);
+        wait_seen(&h, seen(3, 2, 1));
+        click(&h, "no such item", Action::Primary);
+        wait_seen(&h, seen(3, 2, 2));
+        h.send(Msg::ClickSection {
+            loc: cave(),
+            index: 0,
+            clear: true,
+        });
+        wait_seen(&h, seen(3, 2, 3));
+        h.send(Msg::ResetOverrides);
+        wait_seen(&h, seen(3, 2, 4));
+        h.send(item(2));
+        wait_seen(&h, seen(3, 3, 4));
+    }
+
+    /// `Clear` asks for `a` (twice) and `b` in one `Get`, then for `a` again; the answer to `b`
+    /// asks for `c`; `Retrieved("lost")` makes the next frame handler ask for `d`.
+    const ASK_HANDLERS: &str = r#"
+        LOCATION_MAPPING = { [1] = "@Overworld/Cave/Chest" }
+        Archipelago:AddClearHandler("ask", function()
+            Archipelago:Get({ "a", "b", "a" })
+            Archipelago:Get({ "a" })
+            Archipelago:SetNotify({ "n" })
+        end)
+        Archipelago:AddRetrievedHandler("ask", function(key)
+            if key == "b" then Archipelago:Get({ "c" }) end
+            if key == "lost" then LOST = true end
+        end)
+        ScriptHost:AddOnFrameHandler("ask", function()
+            if LOST then Archipelago:Get({ "d" }) end
+            LOST = false
+        end)"#;
+
+    #[test]
+    fn waiting_counts_the_keys_the_pack_asked_for_until_each_get_is_answered() {
+        let (tx, _rx) = unbounded_channel();
+        let h = spawn_with(minipack(), tx, |e| {
+            e.lua().load(ASK_HANDLERS).exec().unwrap()
+        });
+        // What `waiting` is after `keys` are answered: the item marks the report to read.
+        let answer = |keys: &[&str]| {
+            for key in keys {
+                h.send(retrieved(key, Value::Null));
+            }
+            let items = h.reports().borrow().seen.items + 1;
+            h.send(item(0));
+            wait_report(&h, |r| r.seen.items == items).seen.waiting
+        };
+        connect(&h, 1, 0);
+        let first = wait_report(&h, |r| r.seen.epoch == 1);
+        assert_eq!(first.seen.waiting, 2, "a and b, in Clear's own report");
+        assert_eq!(answer(&["_read_hints_0_1"]), 2, "not the pack's");
+        assert_eq!(answer(&["a"]), 2, "a was asked for by a second Get");
+        assert_eq!(answer(&["b"]), 2, "a, and c from b's handler");
+        assert_eq!(answer(&["a"]), 1);
+        assert_eq!(answer(&["c"]), 0);
+        assert_eq!(answer(&["a", "b"]), 1, "c only: never below 0");
+        assert_eq!(answer(&["lost"]), 2, "c, and d from the frame handler");
+
+        connect(&h, 2, 0);
+        let second = wait_report(&h, |r| r.seen.epoch == 2);
+        assert_eq!(second.seen.waiting, 2, "c and d went with connection 1");
+        assert_eq!(answer(&["a", "a", "b"]), 1);
+        // The replay asks for a, b and c again, but sends nothing.
+        h.send(Msg::ResetOverrides);
+        let reset = wait_report(&h, |r| r.seen.manual == 1);
+        assert_eq!(reset.seen.waiting, 1);
+        assert_eq!(answer(&["c"]), 0);
+    }
+
     /// Loads `types.json` (the `grab` composite); `Retrieved("probe")` makes the next settle
     /// (after the pins) queue
     /// `Get {"probe:<shield.Active> <l_grab.Active> <shield watches> <grab watches>"}`.
@@ -963,6 +1129,8 @@ mod tests {
             save: Box::new(|_| panic!("applying pins saves nothing")),
             missing: BTreeSet::new(),
             ui: UiCache::new(minipack().smooth(), "grey".into()),
+            seen: Seen::default(),
+            asked: BTreeMap::new(),
         };
         w.apply_pins();
         let lua = w.engine.lua();
