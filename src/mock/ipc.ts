@@ -3,26 +3,27 @@
 // https://v2.tauri.app/develop/tests/mocking/
 import { emit } from "@tauri-apps/api/event";
 import { mockIPC } from "@tauri-apps/api/mocks";
-import type {
-	ChatEntry,
-	ChatLine,
-	ChatPart,
-	HintNames,
-	HintRow,
-	LogicSetup,
-	NotifyTypes,
-	Overview,
-	ProbeSlot,
-	RoomEdit,
-	RoomPage,
-	RoomProbe,
-	RoomSummary,
-	SaveRoomInput,
-	SlotDetail,
-	SlotLogic,
-	SlotRow,
-	UpdateRoomInput,
-	WebTracker,
+import {
+	type ChatEntry,
+	type ChatLine,
+	type ChatPart,
+	type HintNames,
+	type HintRow,
+	type LogicSetup,
+	LogicWhy,
+	type NotifyTypes,
+	type Overview,
+	type ProbeSlot,
+	type RoomEdit,
+	type RoomPage,
+	type RoomProbe,
+	type RoomSummary,
+	type SaveRoomInput,
+	type SlotDetail,
+	type SlotLogic,
+	type SlotRow,
+	type UpdateRoomInput,
+	type WebTracker,
 } from "../ipc.ts";
 
 const NAMES = [
@@ -56,6 +57,17 @@ type MockRoom = RoomSummary & {
 	team: number;
 };
 
+const MOCK_LOGIC = ["Loading", "Stuck", ...LogicWhy.options] as const;
+type MockLogic = (typeof MOCK_LOGIC)[number];
+/** The reasons that stop the room's one helper, so all of your slots; the others are one slot's. */
+const EVERY_SLOT: (MockLogic | null)[] = [
+	"no_archipelago",
+	"not_set_up",
+	"no_tracker",
+	"no_start",
+	"stopped",
+];
+
 export type MockState = {
 	rooms: MockRoom[];
 	active: string | null;
@@ -72,8 +84,8 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
-	/** `mockLogic`: the first of your slots' logic. */
-	logic: "Loading" | "Failed" | "NoPackLoaded" | "Stuck" | null;
+	/** `mockLogic` (see `seedMock`). */
+	logic: MockLogic | null;
 	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
 	setPrefsError?: boolean;
 	/** `mockGetPrefsError`: get_notify_types fails. */
@@ -132,18 +144,6 @@ const MOCK_TRACKER: WebTracker = {
 	tracker_id: "MOCKTRACKER",
 };
 
-/** The pack each game runs; none for the others. */
-const PACKS: Record<string, SlotDetail["pack"]> = {
-	"Pokemon Emerald": {
-		uid: "ap_emerald",
-		name: "Pokémon Emerald AP Tracker",
-		version: "2.1.1",
-		variant: "standard",
-	},
-};
-const PACK_DIRS = ["/home/player/PopTracker/packs"];
-const LOAD_ERROR =
-	"scripts/logic.lua:42: attempt to index a nil value (global 'SLOT_DATA')";
 const PLACES = [
 	"Granite Cave",
 	"Meteor Falls",
@@ -154,21 +154,16 @@ const PLACES = [
 	"Rusturf Tunnel",
 	"Safari Zone",
 ];
-/** A slot's missing locations, sorted by name like Rust. */
+/** A slot's missing locations, sorted by name like Rust; the last one has no region. */
 const MISSING = PLACES.flatMap((place, i) =>
 	[1, 2, 3].map((n) => ({
 		id: 1000 + i * 10 + n,
 		name: `${place} - Item ${n}`,
+		region: place === "Safari Zone" && n === 3 ? null : place,
 	})),
 );
-const NOT_NORMAL: SlotDetail["missing"][number]["level"][] = [
-	null,
-	"None",
-	"Partial",
-	"Inspect",
-	"SequenceBreak",
-	"Cleared",
-];
+/** Some never come into logic. */
+const MAX_IN_LOGIC = MISSING.length - 6;
 const ITEMS: Record<string, SlotDetail["items"]> = {
 	"Pokemon Emerald": [
 		{ name: "Acro Bike", count: 1 },
@@ -372,11 +367,10 @@ const SEED_CHAT: ChatLine[] = [
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
- * Logic: your Pokemon Emerald slot runs a pack and is Ready (in_logic grows with ticks),
- * your other games have none (NoPack); others' rows have no logic. `mockLogic=Loading|Failed`
- * sets your first slot's logic, `NoPackLoaded` makes its pack load but map nothing (NoPack with a
- * pack), and `Stuck` makes it Ready
- * with 0 in logic for good (a stuck slot).
+ * Logic: your slots are Ready. Your first one's in_logic is 5 and grows with ticks, its goal out of
+ * logic; the other's stays at 3, its goal in logic. Others' rows have none. `mockLogic=Loading`,
+ * `Stuck` (Ready with 0 in logic for good) and the reasons about one slot (`needs_yaml`…) change your
+ * first slot only; `no_archipelago`, `not_set_up`, `no_tracker`, `no_start` and `stopped` all yours.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
  * received by the slot; Location: found by the slot there) and takes the cost.
@@ -435,11 +429,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		logic: ["Loading", "Failed", "NoPackLoaded", "Stuck"].includes(
-			params.get("mockLogic") ?? "",
-		)
-			? (params.get("mockLogic") as MockState["logic"])
-			: null,
+		logic: MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
@@ -490,44 +480,26 @@ export function createMock(
 		const i = room.slots.findIndex((x) => x.name === name);
 		if (i < 0 || !room.my_slots.includes(name)) return null;
 		const { game } = room.slots[i];
-		const pack = PACKS[game] ?? null;
 		const first = name === room.my_slots[0];
+		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
 		const inLogic =
-			first && s.logic === "Stuck"
-				? 0
-				: Math.min(MISSING.length - NOT_NORMAL.length, 5 + s.ticks);
-		// The pack logs one error.
-		const logic: SlotLogic = !pack
-			? { kind: "NoPack", detail: { errors: 0 } }
-			: first && s.logic === "NoPackLoaded"
-				? { kind: "NoPack", detail: { errors: 1 } }
-				: first && s.logic === "Loading"
-					? { kind: "Loading" }
-					: first && s.logic === "Failed"
-						? { kind: "Failed", detail: LOAD_ERROR }
-						: {
-								kind: "Ready",
-								detail: { in_logic: inLogic, pack: pack.name, errors: 1 },
-							};
-		// Levels only once the pack has evaluated: the first `inLogic` are Normal, then every other level.
-		const missing = MISSING.map((x, j) => ({
-			...x,
-			level:
-				logic.kind !== "Ready"
-					? null
-					: j < inLogic
-						? ("Normal" as const)
-						: NOT_NORMAL[(j - inLogic) % NOT_NORMAL.length],
-		}));
+			special === "Stuck" ? 0 : first ? Math.min(MAX_IN_LOGIC, 5 + s.ticks) : 3;
+		const logic: SlotLogic =
+			special === "Loading"
+				? { kind: "Loading" }
+				: special === null || special === "Stuck"
+					? { kind: "Ready", detail: { in_logic: inLogic, goal: !first } }
+					: { kind: "Unavailable", detail: { why: special, detail: null } };
 		return {
 			name,
 			game,
 			logic,
-			pack,
 			muted: s.muted?.[name] ?? false,
-			pack_dirs: PACK_DIRS,
 			items: ITEMS[game] ?? [],
-			missing,
+			missing: MISSING.map((x, j) => ({
+				...x,
+				in_logic: logic.kind === "Ready" ? j < inLogic : null,
+			})),
 		};
 	}
 

@@ -20,6 +20,7 @@ import {
 	HintRow,
 	LogicSetup,
 	LogicSetupError,
+	LogicWhy,
 	listRooms,
 	NotifyTypes,
 	Overview,
@@ -66,7 +67,7 @@ const row = {
 	total: 2,
 	goal_status: 30,
 	last_sent: 7,
-	logic: { kind: "Ready", detail: { in_logic: 4, pack: "Mini", errors: 2 } },
+	logic: { kind: "Ready", detail: { in_logic: 4, goal: true } },
 	hint_points: 12,
 	hint_cost: 5,
 	stuck: false,
@@ -163,125 +164,133 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
 	for (const logic of [
 		{ kind: "Loading" },
-		{ kind: "NoPack", detail: { errors: 1 } },
-		{ kind: "Failed", detail: "x" },
-		{ kind: "Ready", detail: { in_logic: 4, pack: "Mini", errors: 2 } },
+		{ kind: "Ready", detail: { in_logic: 4, goal: true } },
 	])
 		expect(SlotLogic.parse(logic)).toEqual(logic);
+	for (const why of [
+		"no_archipelago",
+		"not_set_up",
+		"no_tracker",
+		"no_start",
+		"timeout",
+		"stopped",
+		"no_apworld",
+		"needs_yaml",
+		"bad_yaml",
+		"disabled",
+		"generator",
+		"crash",
+	])
+		for (const detail of [null, "x"]) {
+			const logic = { kind: "Unavailable", detail: { why, detail } };
+			expect(SlotLogic.parse(logic)).toEqual(logic);
+		}
 	expect(SlotRow.parse({ ...row, logic: null }).logic).toBeNull();
 	const detail = {
 		name: "P1",
 		game: "G",
-		logic: { kind: "NoPack", detail: { errors: 1 } },
-		pack: { uid: "u", name: "Mini", version: "1.0", variant: "ap" },
+		logic: { kind: "Ready", detail: { in_logic: 1, goal: false } },
 		muted: true,
-		pack_dirs: ["/packs"],
 		items: [{ name: "Potion", count: 2 }],
 		missing: [
-			{ id: 3, name: "Cave", level: "SequenceBreak" },
-			{ id: 4, name: "Route", level: null },
+			{ id: 3, name: "Cave", region: "Underground", in_logic: true },
+			{ id: 4, name: "Route", region: null, in_logic: null },
 		],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
-	for (const level of [
-		"None",
-		"Partial",
-		"Inspect",
-		"SequenceBreak",
-		"Normal",
-		"Cleared",
-	])
-		expect(SlotDetail.shape.missing.element.shape.level.parse(level)).toBe(
-			level,
-		);
 });
 
 test("logic and slot detail schemas reject wrong kinds", () => {
-	expect(SlotLogic.safeParse({ kind: "Bogus" }).success).toBe(false);
-	expect(SlotLogic.safeParse({ kind: "Ready" }).success).toBe(false);
-	expect(SlotLogic.safeParse({ kind: "NoPack" }).success).toBe(false);
-	expect(
-		SlotLogic.safeParse({
-			kind: "Ready",
-			detail: { in_logic: 1, pack: "P" },
-		}).success,
-	).toBe(false);
-	expect(SlotLogic.safeParse({ kind: "Failed" }).success).toBe(false);
+	for (const logic of [
+		{ kind: "Bogus" },
+		{ kind: "Ready" },
+		{ kind: "Ready", detail: { in_logic: 1 } },
+		{ kind: "Unavailable" },
+		{ kind: "Unavailable", detail: { why: "crash" } },
+		{ kind: "Unavailable", detail: { why: "bogus", detail: null } },
+	])
+		expect(SlotLogic.safeParse(logic).success, JSON.stringify(logic)).toBe(
+			false,
+		);
 	const { logic: _, ...noLogic } = row;
 	expect(SlotRow.safeParse(noLogic).success).toBe(false);
-	expect(
-		SlotDetail.shape.missing.element.shape.level.safeParse("Bogus").success,
-	).toBe(false);
+	const location = SlotDetail.shape.missing.element;
+	expect(location.safeParse({ id: 3, name: "Cave" }).success).toBe(false);
 });
 
-test("mock logic: Ready grows with ticks, NoPack, others null", async () => {
-	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
-	const logic = async () =>
-		Object.fromEntries(
-			Overview.parse(await mock.handle("get_overview", {})).slots.map((r) => [
-				r.name,
-				r.logic,
-			]),
-		);
+/** The mock's overview, checked, and the logic of its rows by name. */
+async function mockLogic(params: string) {
+	const mock = createMock(
+		new URLSearchParams(`mockRooms=1&mockActive=1&${params}`),
+	);
+	const logic = async () => {
+		const o = Overview.parse(await mock.handle("get_overview", {}));
+		return Object.fromEntries(o.slots.map((r) => [r.name, r.logic]));
+	};
+	const slot = async (name: string) =>
+		SlotDetail.parse(await mock.handle("get_slot", { name }));
+	return { mock, logic, slot };
+}
+const ready = (in_logic: number, goal: boolean) => ({
+	kind: "Ready",
+	detail: { in_logic, goal },
+});
+
+test("mock logic: your slots are Ready, the first one's grows with ticks, others null", async () => {
+	const { mock, logic, slot } = await mockLogic("");
 	const first = await logic();
-	expect(first.Gravi_Emerald).toMatchObject({
-		kind: "Ready",
-		detail: { pack: "Pokémon Emerald AP Tracker", errors: 1 },
-	});
-	expect(first.Gravi_Zelda).toEqual({ kind: "NoPack", detail: { errors: 0 } });
+	expect(first.Gravi_Emerald).toEqual(ready(5, false));
+	expect(first.Gravi_Zelda).toEqual(ready(3, true));
 	expect(first.Ash).toBeNull();
 	mock.tick();
-	const ready = (l: unknown) =>
-		(l as { detail: { in_logic: number } }).detail.in_logic;
-	expect(ready((await logic()).Gravi_Emerald)).toBe(
-		ready(first.Gravi_Emerald) + 1,
-	);
+	const second = await logic();
+	expect(second.Gravi_Emerald).toEqual(ready(6, false));
+	expect(second.Gravi_Zelda).toEqual(ready(3, true));
 
-	const emerald = SlotDetail.parse(
-		await mock.handle("get_slot", { name: "Gravi_Emerald" }),
-	);
-	expect(emerald.pack).toMatchObject({
-		uid: "ap_emerald",
-		variant: "standard",
-	});
-	// The count is the missing locations at Normal, and every level shows up.
-	const levels = emerald.missing.map((x) => x.level);
-	expect(levels.filter((l) => l === "Normal")).toHaveLength(
-		ready(emerald.logic),
-	);
-	for (const l of ["None", "Partial", "Inspect", "SequenceBreak", "Cleared"])
-		expect(levels).toContain(l);
-	expect(levels).toContain(null);
-	const names = emerald.missing.map((x) => x.name);
-	expect(names).toEqual([...names].sort());
-
-	const zelda = SlotDetail.parse(
-		await mock.handle("get_slot", { name: "Gravi_Zelda" }),
-	);
-	expect(zelda.pack).toBeNull();
-	expect(zelda.logic).toEqual({ kind: "NoPack", detail: { errors: 0 } });
-	expect(zelda.items.length).toBeGreaterThan(0);
-	expect(zelda.missing.every((x) => x.level === null)).toBe(true);
+	for (const [name, count] of [
+		["Gravi_Emerald", 6],
+		["Gravi_Zelda", 3],
+	] as const) {
+		const { missing, items } = await slot(name);
+		expect(items.length).toBeGreaterThan(0);
+		expect(missing.filter((x) => x.in_logic)).toHaveLength(count);
+		expect(missing.some((x) => x.in_logic === false)).toBe(true);
+		expect(missing.some((x) => x.region)).toBe(true);
+		expect(missing.some((x) => x.region === null)).toBe(true);
+		const names = missing.map((x) => x.name);
+		expect(names).toEqual([...names].sort());
+	}
 
 	expect(await mock.handle("get_slot", { name: "Ash" })).toBeNull();
 	await mock.handle("disconnect_room", {});
 	expect(await mock.handle("get_slot", { name: "Gravi_Emerald" })).toBeNull();
 });
 
-test("mockLogic=Loading|Failed sets the first slot's logic", async () => {
-	for (const kind of ["Loading", "Failed"]) {
-		const mock = createMock(
-			new URLSearchParams(`mockRooms=1&mockActive=1&mockLogic=${kind}`),
+test("mockLogic=Loading or a reason: your first slot only, or all yours if the helper can't run", async () => {
+	const everySlot = [
+		"no_archipelago",
+		"not_set_up",
+		"no_tracker",
+		"no_start",
+		"stopped",
+	];
+	for (const value of ["Loading", ...LogicWhy.options]) {
+		const { logic, slot } = await mockLogic(`mockLogic=${value}`);
+		const want =
+			value === "Loading"
+				? { kind: "Loading" }
+				: { kind: "Unavailable", detail: { why: value, detail: null } };
+		const { Gravi_Emerald, Gravi_Zelda } = await logic();
+		expect(Gravi_Emerald).toEqual(want);
+		expect(Gravi_Zelda, value).toEqual(
+			everySlot.includes(value) ? want : ready(3, true),
 		);
-		const o = Overview.parse(await mock.handle("get_overview", {}));
-		expect(o.slots[0].logic?.kind).toBe(kind);
-		expect(o.slots[1].logic).toEqual({ kind: "NoPack", detail: { errors: 0 } });
-		const d = SlotDetail.parse(
-			await mock.handle("get_slot", { name: "Gravi_Emerald" }),
-		);
-		expect(d.logic.kind).toBe(kind);
-		expect(d.pack?.uid).toBe("ap_emerald");
+		const { logic: same, missing } = await slot("Gravi_Emerald");
+		expect(same).toEqual(want);
+		expect(missing.every((x) => x.in_logic === null)).toBe(true);
 	}
+	const { logic } = await mockLogic("mockLogic=bogus");
+	expect((await logic()).Gravi_Emerald).toEqual(ready(5, false));
 });
 
 test("mock set_slot_muted checks like Rust and survives a reload", async () => {

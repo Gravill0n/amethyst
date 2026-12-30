@@ -455,20 +455,6 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
     })
 }
 
-/// Your slot `name` of the running room, with the `pack_dirs` searched; None with no runner or for
-/// a slot that isn't yours.
-pub fn slot_detail(
-    runner: Option<&RoomRunner>,
-    name: &str,
-    pack_dirs: &[PathBuf],
-) -> Option<SlotDetail> {
-    let dirs = pack_dirs
-        .iter()
-        .map(|d| d.to_string_lossy().into_owned())
-        .collect();
-    runner?.slot_detail(name, dirs)
-}
-
 /// The active room, refused if slot `name` isn't one of yours in it.
 fn active_room<'a>(file: &'a RoomsFile, name: &str) -> Result<&'a Room, String> {
     let room = file
@@ -766,7 +752,7 @@ async fn save_room(app: AppHandle, input: SaveRoomInput) -> Result<RoomId, SaveE
 }
 
 /// Your slots of `room` and their pack, by slot name: the first of `catalog` matching the slot's
-/// game. Slots left out (no match, or it doesn't open) show `NoPack`. Logs each of your slots'
+/// game. Slots left out (no match, or it doesn't open) have no logic. Logs each of your slots'
 /// outcome. Opens pack manifests (zips): call on the blocking pool only.
 pub fn slot_packs(room: &Room, catalog: &[PackInfo]) -> BTreeMap<String, Pack> {
     let mut packs = BTreeMap::new();
@@ -1171,9 +1157,8 @@ async fn get_overview(app: AppHandle) -> Option<Overview> {
 /// One slot's detail page in the active room; `None` with no active room or no such slot.
 #[tauri::command]
 async fn get_slot(app: AppHandle, name: String) -> Option<SlotDetail> {
-    blocking(app, move |app, state| {
-        let dirs = slots::pack_dirs(app.path().document_dir().ok());
-        slot_detail(state.runner.lock().unwrap().as_ref(), &name, &dirs)
+    blocking(app, move |_, state| {
+        state.runner.lock().unwrap().as_ref()?.slot_detail(&name)
     })
     .await
 }
@@ -2634,19 +2619,6 @@ mod tests {
         assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
     }
 
-    #[tokio::test]
-    async fn slot_detail_carries_the_pack_dirs() {
-        use crate::room::tests::{cache_dir, mock, room};
-        let (addr, _) = mock(Duration::ZERO, |_| None).await;
-        let room = room(&addr, &["P1"]);
-        let runner = RoomRunner::start(&room, "", &cache_dir("app-detail"), Default::default());
-        let dirs = [PathBuf::from("/packs")];
-        let d = slot_detail(Some(&runner), "P1", &dirs).unwrap();
-        assert_eq!(d.pack_dirs, ["/packs"]);
-        assert_eq!(slot_detail(Some(&runner), "P2", &dirs), None);
-        assert_eq!(slot_detail(None, "P1", &dirs), None);
-    }
-
     const ROOM_STATUS: &str = "/api/room_status/FakeRoom";
 
     fn room_status(port: u16) -> String {
@@ -3128,7 +3100,7 @@ mod tests {
     /// Whether slot `name` is silenced in the running room.
     fn live_mute(state: &AppState, name: &str) -> bool {
         let runner = state.runner.lock().unwrap();
-        slot_detail(runner.as_ref(), name, &[]).unwrap().muted
+        runner.as_ref().unwrap().slot_detail(name).unwrap().muted
     }
 
     #[tokio::test]

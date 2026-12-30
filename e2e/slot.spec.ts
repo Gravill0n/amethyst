@@ -27,7 +27,7 @@ function list(page: Page, heading: RegExp) {
 	return page.getByRole("region", { name: heading }).getByRole("listitem");
 }
 
-test("your slots open their page: with a pack, without one, and others' get an alert", async ({
+test("your slots open their page, and others' get an alert", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -44,10 +44,8 @@ test("your slots open their page: with a pack, without one, and others' get an a
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Emerald" }),
 	).toBeVisible();
-	await expect(
-		page.getByText(/^Pack: Pokémon Emerald AP Tracker .+ · variant /),
-	).toBeVisible();
-	// One page: no tabs, and neither a pack nor a goal to choose.
+	await expect(page.getByText("The goal isn't in logic yet")).toBeVisible();
+	// One page: no tabs, and no goal to choose.
 	for (const role of ["tab", "combobox", "textbox"] as const)
 		await expect(page.getByRole("main").getByRole(role)).toHaveCount(0);
 	await expect(list(page, /^Received items/).first()).toHaveText(
@@ -55,8 +53,7 @@ test("your slots open their page: with a pack, without one, and others' get an a
 	);
 	const missing = list(page, /^Missing locations/);
 	await expect(missing.first()).toContainText("In logic");
-	for (const label of ["Sequence break", "Inspect", "Out of logic"])
-		await expect(missing.filter({ hasText: label }).first()).toBeVisible();
+	await expect(missing.last()).toContainText("Out of logic");
 	await expect(page.getByText("No logic")).toHaveCount(0);
 	await noHorizontalScroll(page);
 
@@ -67,13 +64,9 @@ test("your slots open their page: with a pack, without one, and others' get an a
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Zelda" }),
 	).toBeVisible();
-	await expect(page.getByText("No logic").first()).toBeVisible();
-	await expect(page.getByText("/home/player/PopTracker/packs")).toBeVisible();
+	await expect(page.getByText("The goal is in logic")).toBeVisible();
 	await expect(list(page, /^Received items/)).toHaveCount(3);
-	const plain = list(page, /^Missing locations/);
-	await expect(plain.first()).toBeVisible();
-	for (const label of ["In logic", "Sequence break", "Inspect", "Out of logic"])
-		await expect(plain.filter({ hasText: label })).toHaveCount(0);
+	await expect(missing.getByText("In logic", { exact: true })).toHaveCount(3);
 	await noHorizontalScroll(page);
 
 	await page.goto("/room/room-1/slot/Ash");
@@ -87,7 +80,9 @@ test("slot page in French", async ({ page }) => {
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await expect(page.getByText(/^Pack : .+ · variante /)).toBeVisible();
+	await expect(
+		page.getByText("L'objectif n'est pas encore en logique"),
+	).toBeVisible();
 	await expect(
 		page.getByRole("heading", { name: "Objets reçus" }),
 	).toBeVisible();
@@ -98,49 +93,43 @@ test("slot page in French", async ({ page }) => {
 		page.getByRole("link", { name: "Retour au salon" }),
 	).toBeVisible();
 
+	await expect(list(page, /^Emplacements manquants/).last()).toContainText(
+		"Hors logique",
+	);
+
 	await page.goto("/room/room-1/slot/Gravi_Zelda");
-	await expect(page.getByText("Aucune logique").first()).toBeVisible();
+	await expect(page.getByText("L'objectif est en logique")).toBeVisible();
+
+	await page.goto(
+		"/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockLogic=no_tracker",
+	);
+	await expect(
+		page.getByText("Aucune logique Universal Tracker est absent"),
+	).toBeVisible();
 
 	await page.goto("/room/room-1/slot/Ash");
 	await expect(page.getByRole("alert")).toContainText("n'est pas à vous");
 	expect(errors).toEqual([]);
 });
 
-test("a pack that maps nothing shows No logic next to the pack line", async ({
-	page,
-}) => {
-	const errors = trackErrors(page);
-	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=NoPackLoaded");
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	const line = page.getByText(/^Pack: Pokémon Emerald AP Tracker /);
-	await expect(line).toBeVisible();
-	await expect(line.getByText("No logic")).toBeVisible();
-	for (const label of ["In logic", "Sequence break", "Inspect", "Out of logic"])
-		await expect(
-			page.getByRole("region", { name: /^Missing locations/ }).getByText(label),
-		).toHaveCount(0);
-	expect(errors).toEqual([]);
-});
-
-test("without a ready logic the pack line says why, and no location has a level", async ({
+test("without a ready logic the page says why, and no location has a badge", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	for (const [logic, status] of [
-		["Loading", "Loading…"],
-		["Failed", "Pack error"],
+		["Loading", "Loading the logic…"],
+		["no_apworld", "No logic This game's apworld isn't installed"],
 	]) {
 		await page.goto(
 			`/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockLogic=${logic}`,
 		);
-		await expect(
-			page.getByText(/^Pack: Pokémon Emerald AP Tracker /).getByText(status),
-		).toBeVisible();
+		await expect(page.getByText(status)).toBeVisible();
+		await expect(page.getByText(/^The goal/)).toHaveCount(0);
 		const missing = list(page, /^Missing locations/);
 		await expect(missing.first()).toBeVisible();
 		await expect(missing.filter({ hasText: /logic/ })).toHaveCount(0);
+		await noHorizontalScroll(page);
 	}
 	expect(errors).toEqual([]);
 });
@@ -182,7 +171,7 @@ function calls(page: Page, cmd: string) {
 	);
 }
 
-/** One overview event, and the page drawn with the data it reloaded (one more level in logic). */
+/** One overview event, and the page drawn with the data it reloaded (one more check in logic). */
 async function tickAndReload(page: Page) {
 	const inLogic = list(
 		page,

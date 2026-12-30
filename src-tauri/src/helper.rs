@@ -118,8 +118,9 @@ pub struct World {
     pub regions: BTreeMap<i64, Arc<str>>,
 }
 
-/// Why a slot has no logic.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// Why a slot has no logic. The page gets it as it is (`LogicWhy` in ipc.ts); the helper can only say
+/// the ones it finds itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Why {
     NoApworld,
@@ -142,6 +143,15 @@ pub enum Why {
     /// system's error, or the end of the launcher's stderr.
     #[serde(skip_deserializing)]
     NoStart,
+    /// No Archipelago was found. Like the next two, it is known before any start.
+    #[serde(skip_deserializing)]
+    NoArchipelago,
+    /// The user hasn't set Archipelago up, or our helper there is missing or outdated.
+    #[serde(skip_deserializing)]
+    NotSetUp,
+    /// Universal Tracker isn't installed.
+    #[serde(skip_deserializing)]
+    NoTracker,
 }
 
 /// A room's helper. It ends once this and every [`SlotHandle`] are dropped.
@@ -961,6 +971,34 @@ mod tests {
             "locations": [1, 2, 3],
         });
         assert_eq!(fake.log.asked("Alice"), [load, update]);
+    }
+
+    #[test]
+    fn the_helper_cant_give_our_own_reasons() {
+        let says = |why: &str| {
+            let answer = json!({"op": "failed", "slot": "Alice", "why": why});
+            serde_json::from_value::<Answer>(answer).is_ok()
+        };
+        for why in [
+            "no_apworld",
+            "needs_yaml",
+            "bad_yaml",
+            "disabled",
+            "generator",
+            "crash",
+        ] {
+            assert!(says(why), "{why}");
+        }
+        for why in [
+            "timeout",
+            "stopped",
+            "no_start",
+            "no_archipelago",
+            "not_set_up",
+            "no_tracker",
+        ] {
+            assert!(!says(why), "{why}");
+        }
     }
 
     #[tokio::test]

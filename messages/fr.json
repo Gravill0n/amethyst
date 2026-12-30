@@ -74,7 +74,18 @@
 	"overview_col_logic_title": "Emplacements manquants accessibles maintenant",
 	"overview_logic_none": "Aucune logique",
 	"overview_logic_loading": "Chargement…",
-	"overview_logic_failed": "Erreur de pack",
+	"logic_why_no_archipelago": "Archipelago est introuvable",
+	"logic_why_not_set_up": "La logique n'est pas configurée",
+	"logic_why_no_tracker": "Universal Tracker est absent",
+	"logic_why_no_start": "Archipelago n'a pas pu démarrer",
+	"logic_why_timeout": "La logique de cet emplacement a pris trop de temps",
+	"logic_why_stopped": "La logique s'est arrêtée après trop d'échecs",
+	"logic_why_no_apworld": "L'apworld de ce jeu n'est pas installé",
+	"logic_why_needs_yaml": "Le YAML de cet emplacement est nécessaire",
+	"logic_why_bad_yaml": "Le YAML de cet emplacement est inutilisable",
+	"logic_why_disabled": "Ce jeu n'autorise pas Universal Tracker",
+	"logic_why_generator": "Le monde de cet emplacement n'a pas pu être recréé",
+	"logic_why_crash": "La logique a échoué sur cet emplacement",
 	"overview_logic_stuck": "Bloqué",
 	"overview_logic_stuck_title": "0 vérification en logique, objectif non atteint : rien d'accessible pour l'instant",
 	"overview_summary_stuck": [
@@ -84,16 +95,6 @@
 			"match": {
 				"countPlural=one": "{count} bloqué",
 				"countPlural=other": "{count} bloqués"
-			}
-		}
-	],
-	"overview_logic_errors": [
-		{
-			"declarations": ["input count", "local countPlural = count: plural"],
-			"selectors": ["countPlural"],
-			"match": {
-				"countPlural=one": "{count} erreur de pack",
-				"countPlural=other": "{count} erreurs de pack"
 			}
 		}
 	],
@@ -116,16 +117,15 @@
 	"overview_filter_empty": "Aucun emplacement ne correspond à ce filtre",
 	"slot_back": "Retour au salon",
 	"slot_not_found": "Cet emplacement n'est pas à vous, ou le salon n'est pas ouvert.",
-	"slot_pack": "Pack : {name} {version} · variante {variant}",
-	"slot_no_logic_folders": "Aucun pack trouvé pour ce jeu. Dossiers parcourus :",
+	"slot_goal_in_logic": "L'objectif est en logique",
+	"slot_goal_out_of_logic": "L'objectif n'est pas encore en logique",
+	"slot_logic_loading": "Chargement de la logique…",
 	"slot_items_heading": "Objets reçus",
 	"slot_items_empty": "Aucun objet pour l'instant",
 	"slot_missing_heading": "Emplacements manquants",
 	"slot_missing_empty": "Aucun emplacement manquant",
-	"slot_level_in_logic": "Dans la logique",
-	"slot_level_sequence_break": "Hors séquence",
-	"slot_level_inspect": "À inspecter",
-	"slot_level_out_of_logic": "Hors logique",
+	"slot_in_logic": "Dans la logique",
+	"slot_out_of_logic": "Hors logique",
 	"slot_notify_heading": "Notifications",
 	"slot_mute": "Mettre cet emplacement en sourdine",
 	"slot_mute_help": "Si la case est cochée, Amethyst n'affiche aucune notification sur cet emplacement.",

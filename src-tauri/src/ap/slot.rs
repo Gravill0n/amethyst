@@ -80,7 +80,7 @@ pub struct SlotStatus {
     pub items: Arc<Vec<i64>>,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
-    /// The pack engine's latest report; None without an engine.
+    /// The engine's latest report, or why the slot has no engine; None until the first one.
     pub logic: Option<LogicReport>,
     /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
     /// packets for it are tagged with.

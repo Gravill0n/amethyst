@@ -144,19 +144,15 @@ function SortHeader(props: {
 	);
 }
 
-function LogicCell({ id, slot }: { id: string; slot: SlotRow }) {
-	const { logic } = slot;
-	const { text, title, errors } = logicCell(logic);
+function LogicCell({ slot }: { slot: SlotRow }) {
+	const { text, why } = logicCell(slot.logic);
 	const tone =
-		logic?.kind === "Ready"
-			? "tabular-nums"
-			: logic?.kind === "Failed"
-				? "text-red-700"
-				: "text-neutral-500";
+		slot.logic?.kind === "Ready" ? "tabular-nums" : "text-neutral-500";
 	return (
 		<span className="inline-flex items-center gap-1">
-			<span title={title} className={tone}>
+			<span title={why} className={tone}>
 				{text}
+				{why && <span className="sr-only"> ({why})</span>}
 			</span>
 			{slot.stuck && (
 				<span
@@ -166,17 +162,6 @@ function LogicCell({ id, slot }: { id: string; slot: SlotRow }) {
 					<OctagonPause aria-hidden size={12} />
 					{m.overview_logic_stuck()}
 				</span>
-			)}
-			{errors && (
-				<Link
-					to="/room/$id/slot/$slot"
-					params={{ id, slot: slot.name }}
-					aria-label={errors}
-					title={errors}
-					className="rounded text-amber-600 hover:text-amber-800"
-				>
-					<TriangleAlert aria-hidden size={14} />
-				</Link>
 			)}
 		</span>
 	);
@@ -453,7 +438,7 @@ export function RoomOverview() {
 												/>
 											</td>
 											<td className="p-2">
-												<LogicCell id={id} slot={s} />
+												<LogicCell slot={s} />
 											</td>
 											<td className="p-2">{goalLabel(s.goal_status)}</td>
 											<td className="p-2">

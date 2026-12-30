@@ -16,6 +16,7 @@ use tokio::sync::{mpsc::UnboundedSender, watch};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::HandlerEvent;
 use crate::engine::PackEngine;
+use crate::helper::Why;
 use crate::lua::archipelago::SessionInfo;
 use crate::pack::Pack;
 use crate::pack::rules::AccessibilityLevel;
@@ -37,9 +38,21 @@ pub enum Msg {
 pub enum LogicState {
     Loading,
     Ready,
-    /// The pack's `LOCATION_MAPPING` resolves no section (e.g. an items-only variant).
-    NoPack,
-    Failed(String),
+    /// Until the helper gives the logic, a game without a pack, or whose pack maps nothing, is
+    /// `NoApworld`, and a pack that failed is `Crash`.
+    Unavailable {
+        why: Why,
+        detail: Option<String>,
+    },
+}
+
+impl LogicState {
+    fn crash(detail: String) -> LogicState {
+        LogicState::Unavailable {
+            why: Why::Crash,
+            detail: Some(detail),
+        }
+    }
 }
 
 /// What a report's evaluation had taken in.
@@ -80,9 +93,6 @@ impl LogicId {
     }
 }
 
-/// Levels by AP location id.
-pub type Levels = BTreeMap<i64, AccessibilityLevel>;
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogicReport {
     /// The rest means something only once it is `Ready`.
@@ -93,13 +103,6 @@ pub struct LogicReport {
     pub goal: bool,
     pub seen: Seen,
     pub id: LogicId,
-    /// AP location id → best level among its `LOCATION_MAPPING` sections (ids whose codes
-    /// resolve no section are left out). Like the errors, only for the pages.
-    pub location_levels: Arc<Levels>,
-    /// The first [`crate::lua::MAX_ERRORS`] distinct pack errors.
-    pub errors: Arc<[String]>,
-    /// How many pack errors were reported in all, repeats included.
-    pub error_total: usize,
 }
 
 impl LogicReport {
@@ -110,9 +113,6 @@ impl LogicReport {
             goal: false,
             seen: Seen::default(),
             id: LogicId::default(),
-            location_levels: Arc::default(),
-            errors: Arc::default(),
-            error_total: 0,
         }
     }
 }
@@ -184,7 +184,7 @@ pub(crate) fn spawn_with(
                     }
                     Err(e) => {
                         report_tx
-                            .send_replace(LogicReport::state(LogicState::Failed(e.to_string())));
+                            .send_replace(LogicReport::state(LogicState::crash(e.to_string())));
                     }
                 }
             }));
@@ -192,7 +192,7 @@ pub(crate) fn spawn_with(
                 let msg = (panic.downcast_ref::<&str>().copied())
                     .or(panic.downcast_ref::<String>().map(String::as_str))
                     .unwrap_or("unknown panic");
-                report_tx.send_replace(LogicReport::state(LogicState::Failed(format!(
+                report_tx.send_replace(LogicReport::state(LogicState::crash(format!(
                     "pack engine crashed: {msg}"
                 ))));
             }
@@ -302,37 +302,35 @@ impl Worker {
     }
 }
 
+/// In logic: the `LOCATION_MAPPING` ids whose best section level is `Normal`.
 fn report(engine: &PackEngine) -> LogicReport {
-    let (state, levels) = match location_levels(engine) {
-        Ok(levels) if levels.is_empty() => (LogicState::NoPack, levels),
-        Ok(levels) => (LogicState::Ready, levels),
-        Err(e) => (
-            LogicState::Failed(format!("reading LOCATION_MAPPING: {e}")),
-            Default::default(),
-        ),
+    let mapping = match engine.location_mapping() {
+        Ok(mapping) => mapping.unwrap_or_default(),
+        Err(e) => {
+            return LogicReport::state(LogicState::crash(format!("reading LOCATION_MAPPING: {e}")));
+        }
     };
-    let normal = levels
-        .iter()
-        .filter(|(_, level)| **level == AccessibilityLevel::Normal);
-    LogicReport {
-        in_logic: Arc::new(normal.map(|(id, _)| *id).collect()),
-        location_levels: Arc::new(levels),
-        errors: engine.errors().into(),
-        error_total: engine.error_count(),
-        ..LogicReport::state(state)
-    }
-}
-
-/// Each `LOCATION_MAPPING` id's best section level, as of the last evaluation.
-pub fn location_levels(engine: &PackEngine) -> mlua::Result<Levels> {
-    let mut levels = Levels::new();
-    for (id, codes) in engine.location_mapping()?.unwrap_or_default() {
+    let mut in_logic = BTreeSet::new();
+    let mut mapped = false;
+    for (id, codes) in mapping {
         let sections = codes.iter().filter_map(|c| engine.section_for_code(c));
         if let Some(level) = sections.map(|s| s.level).max() {
-            levels.insert(id, level);
+            mapped = true;
+            if level == AccessibilityLevel::Normal {
+                in_logic.insert(id);
+            }
         }
     }
-    Ok(levels)
+    if !mapped {
+        return LogicReport::state(LogicState::Unavailable {
+            why: Why::NoApworld,
+            detail: None,
+        });
+    }
+    LogicReport {
+        in_logic: Arc::new(in_logic),
+        ..LogicReport::state(LogicState::Ready)
+    }
 }
 
 #[cfg(test)]
@@ -451,7 +449,6 @@ mod tests {
         go.send(()).unwrap();
         let report = wait_report(&h, |r| r.state != LogicState::Loading);
         assert_eq!(report.state, LogicState::Ready);
-        assert_eq!(report.location_levels.keys().collect::<Vec<_>>(), [&1]);
         assert_eq!(
             ping(&h, &mut rx),
             (1, "1 nil".into()),
@@ -517,19 +514,19 @@ mod tests {
     }
 
     #[test]
-    fn a_pack_without_location_mapping_is_no_pack() {
+    fn a_pack_without_location_mapping_has_no_logic() {
         let (tx, _rx) = unbounded_channel();
         let h = spawn(minipack(), tx);
         let r = wait_report(&h, |r| r.state != LogicState::Loading);
-        assert_eq!(r.state, LogicState::NoPack);
-        assert!(r.location_levels.is_empty());
-        assert_eq!(r.errors.len(), 2, "init.lua's: {:?}", r.errors);
-        assert_eq!(r.error_total, 2);
+        let no_apworld = LogicState::Unavailable {
+            why: Why::NoApworld,
+            detail: None,
+        };
+        assert_eq!(r.state, no_apworld);
     }
 
     #[test]
     fn a_report_has_the_packs_normal_locations_in_logic_and_names_the_pack() {
-        use AccessibilityLevel::{Cleared, None as Out, Normal};
         let (tx, _rx) = unbounded_channel();
         let pack = minipack();
         let (uid, version) = (
@@ -552,8 +549,6 @@ mod tests {
             e.lua().load(lua).exec().unwrap();
         });
         let r = wait_report(&h, |r| r.state != LogicState::Loading);
-        let levels = [(1, Cleared), (2, Out), (3, Cleared), (4, Normal)];
-        assert_eq!(*r.location_levels, levels.into());
         assert_eq!(*r.in_logic, [4].into());
         assert!(!r.goal);
         let id = LogicId {
@@ -563,6 +558,16 @@ mod tests {
             yaml: None,
         };
         assert_eq!(r.id, id);
+    }
+
+    fn crash(r: &LogicReport) -> &str {
+        match &r.state {
+            LogicState::Unavailable {
+                why: Why::Crash,
+                detail: Some(detail),
+            } => detail,
+            other => panic!("{other:?}"),
+        }
     }
 
     /// Drops `h` on another thread; panics unless that returns within a second.
@@ -592,18 +597,15 @@ mod tests {
     }
 
     #[test]
-    fn a_panicking_worker_reports_failed() {
+    fn a_panicking_worker_reports_a_crash() {
         let (tx, _rx) = unbounded_channel();
         let h = spawn_with(minipack(), tx, |_| panic!("setup boom"));
         let r = wait_report(&h, |r| r.state != LogicState::Loading);
-        match r.state {
-            LogicState::Failed(e) => assert!(e.contains("setup boom"), "{e}"),
-            other => panic!("{other:?}"),
-        }
+        assert!(crash(&r).contains("setup boom"), "{r:?}");
     }
 
     #[test]
-    fn a_failing_location_mapping_reports_failed() {
+    fn a_failing_location_mapping_reports_a_crash() {
         let (tx, _rx) = unbounded_channel();
         let h = spawn_with(minipack(), tx, |e| {
             e.lua()
@@ -612,29 +614,7 @@ mod tests {
                 .unwrap()
         });
         let r = wait_report(&h, |r| r.state != LogicState::Loading);
-        match r.state {
-            LogicState::Failed(e) => assert!(e.contains("LOCATION_MAPPING"), "{e}"),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    #[test]
-    fn an_error_on_every_item_keeps_the_first_distinct_messages_and_counts_all() {
-        let (tx, _rx) = unbounded_channel();
-        let h = spawn_with(minipack(), tx, |e| {
-            e.lua()
-                .load(r#"Archipelago:AddItemHandler("bad", function(i) error("item " .. i) end)"#)
-                .exec()
-                .unwrap()
-        });
-        h.send(session(1));
-        for i in 0..1000 {
-            h.send(item(i));
-        }
-        // init.lua reports 2 errors of its own.
-        let r = wait_report(&h, |r| r.error_total == 1002);
-        assert_eq!(r.errors.len(), crate::lua::MAX_ERRORS);
-        assert!(r.errors[2].contains("item 0"), "{:?}", r.errors[2]);
+        assert!(crash(&r).contains("LOCATION_MAPPING"), "{r:?}");
     }
 
     /// A connection: `Session`, `Clear`, then `items` items.
@@ -726,7 +706,7 @@ mod tests {
     }
 
     /// The Emerald `mid` recording fed through a handle (as `run_slot` will: `Session` before
-    /// `Clear`, then every event) gives the levels `dump::replay` gives.
+    /// `Clear`, then every event) gives the logic `dump::replay` gives.
     #[test]
     #[ignore = "needs AMETHYST_EMERALD_PACK"]
     fn emerald_mid_through_a_handle_matches_dump_replay() {
@@ -742,7 +722,7 @@ mod tests {
         let reference = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
         crate::dump::replay(&reference, &frames, &dp, &cache).unwrap();
         reference.settle();
-        let want = location_levels(&reference).unwrap();
+        let want = report(&reference).in_logic;
         assert!(!want.is_empty());
 
         let (tx, mut rx) = unbounded_channel();
@@ -787,6 +767,6 @@ mod tests {
         }
         let got = h.reports().borrow().clone();
         assert_eq!(got.state, LogicState::Ready);
-        assert_eq!(*got.location_levels, want);
+        assert_eq!(got.in_logic, want);
     }
 }

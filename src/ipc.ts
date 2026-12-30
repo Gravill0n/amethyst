@@ -91,23 +91,36 @@ export const ConnState = z.discriminatedUnion("kind", [
 ]);
 export type ConnState = z.infer<typeof ConnState>;
 
-/** Your slot's pack engine (room.rs `SlotLogic`). `in_logic`: missing locations at `Normal`;
- * `errors`: how many errors the pack logged (a pack that maps nothing is `NoPack`). */
+/** Why a slot has no logic (helper.rs `Why`, which says more about each). */
+export const LogicWhy = z.enum([
+	"no_archipelago",
+	"not_set_up",
+	"no_tracker",
+	"no_start",
+	"timeout",
+	"stopped",
+	"no_apworld",
+	"needs_yaml",
+	"bad_yaml",
+	"disabled",
+	"generator",
+	"crash",
+]);
+export type LogicWhy = z.infer<typeof LogicWhy>;
+
+/** Your slot's logic (room.rs `SlotLogic`). */
 export const SlotLogic = z.discriminatedUnion("kind", [
 	z.object({ kind: z.literal("Loading") }),
 	z.object({
 		kind: z.literal("Ready"),
-		detail: z.object({
-			in_logic: z.int(),
-			pack: z.string(),
-			errors: z.int(),
-		}),
+		/** How many missing locations are in logic, and whether the goal is. */
+		detail: z.object({ in_logic: z.int(), goal: z.boolean() }),
 	}),
 	z.object({
-		kind: z.literal("NoPack"),
-		detail: z.object({ errors: z.int() }),
+		kind: z.literal("Unavailable"),
+		/** `detail`: a code for the YAML reasons, else text from outside, not translated. */
+		detail: z.object({ why: LogicWhy, detail: z.string().nullable() }),
 	}),
-	z.object({ kind: z.literal("Failed"), detail: z.string() }),
 ]);
 export type SlotLogic = z.infer<typeof SlotLogic>;
 
@@ -126,7 +139,7 @@ export const SlotRow = z.object({
 	/** Your slots' hint points and what one hint costs; null for the others'. */
 	hint_points: z.int().nullable(),
 	hint_cost: z.int().nullable(),
-	/** Ready pack with 0 checks in logic, goal not done, locations left (room.rs `is_stuck`). */
+	/** Ready logic with 0 checks in it, goal not done, locations left (room.rs `is_stuck`). */
 	stuck: z.boolean(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
@@ -169,43 +182,24 @@ export const Overview = z.object({
 });
 export type Overview = z.infer<typeof Overview>;
 
-/** pack/rules.rs `AccessibilityLevel`. */
-export const AccessibilityLevel = z.enum([
-	"None",
-	"Partial",
-	"Inspect",
-	"SequenceBreak",
-	"Normal",
-	"Cleared",
-]);
-export type AccessibilityLevel = z.infer<typeof AccessibilityLevel>;
-
 /** One of your slots, for its page (room.rs `SlotDetail`). */
 export const SlotDetail = z.object({
 	name: z.string(),
 	game: z.string(),
 	logic: SlotLogic,
-	/** The pack the slot runs; null with none. */
-	pack: z
-		.object({
-			uid: z.string(),
-			name: z.string(),
-			version: z.string(),
-			variant: z.string(),
-		})
-		.nullable(),
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
-	/** The folders searched for packs. */
-	pack_dirs: z.array(z.string()),
 	/** Received items grouped by name, sorted by name. */
 	items: z.array(z.object({ name: z.string(), count: z.int() })),
-	/** Missing locations sorted by name; `level` is null without a pack level for it. */
+	/** Missing locations sorted by name. */
 	missing: z.array(
 		z.object({
 			id: z.int(),
 			name: z.string(),
-			level: AccessibilityLevel.nullable(),
+			/** In the game's world; null when unknown. */
+			region: z.string().nullable(),
+			/** Null unless `logic` is Ready. */
+			in_logic: z.boolean().nullable(),
 		}),
 	),
 });
