@@ -207,7 +207,7 @@ const sends = (page: Page) =>
 test("sends messages and commands as the chat slot", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	const input = page.getByRole("textbox", { name: "Message as Gravi_Emerald" });
 	await expect(input).toHaveAttribute("placeholder", "Message or !command");
 	await expect(input).toHaveAttribute("maxlength", "2000");

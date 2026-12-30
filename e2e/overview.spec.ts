@@ -53,7 +53,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await expect(slotRows(page)).toHaveCount(12);
 	for (const col of [
@@ -227,7 +227,7 @@ test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
 		localStorage.getItem("PARAGLIDE_LOCALE") ??
 			localStorage.setItem("PARAGLIDE_LOCALE", "en");
 	});
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(slotRows(page)).toHaveCount(12);
 
 	const header = (name: string) =>

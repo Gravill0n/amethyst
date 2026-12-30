@@ -420,6 +420,7 @@ const SEED_CHAT: ChatLine[] = [
  * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
  * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
  * set_up_helper can't write.
+ * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
 	const webTracker = params.get("mockWebTracker") === "1";
@@ -1006,5 +1007,5 @@ export function installMockIpc() {
 		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
 		__mockTick: () => mock.emitTick(),
 	});
-	setInterval(() => mock.emitTick(), 2000);
+	if (params.get("mockTicks") !== "0") setInterval(() => mock.emitTick(), 2000);
 }

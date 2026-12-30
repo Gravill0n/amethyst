@@ -131,7 +131,14 @@ function yamlButton({ logic, uses_yaml }: SlotDetail): string | null {
 }
 
 /** Whether the goal is in logic, or why nothing is and what to do about it. */
-function Logic({ slot }: { slot: SlotDetail }) {
+function Logic({
+	slot,
+	hold,
+}: {
+	slot: SlotDetail;
+	/** `true`: the slot's data stays as it is, until `false` reads it again. */
+	hold: (on: boolean) => void;
+}) {
 	const section = useRef<HTMLElement>(null);
 	// The logic you retried: loading, until newer data replaces it.
 	const [retried, setRetried] = useState<SlotLogic | null>(null);
@@ -158,8 +165,10 @@ function Logic({ slot }: { slot: SlotDetail }) {
 		setError(null);
 		try {
 			const res = await chooseSlotYaml(slot.name);
-			if (res.ok) setChosen(res.value);
-			else if (res.error.kind === "Refused") {
+			if (res.ok) {
+				setChosen(res.value);
+				if (res.value) hold(false);
+			} else if (res.error.kind === "Refused") {
 				const why = CODE_TEXT[`bad_yaml:${res.error.detail}`];
 				const reason = (why ?? m.slot_help_bad_yaml)();
 				setError(m.slot_yaml_refused({ reason }));
@@ -176,6 +185,8 @@ function Logic({ slot }: { slot: SlotDetail }) {
 		// The button is about to go. Not to the status, which would be read twice.
 		section.current?.focus();
 		setRetried(slot.logic);
+		// The old reason, read once more, would look like the retry's result.
+		hold(true);
 		setChosen(false);
 		setError(null);
 		try {
@@ -183,6 +194,8 @@ function Logic({ slot }: { slot: SlotDetail }) {
 		} catch {
 			setRetried(null);
 			setError(m.setup_error_unexpected());
+		} finally {
+			hold(false);
 		}
 	}
 
@@ -466,20 +479,40 @@ export function SlotPage() {
 	// What was read since the loader ran; newer loader data (or another slot's) replaces it.
 	const s = live.after === loaded ? live.detail : loaded;
 
+	const held = useRef(false);
+	const read = useRef(() => {});
+
 	// Items, locations and logic change with the room: read the slot again on every overview event.
 	// Not with `router.invalidate`, which scrolls to the top. A failed read keeps what is shown.
 	useEffect(() => {
-		const unlisten = onOverview((o) => {
-			if (o.room_id !== id) return;
+		let active = true;
+		// Only the last read counts: answers can come in another order.
+		let last = 0;
+		read.current = () => {
+			const n = ++last;
 			getSlot(slot).then(
-				(detail) => setLive({ after: loaded, detail }),
+				(detail) => {
+					if (active && n === last && !held.current)
+						setLive({ after: loaded, detail });
+				},
 				() => {},
 			);
+		};
+		const unlisten = onOverview((o) => {
+			if (active && o.room_id === id) read.current();
 		});
+		// For the events between the loader's read and now.
+		unlisten.then(() => active && read.current());
 		return () => {
+			active = false;
 			unlisten.then((f) => f());
 		};
 	}, [id, slot, loaded]);
+
+	function hold(on: boolean) {
+		held.current = on;
+		if (!on) read.current();
+	}
 
 	const back = (
 		<Link to="/room/$id" params={{ id }} className="text-sm underline">
@@ -506,7 +539,7 @@ export function SlotPage() {
 				{back}
 				<h2 className="text-xl font-semibold break-words">{s.name}</h2>
 				<p className="text-sm text-neutral-600">{s.game}</p>
-				<Logic key={s.name} slot={s} />
+				<Logic key={s.name} slot={s} hold={hold} />
 			</div>
 
 			<Notifications key={s.name} slot={s} />

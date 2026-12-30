@@ -32,7 +32,7 @@ test("your slots open their page, and others' get an alert", async ({
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	// Only your slots link to their page.
 	await expect(
@@ -77,7 +77,7 @@ test("your slots open their page, and others' get an alert", async ({
 test("slot page in French", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "fr");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(
@@ -160,6 +160,8 @@ type MockWindow = {
 };
 
 const EMERALD = "/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1";
+/** Nothing changes but on `tick`. */
+const QUIET = `${EMERALD}&mockTicks=0`;
 
 function calls(page: Page, cmd: string) {
 	return page.evaluate(
@@ -178,6 +180,9 @@ const missingSection = (page: Page) =>
 const region = (page: Page, name: string) =>
 	missingSection(page).getByRole("group", { name, exact: true });
 
+const tick = (page: Page) =>
+	page.evaluate(() => (window as unknown as MockWindow).__mockTick());
+
 /** The checks in logic, added up from the regions' counts. */
 async function inLogicTotal(page: Page) {
 	const counts = await missingSection(page)
@@ -187,6 +192,33 @@ async function inLogicTotal(page: Page) {
 		(n, t) => n + Number(/(\d+) (in logic|dans la logique)/.exec(t)?.[1]),
 		0,
 	);
+}
+
+/** Holds the next answer of `cmd`, already made; call the result to let it go and the page draw it. */
+async function holdNext(page: Page, cmd: string) {
+	const letGo = await page.evaluateHandle((held) => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		let done = () => {};
+		const released = new Promise<void>((r) => {
+			done = r;
+		});
+		let next = true;
+		w.__TAURI_INTERNALS__.invoke = async (c, ...rest) => {
+			const answer = invoke(c, ...rest);
+			if (c === held && next) {
+				next = false;
+				answer.catch(() => {});
+				await released;
+			}
+			return answer;
+		};
+		return async () => {
+			done();
+			for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
+		};
+	}, cmd);
+	return () => letGo.evaluate((f) => f());
 }
 
 /** One overview event, and the page drawn with the data it reloaded (one more check in logic). */
@@ -306,6 +338,96 @@ test("a new check in logic raises its region's count without opening it", async 
 	await tickAndReload(page);
 	await expect(chimney).toContainText(/[1-3] in logic, 3 left/);
 	await expect(chimney.locator("li")).toHaveCount(0);
+});
+
+/** Opens the slot without ticks, and waits for the read that follows the loader's. */
+async function openQuiet(page: Page, params = "") {
+	await page.goto(`${QUIET}${params}`);
+	await expect(missingSection(page)).toBeVisible();
+	await expect.poll(async () => (await calls(page, "get_slot")).length).toBe(2);
+}
+
+const goTo = (page: Page, slot: string) =>
+	page.evaluate(
+		(s) => history.pushState(null, "", `/room/room-1/slot/${s}`),
+		slot,
+	);
+
+test("what changes while the page opens is shown without another event", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/room/room-1?mockRooms=1&mockActive=1&mockTicks=0");
+	const link = page.getByRole("link", { name: "Gravi_Emerald" });
+	await expect(link).toBeVisible();
+	const letGo = await holdNext(page, "get_slot");
+	await link.click();
+	await expect.poll(async () => (await calls(page, "get_slot")).length).toBe(1);
+	await tick(page);
+	await letGo();
+	await expect.poll(() => inLogicTotal(page)).toBe(6);
+});
+
+test("a late answer replaces no newer one, nor another slot's", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await openQuiet(page);
+	expect(await inLogicTotal(page)).toBe(5);
+	const older = await holdNext(page, "get_slot");
+	await tick(page);
+	await tick(page);
+	await expect.poll(() => inLogicTotal(page)).toBe(7);
+	await older();
+	expect(await inLogicTotal(page)).toBe(7);
+
+	await goTo(page, "Gravi_Zelda");
+	await expect(
+		page.getByRole("heading", { name: "Gravi_Zelda" }),
+	).toBeVisible();
+	const zelda = await holdNext(page, "get_slot");
+	await tick(page);
+	await goTo(page, "Gravi_Emerald");
+	await expect.poll(() => inLogicTotal(page)).toBe(8);
+	await tick(page);
+	await expect.poll(() => inLogicTotal(page)).toBe(9);
+	await zelda();
+	expect(await inLogicTotal(page)).toBe(9);
+});
+
+test("a failed read and another room's event change nothing", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	expect(await inLogicTotal(page)).toBe(5);
+	await page.evaluate(() => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const answer = await invoke(cmd, ...rest);
+			if (cmd !== "get_slot") return answer;
+			w.__TAURI_INTERNALS__.invoke = invoke;
+			throw "no answer";
+		};
+	});
+	const reads = async () => (await calls(page, "get_slot")).length;
+	const before = await reads();
+	await tick(page);
+	await expect.poll(reads).toBe(before + 1);
+	expect(await inLogicTotal(page)).toBe(5);
+
+	await page.evaluate(async () => {
+		const { invoke } = (window as unknown as MockWindow).__TAURI_INTERNALS__;
+		const o = (await invoke("get_overview")) as object;
+		const payload = { ...o, room_id: "room-2" };
+		await invoke("plugin:event|emit", { event: "overview", payload });
+	});
+	expect(await reads()).toBe(before + 1);
+	await tick(page);
+	await expect.poll(() => inLogicTotal(page)).toBe(7);
+	expect(errors).toEqual([]);
 });
 
 test("an update keeps the scroll position", async ({ page }) => {
@@ -471,8 +593,6 @@ const logicSection = (page: Page) =>
 	page.getByRole("region", { name: /^(Logic|Logique)$/ });
 const logicStatus = (page: Page) =>
 	logicSection(page).getByRole("status", { name: /^(Logic|Logique)$/ });
-const tick = (page: Page) =>
-	page.evaluate(() => (window as unknown as MockWindow).__mockTick());
 
 const SETTINGS = "Open the settings";
 const CHOOSE = "Choose the YAML";
@@ -531,7 +651,7 @@ test("Retry loads the logic at once, once, without a restart, and keeps the focu
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto(`${EMERALD}&mockLogic=stopped`);
+	await page.goto(`${QUIET}&mockLogic=stopped`);
 	const status = logicStatus(page);
 	await expect(status).toContainText("Logic stopped after too many failures");
 	const runner = () =>
@@ -561,7 +681,7 @@ test("a retry that ends the same shows the reason again; one that can't be sent 
 	page,
 }) => {
 	await useLocale(page, "en");
-	await page.goto(`${EMERALD}&mockLogic=timeout&mockRetry=fail`);
+	await page.goto(`${QUIET}&mockLogic=timeout&mockRetry=fail`);
 	const status = logicStatus(page);
 	const retry = page.getByRole("button", { name: "Retry" });
 	await retry.click();
@@ -583,6 +703,40 @@ test("a retry that ends the same shows the reason again; one that can't be sent 
 	);
 	await expect(status).toContainText("This slot's logic took too long");
 	await expect(retry).toBeVisible();
+});
+
+test("what is read before Retry or a new YAML is through doesn't count", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await openQuiet(page, "&mockLogic=crash&mockRetry=fail");
+	const status = logicStatus(page);
+	const failed = "The logic failed on this slot";
+	await expect(status).toContainText(failed);
+	const before = await holdNext(page, "get_slot");
+	await tick(page);
+	const retried = await holdNext(page, "retry_logic");
+	await page.getByRole("button", { name: "Retry" }).click();
+	await expect(status).toHaveText("Loading the logic…");
+	await before();
+	expect(await status.textContent()).toBe("Loading the logic…");
+	// The same reason again, but the page can't know yet that it is a new one.
+	const during = await holdNext(page, "get_slot");
+	await tick(page);
+	await during();
+	expect(await status.textContent()).toBe("Loading the logic…");
+	await retried();
+	await expect(status).toContainText(failed);
+
+	await openQuiet(page, "&mockYamlOptions=1&mockYaml=ok");
+	const chosen = await holdNext(page, "choose_slot_yaml");
+	await page.getByRole("button", { name: "Choose another YAML" }).click();
+	const older = await holdNext(page, "get_slot");
+	await tick(page);
+	await chosen();
+	await expect.poll(() => inLogicTotal(page)).toBe(6);
+	await older();
+	expect(await inLogicTotal(page)).toBe(6);
 });
 
 test("a reason stays silent while it doesn't change, and nothing else is blocked", async ({
@@ -700,33 +854,12 @@ test("a done goal isn't said to be out of logic, and options from a YAML have a 
 	await expect(logicSection(page)).not.toContainText("options");
 });
 
-/** Holds the next answers of choose_slot_yaml, as while its dialog is open; call it to let them go. */
-async function holdDialog(page: Page) {
-	await page.evaluate(() => {
-		const w = window as unknown as MockWindow & { __close: () => void };
-		const closed = new Promise<void>((done) => {
-			w.__close = done;
-		});
-		const { invoke } = w.__TAURI_INTERNALS__;
-		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
-			const answer = invoke(cmd, ...rest);
-			if (cmd === "choose_slot_yaml") {
-				answer.catch(() => {});
-				await closed;
-			}
-			return answer;
-		};
-	});
-	return () =>
-		page.evaluate(() => (window as unknown as { __close(): void }).__close());
-}
-
 test("choosing the YAML: refused, then taken, then another one, EN and FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto(`${EMERALD}&mockLogic=needs_yaml`);
+	await page.goto(`${QUIET}&mockLogic=needs_yaml`);
 	const section = logicSection(page);
 	const status = logicStatus(page);
 	const alert = section.getByRole("alert");
@@ -735,7 +868,7 @@ test("choosing the YAML: refused, then taken, then another one, EN and FR", asyn
 	const reason = await status.textContent();
 
 	// Nothing else happens while the dialog is open.
-	const closeDialog = await holdDialog(page);
+	const closeDialog = await holdNext(page, "choose_slot_yaml");
 	await choose.focus();
 	await page.keyboard.press("Enter");
 	await expect(choose).toHaveAttribute("aria-disabled", "true");
