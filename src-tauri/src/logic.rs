@@ -16,12 +16,8 @@ use crate::ap::protocol::ClientMessage;
 use crate::ap::session::HandlerEvent;
 use crate::engine::PackEngine;
 use crate::lua::archipelago::SessionInfo;
-use crate::lua::tracker;
 use crate::pack::Pack;
-use crate::pack::items::{Action, ItemPin};
 use crate::pack::rules::AccessibilityLevel;
-use crate::packui::{self, PackState, PackUi, UiCache};
-use crate::slots::Overrides;
 
 /// What the slot feeds its engine.
 #[derive(Debug)]
@@ -33,43 +29,7 @@ pub enum Msg {
         info: SessionInfo,
     },
     Event(HandlerEvent),
-    /// A manual click on the item a layout code finds; a JSON item's new state is pinned.
-    ClickItem {
-        code: String,
-        action: Action,
-    },
-    /// A manual click on section `index` of location ID `loc`: `clear` clears a chest, else
-    /// un-clears one. What it changes is pinned.
-    ClickSection {
-        loc: String,
-        index: usize,
-        clear: bool,
-    },
-    /// "Reset to AP data": drops the pins and rebuilds the Lua state from the AP messages
-    /// since the last [`Msg::Session`]. Packets the replay queues are never sent.
-    ResetOverrides,
     Stop,
-}
-
-/// Where a slot's overrides are saved after each change.
-pub type SaveOverrides = Box<dyn Fn(&Overrides) + Send>;
-
-/// A slot's pack, with its saved overrides.
-pub struct SlotPack {
-    pub pack: Pack,
-    pub overrides: Overrides,
-    pub save: SaveOverrides,
-}
-
-/// No overrides, and changes are not saved.
-impl From<Pack> for SlotPack {
-    fn from(pack: Pack) -> Self {
-        SlotPack {
-            pack,
-            overrides: Overrides::default(),
-            save: Box::new(|_| {}),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -90,10 +50,6 @@ pub struct Seen {
     pub items: usize,
     /// How many data-storage keys the pack asked that connection for and has no answer to yet.
     pub waiting: usize,
-    /// How many clicks and resets were handled since the start, those without effect included.
-    pub manual: u64,
-    /// The pins applied.
-    pub overrides: Arc<Overrides>,
 }
 
 /// Levels by AP location id.
@@ -112,9 +68,6 @@ pub struct LogicReport {
     pub errors: Arc<[String]>,
     /// How many pack errors were reported in all, repeats included.
     pub error_total: usize,
-    /// What the Tracker tab shows, as of the last evaluation (none before it).
-    pub ui: Option<Arc<PackUi>>,
-    pub pack_state: Option<Arc<PackState>>,
     pub seen: Seen,
 }
 
@@ -126,8 +79,6 @@ impl LogicReport {
             cleared_rule_levels: Arc::default(),
             errors: Arc::default(),
             error_total: 0,
-            ui: None,
-            pack_state: None,
             seen: Seen::default(),
         }
     }
@@ -157,11 +108,6 @@ impl EngineHandle {
         let _ = self.tx.send(msg);
     }
 
-    /// A sender for clicks and resets (sends fail once the worker has ended).
-    pub fn commands(&self) -> Sender<Msg> {
-        self.tx.clone()
-    }
-
     /// The latest report; `Loading` until the pack has loaded and evaluated once.
     pub fn reports(&self) -> watch::Receiver<LogicReport> {
         self.reports.clone()
@@ -178,22 +124,17 @@ impl Drop for EngineHandle {
     }
 }
 
-/// Starts a thread that loads the slot's pack and runs it, its pins on top of AP data; the
-/// pack's packets go to `outgoing`.
-pub fn spawn(slot: impl Into<SlotPack>, outgoing: UnboundedSender<Outgoing>) -> EngineHandle {
-    spawn_with(slot, outgoing, |_| {})
+/// Starts a thread that loads the slot's pack and runs it; the pack's packets go to `outgoing`.
+pub fn spawn(pack: Pack, outgoing: UnboundedSender<Outgoing>) -> EngineHandle {
+    spawn_with(pack, outgoing, |_| {})
 }
 
-/// [`spawn`], running `setup` on the engine right after each load (tests).
+/// [`spawn`], running `setup` on the engine right after the load (tests).
 pub(crate) fn spawn_with(
-    slot: impl Into<SlotPack>,
+    pack: Pack,
     outgoing: UnboundedSender<Outgoing>,
-    setup: impl Fn(&PackEngine) + Send + 'static,
+    setup: impl FnOnce(&PackEngine) + Send + 'static,
 ) -> EngineHandle {
-    let slot = slot.into();
-    let pack = slot.pack.clone();
-    let smooth = pack.smooth();
-    let disabled_filter = pack.disabled_filter();
     let (tx, rx) = mpsc::channel();
     let (report_tx, reports) = watch::channel(LogicReport::state(LogicState::Loading));
     let stop = Arc::new(AtomicBool::new(false));
@@ -203,23 +144,15 @@ pub(crate) fn spawn_with(
         .spawn(move || {
             // A panic (a bug, or one a pack provoked) must not leave a stale report.
             let ran = catch_unwind(AssertUnwindSafe(|| {
-                let load = || {
-                    let engine = PackEngine::load_stoppable(slot.pack.clone(), flag.clone())?;
-                    setup(&engine);
-                    Ok(engine)
-                };
-                match load() {
+                match PackEngine::load_stoppable(pack, flag) {
                     Ok(engine) => {
+                        setup(&engine);
                         let mut w = Worker {
                             engine,
-                            overrides: slot.overrides,
-                            save: slot.save,
-                            missing: BTreeSet::new(),
-                            ui: UiCache::new(smooth, disabled_filter),
                             seen: Seen::default(),
                             asked: BTreeMap::new(),
                         };
-                        w.run(&load, &rx, &outgoing, &report_tx);
+                        w.run(&rx, &outgoing, &report_tx);
                     }
                     Err(e) => {
                         report_tx
@@ -242,12 +175,7 @@ pub(crate) fn spawn_with(
 
 struct Worker {
     engine: PackEngine,
-    overrides: Overrides,
-    save: SaveOverrides,
-    /// Pinned codes and section IDs the pack doesn't have, logged once.
-    missing: BTreeSet<String>,
-    ui: UiCache,
-    /// The next report's; `waiting` and `overrides` are set as it goes out.
+    /// The next report's; `waiting` is set as it goes out.
     seen: Seen,
     /// The keys the pack asked the current connection for, each with how many of its `Get`s are
     /// not answered yet.
@@ -257,18 +185,11 @@ struct Worker {
 impl Worker {
     fn run(
         &mut self,
-        load: &dyn Fn() -> mlua::Result<PackEngine>,
         rx: &Receiver<Msg>,
         outgoing: &UnboundedSender<Outgoing>,
         reports: &watch::Sender<LogicReport>,
     ) {
         let mut epoch = 0;
-        // What a reset replays: the current connection's session and AP events.
-        let mut session = None;
-        let mut log = Vec::new();
-        // The hints before a reset: its replay's watches call `Tracker:UiHint` again, which
-        // must not move the user's view.
-        let mut kept_hints = None;
         // A message, then the rest of the queue: one evaluation per batch. The first pass
         // (right after the load) has no message.
         let mut first = None;
@@ -281,9 +202,7 @@ impl Worker {
                         epoch = e;
                         self.seen.items = 0;
                         self.asked.clear();
-                        self.engine.set_session(info.clone());
-                        session = Some(info);
-                        log.clear();
+                        self.engine.set_session(info);
                     }
                     Msg::Event(ev) => {
                         match &ev {
@@ -294,72 +213,20 @@ impl Worker {
                             _ => {}
                         }
                         self.engine.dispatch(&ev);
-                        log.push(ev);
-                    }
-                    Msg::ClickItem { code, action } => {
-                        self.seen.manual += 1;
-                        if let Some((key, pin)) = self.engine.click_item(&code, action) {
-                            self.pin_item(key, pin);
-                            (self.save)(&self.overrides);
-                        }
-                    }
-                    Msg::ClickSection { loc, index, clear } => {
-                        self.seen.manual += 1;
-                        let click = self.engine.click_section(&loc, index, clear);
-                        if !click.items.is_empty() || click.section.is_some() {
-                            for (key, pin) in click.items {
-                                self.pin_item(key, pin);
-                            }
-                            self.overrides.sections.extend(click.section);
-                            (self.save)(&self.overrides);
-                        }
-                    }
-                    Msg::ResetOverrides => {
-                        self.seen.manual += 1;
-                        self.flush(epoch, outgoing);
-                        self.overrides = Overrides::default();
-                        (self.save)(&self.overrides);
-                        self.missing.clear();
-                        self.ui.clear();
-                        kept_hints.get_or_insert_with(|| tracker::hints(self.engine.lua()));
-                        self.engine = match load() {
-                            Ok(engine) => engine,
-                            Err(e) => {
-                                reports.send_replace(LogicReport::state(LogicState::Failed(
-                                    e.to_string(),
-                                )));
-                                return;
-                            }
-                        };
-                        if let Some(info) = &session {
-                            self.engine.set_session(info.clone());
-                        }
-                        for ev in &log {
-                            self.engine.dispatch(ev);
-                        }
-                        // Sent once already, on this connection.
-                        self.engine.take_outgoing();
                     }
                     Msg::Stop => return,
                 }
             }
-            self.apply_pins();
             // PackEngine::settle evaluates even under BulkUpdate.
             let bulk = self.engine.bulk_update();
             if !bulk {
                 self.engine.settle();
             }
-            if let Some(hints) = kept_hints.take() {
-                tracker::set_hints(self.engine.lua(), hints);
-            }
-            let report = (!bulk).then(|| self.report());
+            let report = (!bulk).then(|| report(&self.engine));
             // Counted before the report goes out, sent after it.
             let packets = self.take_outgoing();
             if let Some(mut report) = report {
                 self.seen.waiting = self.asked.len();
-                if *self.seen.overrides != self.overrides {
-                    self.seen.overrides = Arc::new(self.overrides.clone());
-                }
                 report.seen = self.seen.clone();
                 reports.send_replace(report);
             }
@@ -373,34 +240,6 @@ impl Worker {
         }
     }
 
-    /// Pins `key`, dropping the pins it would fight (other codes of that item, a linked
-    /// composite or part), so the latest click stands.
-    fn pin_item(&mut self, key: String, pin: ItemPin) {
-        let engine = &self.engine;
-        (self.overrides.items).retain(|k, _| !engine.pins_overlap(k, &key));
-        self.overrides.items.insert(key, pin);
-    }
-
-    /// Re-applies every pin through the setters Lua uses, so watches fire. Pins the pack
-    /// doesn't have are kept (a pack update may bring them back).
-    fn apply_pins(&mut self) {
-        for (code, pin) in &self.overrides.items {
-            if self.engine.apply_item_pin(code, *pin).is_none() && self.missing.insert(code.clone())
-            {
-                eprintln!("manual override: the pack has no item {code:?} (kept)");
-            }
-        }
-        for (id, cleared) in &self.overrides.sections {
-            if self.engine.apply_section_pin(id, *cleared).is_none()
-                && self.missing.insert(format!("@{id}"))
-            {
-                eprintln!("manual override: the pack has no section {id:?} (kept)");
-            }
-        }
-    }
-}
-
-impl Worker {
     /// The packets the pack queued, for the caller to send, with their keys counted in `asked`.
     /// The server answers each `Get` once, whatever keys it repeats.
     fn take_outgoing(&mut self) -> Vec<ClientMessage> {
@@ -431,16 +270,6 @@ impl Worker {
             }
         }
     }
-
-    fn report(&mut self) -> LogicReport {
-        let ui = self.ui.get(&self.engine);
-        let pack_state = packui::build_state(&self.engine, &ui, &self.overrides);
-        LogicReport {
-            ui: Some(ui),
-            pack_state: Some(Arc::new(pack_state)),
-            ..report(&self.engine)
-        }
-    }
 }
 
 fn report(engine: &PackEngine) -> LogicReport {
@@ -458,8 +287,6 @@ fn report(engine: &PackEngine) -> LogicReport {
         cleared_rule_levels: Arc::new(cleared_rules),
         errors: engine.errors().into(),
         error_total: engine.error_count(),
-        ui: None,
-        pack_state: None,
         seen: Seen::default(),
     }
 }
@@ -783,66 +610,6 @@ mod tests {
         assert!(r.errors[2].contains("item 0"), "{:?}", r.errors[2]);
     }
 
-    /// Pin test handlers: `Clear` resets `sword` and the cave chest, each item sets `sword`
-    /// and queues `Get {"item"}`, `Retrieved("probe")` makes the next settle (after the pins)
-    /// queue `Get {"probe:<sword.Active> <chest available>"}`.
-    const PIN_HANDLERS: &str = r#"
-        LOCATION_MAPPING = { [1] = { "@Overworld/Cave/Chest" } }
-        Archipelago:AddClearHandler("pins", function()
-            Tracker:FindObjectForCode("sword").Active = false
-            Tracker:FindObjectForCode("@Overworld/Cave/Chest").AvailableChestCount = 3
-        end)
-        Archipelago:AddItemHandler("pins", function()
-            Tracker:FindObjectForCode("sword").Active = true
-            Archipelago:Get({ "item" })
-        end)
-        Archipelago:AddRetrievedHandler("pins", function(key)
-            if key == "probe" then PROBE = true end
-        end)
-        ScriptHost:AddOnFrameHandler("pins", function()
-            if not PROBE then return end
-            PROBE = false
-            local sword = Tracker:FindObjectForCode("sword").Active
-            local chest = Tracker:FindObjectForCode("@Overworld/Cave/Chest").AvailableChestCount
-            Archipelago:Get({ "probe:" .. tostring(sword) .. " " .. chest })
-        end)"#;
-
-    type Saved = Arc<std::sync::Mutex<Overrides>>;
-
-    /// A minipack handle with [`PIN_HANDLERS`] and `overrides`; saves land in the returned cell.
-    fn pin_handle(overrides: Overrides) -> (EngineHandle, UnboundedReceiver<Outgoing>, Saved) {
-        let saved = Saved::default();
-        let cell = saved.clone();
-        let slot = SlotPack {
-            pack: minipack(),
-            overrides,
-            save: Box::new(move |o| *cell.lock().unwrap() = o.clone()),
-        };
-        let (tx, rx) = unbounded_channel();
-        let h = spawn_with(slot, tx, |e| e.lua().load(PIN_HANDLERS).exec().unwrap());
-        (h, rx, saved)
-    }
-
-    /// Sends a probe; returns the other packets that came before its answer, and the answer.
-    fn probe(h: &EngineHandle, rx: &mut UnboundedReceiver<Outgoing>) -> (Vec<String>, String) {
-        h.send(retrieved("probe", Value::Null));
-        let mut before = Vec::new();
-        let deadline = Instant::now() + WAIT;
-        loop {
-            match rx.try_recv() {
-                Ok((_, ClientMessage::Get(Get { keys }))) => match keys[0].strip_prefix("probe:") {
-                    Some(answer) => return (before, answer.to_owned()),
-                    None => before.push(keys.join(",")),
-                },
-                Ok(other) => panic!("unexpected {other:?}"),
-                Err(TryRecvError::Empty) if Instant::now() < deadline => {
-                    std::thread::sleep(Duration::from_millis(5))
-                }
-                Err(e) => panic!("no probe answer: {e:?}"),
-            }
-        }
-    }
-
     /// A connection: `Session`, `Clear`, then `items` items.
     fn connect(h: &EngineHandle, epoch: u64, items: i64) {
         h.send(session(epoch));
@@ -852,138 +619,22 @@ mod tests {
         }
     }
 
-    fn cave() -> String {
-        "Overworld/Cave".into()
-    }
-
-    fn sword_off_one_chest() -> Overrides {
-        Overrides {
-            items: [(
-                "sword".to_owned(),
-                crate::pack::items::ItemPin {
-                    active: false,
-                    stage: 0,
-                    count: 0,
-                },
-            )]
-            .into(),
-            sections: [("Overworld/Cave/Chest".to_owned(), 1)].into(),
-        }
-    }
-
-    #[test]
-    fn a_click_survives_ap_items_a_reconnect_and_a_fresh_engine() {
-        let (h, mut rx, saved) = pin_handle(Overrides::default());
-        connect(&h, 1, 1);
-        assert_eq!(probe(&h, &mut rx).1, "true 3", "AP data alone");
-
-        let clicks = h.commands();
-        clicks
-            .send(Msg::ClickItem {
-                code: "sword".into(),
-                action: Action::Secondary,
-            })
-            .unwrap();
-        clicks
-            .send(Msg::ClickSection {
-                loc: cave(),
-                index: 0,
-                clear: true,
-            })
-            .unwrap();
-        assert_eq!(probe(&h, &mut rx).1, "false 2");
-        assert_eq!(*saved.lock().unwrap(), sword_off_one_chest(), "saved");
-
-        h.send(item(1));
-        assert_eq!(probe(&h, &mut rx).1, "false 2", "a later AP item");
-        connect(&h, 2, 3);
-        assert_eq!(probe(&h, &mut rx).1, "false 2", "a reconnect");
-
-        let (fresh, mut rx, _) = pin_handle(saved.lock().unwrap().clone());
-        connect(&fresh, 1, 2);
-        assert_eq!(probe(&fresh, &mut rx).1, "false 2", "a fresh engine");
-    }
-
-    #[test]
-    fn reports_carry_the_pack_snapshot_and_its_overrides() {
-        let (h, mut rx, _) = pin_handle(Overrides::default());
-        connect(&h, 1, 0);
-        probe(&h, &mut rx);
-        let before = h.reports().borrow().clone();
-        let (ui, state) = (before.ui.unwrap(), before.pack_state.unwrap());
-        assert_eq!(state.ui_rev, ui.rev);
-        assert!(!state.items["sword"].overridden);
-
-        h.send(Msg::ClickItem {
-            code: "sword".into(),
-            action: Action::Primary,
-        });
-        let after = wait_report(&h, |r| r.pack_state.as_ref().unwrap().overrides == 1);
-        let got = after.pack_state.unwrap();
-        assert!(got.items["sword"].overridden);
-        assert!(got.rev > state.rev);
-        // The click swapped the layouts (the `sword` watch): a new PackUi.
-        assert!(after.ui.unwrap().rev > ui.rev);
-
-        probe(&h, &mut rx);
-        let same = h.reports().borrow().clone();
-        assert!(same.pack_state.unwrap().rev > got.rev);
-        assert_eq!(
-            same.ui.unwrap().rev,
-            got.ui_rev,
-            "no registry change, same PackUi"
-        );
-    }
-
-    #[test]
-    fn reset_equals_a_fresh_engine_on_the_same_log_and_sends_nothing() {
-        let (h, mut rx, saved) = pin_handle(sword_off_one_chest());
-        *saved.lock().unwrap() = sword_off_one_chest();
-        connect(&h, 1, 1); // an older connection, not replayed
-        connect(&h, 2, 2);
-        let (sent, pinned) = probe(&h, &mut rx);
-        assert_eq!((sent.len(), pinned.as_str()), (3, "false 2"));
-
-        h.send(Msg::ResetOverrides);
-        let (sent, reset) = probe(&h, &mut rx);
-        assert_eq!(sent, Vec::<String>::new(), "the replay sends nothing");
-        assert_eq!(*saved.lock().unwrap(), Overrides::default());
-
-        let (fresh, mut fresh_rx, _) = pin_handle(Overrides::default());
-        connect(&fresh, 2, 2);
-        assert_eq!(reset, probe(&fresh, &mut fresh_rx).1);
-        assert_eq!(reset, "true 3");
-        assert_eq!(
-            h.reports().borrow().location_levels,
-            fresh.reports().borrow().location_levels
-        );
-
-        // Still the same connection: new AP data goes on as before.
-        h.send(item(2));
-        assert_eq!(probe(&h, &mut rx).0, ["item"]);
-    }
-
     fn wait_seen(h: &EngineHandle, want: Seen) {
         wait_report(h, |r| r.seen == want);
     }
 
     #[test]
-    fn seen_follows_the_connection_its_items_and_each_manual_change() {
+    fn seen_follows_the_connection_and_its_items() {
         let (go, wait) = mpsc::channel();
         let (h, mut rx) = handle(wait);
-        // The first load, and the reset's.
         go.send(()).unwrap();
-        go.send(()).unwrap();
-        let seen = |epoch, items, manual| Seen {
+        let seen = |epoch, items| Seen {
             epoch,
             items,
             waiting: 0,
-            manual,
-            overrides: Arc::default(),
         };
-        let pins = || h.reports().borrow().seen.overrides.clone();
         connect(&h, 1, 3);
-        wait_seen(&h, seen(1, 3, 0));
+        wait_seen(&h, seen(1, 3));
 
         // Not before `Clear`: a report in between still shows the old connection's logic. (The
         // ping's own key is asked for on connection 2, and never answered.)
@@ -992,31 +643,9 @@ mod tests {
         assert_eq!(h.reports().borrow().seen.epoch, 1);
 
         connect(&h, 3, 2);
-        wait_seen(&h, seen(3, 2, 0));
-        click(&h, "sword", Action::Secondary);
-        wait_report(&h, |r| r.seen.manual == 1);
-        let sword = pins();
-        assert_eq!((sword.items.len(), sword.sections.len()), (1, 0));
-        click(&h, "no such item", Action::Primary);
-        let overrides = sword.clone();
-        wait_seen(
-            &h,
-            Seen {
-                overrides,
-                ..seen(3, 2, 2)
-            },
-        );
-        h.send(Msg::ClickSection {
-            loc: cave(),
-            index: 0,
-            clear: true,
-        });
-        wait_report(&h, |r| r.seen.manual == 3);
-        assert_eq!((&pins().items, pins().sections.len()), (&sword.items, 1));
-        h.send(Msg::ResetOverrides);
-        wait_seen(&h, seen(3, 2, 4));
+        wait_seen(&h, seen(3, 2));
         h.send(item(2));
-        wait_seen(&h, seen(3, 3, 4));
+        wait_seen(&h, seen(3, 3));
     }
 
     /// `Clear` asks for `a` (twice) and `b` in one `Get`, then for `a` again; the answer to `b`
@@ -1067,152 +696,6 @@ mod tests {
         let second = wait_report(&h, |r| r.seen.epoch == 2);
         assert_eq!(second.seen.waiting, 2, "c and d went with connection 1");
         assert_eq!(answer(&["a", "a", "b"]), 1);
-        // The replay asks for a, b and c again, but sends nothing.
-        h.send(Msg::ResetOverrides);
-        let reset = wait_report(&h, |r| r.seen.manual == 1);
-        assert_eq!(reset.seen.waiting, 1);
-        assert_eq!(answer(&["c"]), 0);
-    }
-
-    /// Loads `types.json` (the `grab` composite); `Retrieved("probe")` makes the next settle
-    /// (after the pins) queue
-    /// `Get {"probe:<shield.Active> <l_grab.Active> <shield watches> <grab watches>"}`.
-    const LINK_HANDLERS: &str = r#"
-        Tracker:AddItems("items/types.json")
-        SW, GW = 0, 0
-        ScriptHost:AddWatchForCode("w", "*", function(codes)
-            if codes:sub(1, 6) == "shield" then SW = SW + 1 end
-            if codes:sub(1, 4) == "grab" then GW = GW + 1 end
-        end)
-        Archipelago:AddRetrievedHandler("link", function(key)
-            if key == "probe" then PROBE = true end
-        end)
-        ScriptHost:AddOnFrameHandler("link", function()
-            if not PROBE then return end
-            PROBE = false
-            local function on(c) return tostring(Tracker:FindObjectForCode(c).Active) end
-            Archipelago:Get({ "probe:" .. on("shield") .. " " .. on("l_grab") .. " " .. SW .. " " .. GW })
-        end)"#;
-
-    fn link_handle() -> (EngineHandle, UnboundedReceiver<Outgoing>, Saved) {
-        let saved = Saved::default();
-        let cell = saved.clone();
-        let slot = SlotPack {
-            pack: minipack(),
-            overrides: Overrides::default(),
-            save: Box::new(move |o| *cell.lock().unwrap() = o.clone()),
-        };
-        let (tx, rx) = unbounded_channel();
-        let h = spawn_with(slot, tx, |e| e.lua().load(LINK_HANDLERS).exec().unwrap());
-        (h, rx, saved)
-    }
-
-    fn click(h: &EngineHandle, code: &str, action: Action) {
-        h.send(Msg::ClickItem {
-            code: code.into(),
-            action,
-        });
-    }
-
-    /// `shield` and `Mirror_Shield` find one item: the latest click wins every batch after.
-    #[test]
-    fn two_codes_of_one_item_keep_one_pin() {
-        let (h, mut rx, saved) = link_handle();
-        connect(&h, 1, 0);
-        assert_eq!(probe(&h, &mut rx).1, "true false 0 0");
-        click(&h, "shield", Action::Secondary); // off
-        click(&h, "Mirror_Shield", Action::Primary); // on again
-        assert_eq!(probe(&h, &mut rx).1, "true false 2 0", "the latest click");
-        assert_eq!(
-            probe(&h, &mut rx).1,
-            "true false 2 0",
-            "re-applied, no watch"
-        );
-        let keys: Vec<String> = saved.lock().unwrap().items.keys().cloned().collect();
-        assert_eq!(keys, ["shield"]);
-    }
-
-    /// A composite click replaces the pin of a part it moved, and the other way round.
-    #[test]
-    fn a_composite_and_its_parts_keep_the_latest_pin() {
-        let (h, mut rx, saved) = link_handle();
-        connect(&h, 1, 0);
-        click(&h, "l_grab", Action::Primary); // left on: stage 3
-        click(&h, "grab", Action::Primary); // left bit off: stage 2
-        assert_eq!(probe(&h, &mut rx).1, "true false 0 2");
-        assert_eq!(probe(&h, &mut rx).1, "true false 0 2", "re-applied");
-        let keys: Vec<String> = saved.lock().unwrap().items.keys().cloned().collect();
-        assert_eq!(keys, ["grab"]);
-
-        click(&h, "l_grab", Action::Primary); // left on again
-        assert_eq!(probe(&h, &mut rx).1, "true true 0 3");
-        assert_eq!(probe(&h, &mut rx).1, "true true 0 3", "re-applied");
-        let keys: Vec<String> = saved.lock().unwrap().items.keys().cloned().collect();
-        assert_eq!(keys, ["l_grab"]);
-    }
-
-    /// A reset's replay fires the pack's watches again; their `UiHint`s must not move the view.
-    #[test]
-    fn reset_exposes_no_new_ui_hints() {
-        let (tx, mut rx) = unbounded_channel();
-        let h = spawn_with(minipack(), tx, |e| {
-            e.lua().load(PIN_HANDLERS).exec().unwrap();
-            e.lua()
-                .load(
-                    r#"Tracker:UiHint("ActivateTab", "Load")
-                    ScriptHost:AddWatchForCode("hint", "sword", function()
-                        Tracker:UiHint("ActivateTab", "Cave")
-                    end)"#,
-                )
-                .exec()
-                .unwrap();
-        });
-        connect(&h, 1, 1);
-        probe(&h, &mut rx);
-        let hints = |h: &EngineHandle| {
-            h.reports()
-                .borrow()
-                .pack_state
-                .clone()
-                .unwrap()
-                .hints
-                .clone()
-        };
-        let before = hints(&h);
-        let values: Vec<_> = before.iter().map(|x| x.value.as_str()).collect();
-        assert_eq!(values, ["Load", "Cave"], "the first load's hints");
-
-        h.send(Msg::ResetOverrides);
-        probe(&h, &mut rx);
-        assert_eq!(hints(&h), before);
-    }
-
-    #[test]
-    fn a_pinned_option_item_fires_watches_and_missing_pins_are_kept() {
-        let engine = PackEngine::load(minipack()).unwrap();
-        let rev = crate::lua::tracker::ui_rev(engine.lua());
-        let mut pins = sword_off_one_chest();
-        pins.items.get_mut("sword").unwrap().active = true;
-        pins.sections.insert("Nowhere/Chest".into(), 1);
-        let mut w = Worker {
-            engine,
-            overrides: pins.clone(),
-            save: Box::new(|_| panic!("applying pins saves nothing")),
-            missing: BTreeSet::new(),
-            ui: UiCache::new(minipack().smooth(), "grey".into()),
-            seen: Seen::default(),
-            asked: BTreeMap::new(),
-        };
-        w.apply_pins();
-        let lua = w.engine.lua();
-        assert!(crate::lua::tracker::ui_rev(lua) > rev);
-        assert_eq!(
-            crate::lua::tracker::layouts(lua)["tracker_default"]["type"],
-            "tabbed"
-        );
-        w.apply_pins();
-        assert_eq!(w.missing, BTreeSet::from(["@Nowhere/Chest".to_owned()]));
-        assert_eq!(w.overrides, pins, "kept");
     }
 
     /// The Emerald `mid` recording fed through a handle (as `run_slot` will: `Session` before

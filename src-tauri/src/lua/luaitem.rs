@@ -18,7 +18,6 @@ use mlua::{
 
 use super::{bind, record_used, report_error, tracker};
 use crate::pack::items::Action;
-use crate::packui::ItemUi;
 
 /// One `ScriptHost:CreateLuaItem` item.
 #[derive(Default)]
@@ -137,30 +136,6 @@ fn provides(lua: &Lua, i: usize, code: &str) -> i64 {
             0
         }
     }
-}
-
-/// What LuaItem `i` shows. `.IconMods` go on top of `.Icon`'s own `:mods` (`parseFullImg`);
-/// a LuaItem has no count.
-pub fn ui(lua: &Lua, i: usize) -> ItemUi {
-    let items = items(lua);
-    let item = &items.0[i];
-    let mut icon = item.icon.clone();
-    if !item.icon_mods.is_empty() {
-        icon.push(if icon.contains(':') { ',' } else { ':' });
-        icon.push_str(&item.icon_mods.join(","));
-    }
-    let mut ui = ItemUi {
-        name: item.name.clone(),
-        icon,
-        overlay: item.overlay.clone(),
-        overlay_color: item.overlay_color.clone(),
-        overlay_bg: item.overlay_background.clone(),
-        overlay_align: item.overlay_align.clone(),
-        overlay_font_size: item.overlay_font_size,
-        overridden: false,
-    };
-    ui.show_count(0, 0);
-    ui
 }
 
 /// A click (luaitem.cpp:257-298): Secondary and Prev call `OnRightClickFunc`, Toggle

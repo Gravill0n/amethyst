@@ -20,13 +20,11 @@ use crate::ap::slot::{
     ChatBuffer, ChatEntry, ConnState, HintRow, Shared, SlotConfig, SlotStatus, TextLink, hint_cost,
     jittered, now_ms, spawn_slot,
 };
-use crate::logic::{self, LogicState, Msg, Outgoing, SlotPack};
+use crate::logic::{self, LogicState, Outgoing};
 use crate::pack::Pack;
-use crate::pack::items::Action;
 use crate::pack::rules::AccessibilityLevel;
-use crate::packui::{PackState, PackUi};
 use crate::rooms::{ProbeSlot, Room, RoomId};
-use crate::slots::{Overrides, PackChoice, SlotPrefs};
+use crate::slots::{PackChoice, SlotPrefs};
 use crate::webtracker::{self, WebTracker};
 
 /// Concurrent handshakes per room.
@@ -214,16 +212,12 @@ pub struct CaughtUp {
     /// See [`SlotStatus::items`].
     pub items: Arc<Vec<i64>>,
     pub checked: usize,
-    /// See [`logic::Seen::manual`].
-    pub manual: u64,
     /// See [`is_stuck`].
     pub stuck: bool,
     /// None when the slot's goal is not known.
     pub goal: Option<Goal>,
     /// The pack that gave the levels.
     pub pack: PackId,
-    /// See [`logic::Seen::overrides`].
-    pub overrides: Arc<Overrides>,
 }
 
 /// What makes two packs give the same logic. Saved (see `notify::RoomBaseline`).
@@ -447,7 +441,7 @@ fn say_text_ok(text: &str) -> bool {
 static NEXT_RUNNER: AtomicU64 = AtomicU64::new(0);
 
 /// A new runner id, never 0 ("no runner"): at least the unix time in ms, so ids stay unique
-/// across app restarts too (`pack:` image URLs hold them and are cached as immutable).
+/// across app restarts too.
 fn next_runner_id() -> u64 {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -478,9 +472,6 @@ pub struct RoomRunner {
     outbound: BTreeMap<String, mpsc::UnboundedSender<Outgoing>>,
     /// Your slots that run a pack, with the pack.
     packs: BTreeMap<String, PackRef>,
-    /// Your slots that run a pack, with their engine's command sender and the pack (its files
-    /// are served by the `pack:` scheme).
-    engines: BTreeMap<String, (std::sync::mpsc::Sender<Msg>, Pack)>,
     chat: watch::Receiver<ChatBuffer>,
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
@@ -504,7 +495,7 @@ impl RoomRunner {
         room: &Room,
         password: &str,
         cache_dir: &Path,
-        packs: BTreeMap<String, SlotPack>,
+        packs: BTreeMap<String, Pack>,
     ) -> Self {
         Self::start_with(room, password, cache_dir, packs, POLL, jittered)
     }
@@ -515,7 +506,7 @@ impl RoomRunner {
         room: &Room,
         password: &str,
         cache_dir: &Path,
-        mut packs: BTreeMap<String, SlotPack>,
+        mut packs: BTreeMap<String, Pack>,
         every: PollEvery,
         delay: fn(u32) -> Duration,
     ) -> Self {
@@ -550,7 +541,6 @@ impl RoomRunner {
         let (chat_tx, chat) = watch::channel(ChatBuffer::default());
         let mut outbound_txs = BTreeMap::new();
         let mut pack_names = BTreeMap::new();
-        let mut engines = BTreeMap::new();
         let mut order: Vec<_> = slots
             .iter()
             .filter(|(_, mine)| *mine || room.web_tracker.is_none())
@@ -561,11 +551,8 @@ impl RoomRunner {
             .map(|(s, mine)| {
                 let (out_tx, outbound) = mpsc::unbounded_channel();
                 let engine = packs.remove(&s.name).filter(|_| *mine).map(|p| {
-                    pack_names.insert(s.name.clone(), PackRef::of(&p.pack));
-                    let pack = p.pack.clone();
-                    let h = logic::spawn(p, out_tx.clone());
-                    engines.insert(s.name.clone(), (h.commands(), pack));
-                    h
+                    pack_names.insert(s.name.clone(), PackRef::of(&p));
+                    logic::spawn(p, out_tx.clone())
                 });
                 if *mine {
                     outbound_txs.insert(s.name.clone(), out_tx);
@@ -626,7 +613,6 @@ impl RoomRunner {
             chat_slot: chat_name,
             outbound: outbound_txs,
             packs: pack_names,
-            engines,
             chat,
             tracker_down,
             notice: Mutex::new(None),
@@ -928,7 +914,6 @@ impl RoomRunner {
             in_logic: in_logic(&st.missing, &report.location_levels).collect(),
             items: st.items.clone(),
             checked: st.checked,
-            manual: seen.manual,
             stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
             goal: self.goal(name, st).map(|location| Goal {
                 location,
@@ -939,7 +924,6 @@ impl RoomRunner {
                 variant: pack.variant.clone(),
                 version: pack.version.clone(),
             },
-            overrides: seen.overrides.clone(),
         })
     }
 
@@ -1003,112 +987,6 @@ impl RoomRunner {
                 .collect(),
             missing,
         })
-    }
-}
-
-/// A mouse button on an item (`trackerview.cpp:234-247`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum ItemButton {
-    Left,
-    Right,
-    Middle,
-    Back,
-    Forward,
-}
-
-impl From<ItemButton> for Action {
-    fn from(b: ItemButton) -> Action {
-        match b {
-            ItemButton::Left => Action::Primary,
-            ItemButton::Right => Action::Secondary,
-            ItemButton::Middle => Action::Toggle,
-            ItemButton::Back => Action::Prev,
-            ItemButton::Forward => Action::Next,
-        }
-    }
-}
-
-/// A mouse button on a popover section: Left clears a chest, Right un-clears one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-pub enum SectionButton {
-    Left,
-    Right,
-}
-
-/// The pack UI commands. Every one refuses a slot that isn't yours or has no pack.
-impl RoomRunner {
-    fn engine(&self, name: &str) -> Result<&(std::sync::mpsc::Sender<Msg>, Pack), String> {
-        if !self.slots.iter().any(|(s, mine)| *mine && s.name == name) {
-            return Err("not one of your slots".into());
-        }
-        self.engines.get(name).ok_or_else(|| "no pack".into())
-    }
-
-    /// Your slot `name`'s pack, to read its files from (a cheap clone).
-    pub fn pack(&self, name: &str) -> Result<Pack, String> {
-        Ok(self.engine(name)?.1.clone())
-    }
-
-    fn send(&self, name: &str, msg: Msg) -> Result<(), String> {
-        self.engine(name)?
-            .0
-            .send(msg)
-            .map_err(|_| "no pack".to_owned())
-    }
-
-    /// Reads `name`'s latest report; None before its first one.
-    fn report<T>(
-        &self,
-        name: &str,
-        f: impl FnOnce(&logic::LogicReport) -> Option<T>,
-    ) -> Result<Option<T>, String> {
-        self.engine(name)?;
-        let map = self.shared.lock().unwrap();
-        Ok(map.get(name).and_then(|st| st.logic.as_ref()).and_then(f))
-    }
-
-    /// Your slot `name`'s pack UI; None until the pack has evaluated once.
-    pub fn pack_ui(&self, name: &str) -> Result<Option<Arc<PackUi>>, String> {
-        self.report(name, |r| r.ui.clone())
-    }
-
-    /// Your slot `name`'s pack state; None before there is one or while its `rev` is `since`.
-    pub fn pack_state(
-        &self,
-        name: &str,
-        since: Option<u64>,
-    ) -> Result<Option<Arc<PackState>>, String> {
-        self.report(name, |r| {
-            r.pack_state.clone().filter(|s| Some(s.rev) != since)
-        })
-    }
-
-    pub fn click_item(&self, name: &str, code: &str, button: ItemButton) -> Result<(), String> {
-        let msg = Msg::ClickItem {
-            code: code.to_owned(),
-            action: button.into(),
-        };
-        self.send(name, msg)
-    }
-
-    /// Section `index` of location ID `loc` (out of range: no-op on the engine).
-    pub fn click_section(
-        &self,
-        name: &str,
-        loc: &str,
-        index: usize,
-        button: SectionButton,
-    ) -> Result<(), String> {
-        let msg = Msg::ClickSection {
-            loc: loc.to_owned(),
-            index,
-            clear: button == SectionButton::Left,
-        };
-        self.send(name, msg)
-    }
-
-    pub fn reset_overrides(&self, name: &str) -> Result<(), String> {
-        self.send(name, Msg::ResetOverrides)
     }
 }
 
@@ -1629,16 +1507,10 @@ pub(crate) mod tests {
             variant: "v".into(),
         };
         runner.packs.insert("P1".into(), mini);
-        let overrides = Arc::new(Overrides {
-            sections: [("Cave/A".to_owned(), 1)].into(),
-            ..Default::default()
-        });
         let seen = logic::Seen {
             epoch: 2,
             items: 2,
             waiting: 0,
-            manual: 5,
-            overrides: overrides.clone(),
         };
         let report = logic::LogicReport {
             state: LogicState::Ready,
@@ -1656,8 +1528,6 @@ pub(crate) mod tests {
             cleared_rule_levels: Arc::new([(8, Normal), (10, None)].into()),
             errors: Arc::default(),
             error_total: 0,
-            ui: Option::None,
-            pack_state: Option::None,
             seen: seen.clone(),
         };
         let caught_up = SlotStatus {
@@ -1689,7 +1559,6 @@ pub(crate) mod tests {
             in_logic: [3, 5].into(),
             items: Arc::new(vec![13, 20]),
             checked: 1,
-            manual: 5,
             stuck: false,
             goal: Option::None,
             pack: PackId {
@@ -1697,7 +1566,6 @@ pub(crate) mod tests {
                 variant: "v".into(),
                 version: "1".into(),
             },
-            overrides,
         });
         assert_eq!(view(&caught_up), ready);
         let Some(SlotLogic::Ready { in_logic, .. }) = runner.snapshot().slots[0].logic else {
@@ -1884,7 +1752,7 @@ pub(crate) mod tests {
             &room(&addr, &["P1"]),
             "",
             &cache_dir("catch-up"),
-            [("P1".to_owned(), pack.into())].into(),
+            [("P1".to_owned(), pack)].into(),
             POLL,
             jittered,
         );
@@ -1907,11 +1775,9 @@ pub(crate) mod tests {
                 in_logic: [3].into(),
                 items: Arc::new(vec![13, 13, 20]),
                 checked: 2,
-                manual: 0,
                 stuck: false,
                 goal: None,
                 pack,
-                overrides: Default::default(),
             })
         );
         runner.stop();
@@ -2027,7 +1893,7 @@ pub(crate) mod tests {
             &room,
             "",
             &cache_dir("new-checks"),
-            [("P1".to_owned(), pack.into())].into(),
+            [("P1".to_owned(), pack)].into(),
             POLL,
             |_| Duration::ZERO,
         );
@@ -2081,7 +1947,7 @@ pub(crate) mod tests {
             std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
         // P1 runs minipack (no LOCATION_MAPPING: NoPack); a pack for P2 (not yours) is ignored.
         let packs = ["P1", "P2"]
-            .map(|n| (n.to_owned(), Pack::open(&dir).unwrap().into()))
+            .map(|n| (n.to_owned(), Pack::open(&dir).unwrap()))
             .into();
         let mut runner = RoomRunner::start_with(
             &room(&addr, &["P1", "P3"]),
@@ -2137,8 +2003,6 @@ pub(crate) mod tests {
                 cleared_rule_levels: Arc::default(),
                 errors: Arc::default(),
                 error_total: 0,
-                ui: Option::None,
-                pack_state: Option::None,
                 seen: Default::default(),
             });
         }
@@ -2157,206 +2021,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn pack_commands_route_to_your_slots_engine_and_state_is_revision_gated() {
-        let (addr, _) = mock(Duration::ZERO, |_| None).await;
-        let dir =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/minipack");
-        let runner = RoomRunner::start_with(
-            &room(&addr, &["P1", "P3"]),
-            "",
-            &cache_dir("pack-commands"),
-            [("P1".to_owned(), Pack::open(&dir).unwrap().into())].into(),
-            POLL,
-            jittered,
-        );
-        let mine = "not one of your slots".to_owned();
-        let none = "no pack".to_owned();
-        assert_eq!(runner.pack_ui("P2"), Err(mine.clone()), "status-only");
-        assert_eq!(runner.pack_state("Nobody", None), Err(mine.clone()));
-        assert_eq!(runner.pack_ui("P3"), Err(none.clone()));
-        assert_eq!(runner.reset_overrides("P3"), Err(none));
-        assert_eq!(
-            runner.click_item("P2", "sword", ItemButton::Left),
-            Err(mine.clone())
-        );
-        assert_eq!(
-            runner.click_section("Nobody", "Overworld/Cave", 0, SectionButton::Left),
-            Err(mine)
-        );
-
-        wait_until("P1 evaluated", || {
-            runner.pack_state("P1", None).unwrap().is_some()
-        })
-        .await;
-        let ui = runner.pack_ui("P1").unwrap().unwrap();
-        let state = runner.pack_state("P1", None).unwrap().unwrap();
-        assert_eq!(state.ui_rev, ui.rev);
-        assert_eq!(state.overrides, 0);
-        assert_eq!(
-            runner.pack_state("P1", Some(state.rev)),
-            Ok(None),
-            "unchanged"
-        );
-
-        // Out of range, unknown: no-ops on the engine.
-        runner
-            .click_section("P1", "Overworld/Cave", 99, SectionButton::Left)
-            .unwrap();
-        runner
-            .click_section("P1", "Nowhere", 0, SectionButton::Left)
-            .unwrap();
-        runner.click_item("P1", "sword", ItemButton::Left).unwrap();
-        let after = |rev, n| {
-            runner
-                .pack_state("P1", Some(rev))
-                .unwrap()
-                .filter(|s| s.overrides == n)
-        };
-        wait_until("item pinned", || after(state.rev, 1).is_some()).await;
-        let s = after(state.rev, 1).unwrap();
-        assert!(s.items["sword"].overridden);
-        runner
-            .click_section("P1", "Overworld/Cave", 0, SectionButton::Left)
-            .unwrap();
-        wait_until("section pinned", || after(s.rev, 2).is_some()).await;
-        runner.reset_overrides("P1").unwrap();
-        wait_until("reset", || after(s.rev, 0).is_some()).await;
-        runner.stop();
-    }
-
-    #[test]
-    fn pack_ipc_shapes_match_the_contract() {
-        use crate::packui::{Hint, ItemUi, LocationUi, MapUi, Pin, SectionUi};
-        let ui = PackUi {
-            rev: 1,
-            root: Some("tracker_default".into()),
-            settings: None,
-            layouts: serde_json::Map::from_iter([(
-                "tracker_default".into(),
-                json!({"type": "array"}),
-            )]),
-            smooth: crate::pack::Smooth {
-                items: true,
-                maps: false,
-            },
-            disabled_filter: "greyscale, dim".into(),
-            maps: [(
-                "world".into(),
-                MapUi {
-                    img: "images/w.png".into(),
-                    location_size: 16,
-                    location_border_thickness: 2,
-                    location_shape: Some("diamond"),
-                },
-            )]
-            .into(),
-            pins: [(
-                "world".into(),
-                vec![Pin {
-                    location: "Map/Hut".into(),
-                    x: 1,
-                    y: 2,
-                    size: 16,
-                    border: 2,
-                    shape: None,
-                    at: (0, 0),
-                }],
-            )]
-            .into(),
-            locations: [(
-                "Map/Hut".into(),
-                LocationUi {
-                    name: "Hut".into(),
-                    sections: vec![SectionUi {
-                        name: "Bed".into(),
-                        count: 1,
-                        hosted: vec!["sword".into()],
-                        img: None,
-                        opened_img: Some("images/o.png".into()),
-                        overlay_bg: None,
-                        real: 3,
-                    }],
-                },
-            )]
-            .into(),
-            codes: ["sword".into()].into(),
-        };
-        assert_eq!(
-            serde_json::to_value(Arc::new(ui)).unwrap(),
-            json!({"rev": 1, "root": "tracker_default", "settings": null,
-                "layouts": {"tracker_default": {"type": "array"}},
-                "smooth": {"items": true, "maps": false},
-                "disabled_filter": "greyscale, dim",
-                "maps": {"world": {"img": "images/w.png", "location_size": 16,
-                    "location_border_thickness": 2, "location_shape": "diamond"}},
-                "pins": {"world": [{"location": "Map/Hut", "x": 1, "y": 2, "size": 16,
-                    "border": 2, "shape": null}]},
-                "locations": {"Map/Hut": {"name": "Hut", "sections": [{"name": "Bed",
-                    "count": 1, "hosted": ["sword"], "img": null,
-                    "opened_img": "images/o.png", "overlay_bg": null, "real": 3}]}}})
-        );
-        let state = PackState {
-            rev: 2,
-            ui_rev: 1,
-            items: [(
-                "sword".into(),
-                ItemUi {
-                    name: "Sword".into(),
-                    icon: "images/s.png:@disabled".into(),
-                    overlay: "2".into(),
-                    overlay_color: "#dcdcdc".into(),
-                    overlay_bg: String::new(),
-                    overlay_align: "right".into(),
-                    overlay_font_size: 0,
-                    overridden: true,
-                },
-            )]
-            .into(),
-            sections: vec![(1, 2, true, 0, 2)],
-            pins: [("world".into(), vec![(3, 1)])].into(),
-            overrides: 1,
-            hints: vec![Hint {
-                seq: 4,
-                name: "ActivateTab".into(),
-                value: "Cave".into(),
-            }],
-        };
-        assert_eq!(
-            serde_json::to_value(Arc::new(state)).unwrap(),
-            json!({"rev": 2, "ui_rev": 1,
-                "items": {"sword": {"name": "Sword", "icon": "images/s.png:@disabled",
-                    "overlay": "2", "overlay_color": "#dcdcdc", "overlay_bg": "",
-                    "overlay_align": "right", "overlay_font_size": 0, "overridden": true}},
-                "sections": [[1, 2, true, 0, 2]], "pins": {"world": [[3, 1]]},
-                "overrides": 1, "hints": [{"seq": 4, "name": "ActivateTab", "value": "Cave"}]})
-        );
-
-        // Buttons: exactly the contract's names; sections take Left and Right only.
-        let item = |b: &str| {
-            serde_json::from_value::<ItemButton>(json!(b))
-                .ok()
-                .map(Action::from)
-        };
-        assert_eq!(
-            ["Left", "Right", "Middle", "Back", "Forward", "left", "X"].map(item),
-            [
-                Some(Action::Primary),
-                Some(Action::Secondary),
-                Some(Action::Toggle),
-                Some(Action::Prev),
-                Some(Action::Next),
-                None,
-                None
-            ]
-        );
-        let section = |b: &str| serde_json::from_value::<SectionButton>(json!(b)).ok();
-        assert_eq!(
-            ["Left", "Right", "Middle"].map(section),
-            [Some(SectionButton::Left), Some(SectionButton::Right), None]
-        );
-    }
-
-    #[tokio::test]
     async fn a_pack_whose_location_mapping_fails_shows_failed() {
         let (addr, _) = mock(Duration::ZERO, |_| None).await;
         let pack = crate::engine::temp_pack(
@@ -2367,7 +2031,7 @@ pub(crate) mod tests {
             &room(&addr, &["P1"]),
             "",
             &cache_dir("bad-mapping"),
-            [("P1".to_owned(), pack.into())].into(),
+            [("P1".to_owned(), pack)].into(),
             POLL,
             jittered,
         );
@@ -2453,8 +2117,6 @@ pub(crate) mod tests {
                 cleared_rule_levels: Arc::new([(4, AccessibilityLevel::SequenceBreak)].into()),
                 errors: (0..25).map(|n| n.to_string()).collect(),
                 error_total: 1000,
-                ui: Option::None,
-                pack_state: Option::None,
                 seen: Default::default(),
             });
         }

@@ -9,7 +9,6 @@ pub mod logic;
 pub mod lua;
 pub mod notify;
 pub mod pack;
-pub mod packui;
 pub mod room;
 pub mod rooms;
 pub mod secrets;

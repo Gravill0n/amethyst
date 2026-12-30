@@ -1,9 +1,8 @@
 //! Per-slot choices: `slots/<seed>/<slot>.json` (in the app config dir), holding which pack a slot
-//! runs, its [`SlotPrefs`] and, per pack uid, the manual overrides. Seed and slot names come from
-//! the AP server, so they are escaped before they touch a path.
+//! runs and its [`SlotPrefs`]. Seed and slot names come from the AP server, so they are
+//! escaped before they touch a path.
 //! Also the packs folders searched before M6 (no settings UI yet).
 
-use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs;
@@ -12,8 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
-
-use crate::pack::items::ItemPin;
 
 const VERSION: u32 = 1;
 
@@ -28,24 +25,6 @@ pub enum PackChoice {
     None,
     #[serde(untagged)]
     Pack { uid: String, variant: String },
-}
-
-/// A slot's manual overrides for one pack: pinned final states that win over AP data until "Reset
-/// to AP data".
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Overrides {
-    /// By layout code.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub items: BTreeMap<String, ItemPin>,
-    /// Cleared chest count, by the real section's full ID.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub sections: BTreeMap<String, i64>,
-}
-
-impl Overrides {
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty() && self.sections.is_empty()
-    }
 }
 
 /// What you set for a slot's notifications. A default is left out of the file.
@@ -63,16 +42,13 @@ pub struct SlotPrefs {
 struct SlotFile {
     version: u32,
     pack: PackChoice,
-    /// By pack uid, so a variant switch keeps them. Absent in M2 files.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    overrides: BTreeMap<String, Overrides>,
     /// Absent before M5. Its fields sit beside `pack`.
     #[serde(flatten)]
     prefs: SlotPrefs,
 }
 
-/// Every write is a read-modify-write of the whole file under this lock, so the pack choice, the
-/// overrides and the prefs never drop each other's changes.
+/// Every write is a read-modify-write of the whole file under this lock, so the pack choice
+/// and the prefs never drop each other's changes.
 // ponytail: one lock for every slot file; per-path locks if saves ever contend.
 static WRITE: Mutex<()> = Mutex::new(());
 
@@ -111,13 +87,12 @@ pub(crate) fn component(name: &str) -> String {
     out
 }
 
-/// The file of `slot`. A missing file reads as defaults (`Auto`, no overrides, no prefs); an unreadable,
+/// The file of `slot`. A missing file reads as defaults (`Auto`, no prefs); an unreadable,
 /// corrupt or unknown-version file is logged and read as defaults too (the next save replaces it).
 fn read(config_dir: &Path, seed: &str, slot: &str) -> SlotFile {
     let empty = SlotFile {
         version: VERSION,
         pack: PackChoice::Auto,
-        overrides: BTreeMap::new(),
         prefs: SlotPrefs::default(),
     };
     let path = path(config_dir, seed, slot);
@@ -170,39 +145,13 @@ pub fn save(config_dir: &Path, seed: &str, slot: &str, choice: &PackChoice) -> i
     update(config_dir, seed, slot, |file| file.pack = choice.clone())
 }
 
-/// The saved overrides of pack `uid` for `slot` (empty if none, see [`read`]).
-pub fn load_overrides(config_dir: &Path, seed: &str, slot: &str, uid: &str) -> Overrides {
-    read(config_dir, seed, slot)
-        .overrides
-        .remove(uid)
-        .unwrap_or_default()
-}
-
-/// Saves the overrides of pack `uid` for `slot`, keeping the pack choice, the prefs and other
-/// packs' overrides. Empty overrides remove the pack's entry.
-pub fn save_overrides(
-    config_dir: &Path,
-    seed: &str,
-    slot: &str,
-    uid: &str,
-    overrides: &Overrides,
-) -> io::Result<()> {
-    update(config_dir, seed, slot, |file| {
-        if overrides.is_empty() {
-            file.overrides.remove(uid);
-        } else {
-            file.overrides.insert(uid.to_owned(), overrides.clone());
-        }
-    })
-}
-
 /// The saved prefs of `slot` (defaults if none, see [`read`]).
 pub fn load_prefs(config_dir: &Path, seed: &str, slot: &str) -> SlotPrefs {
     read(config_dir, seed, slot).prefs
 }
 
-/// Applies `change` to the saved prefs of `slot`, keeping the pack choice and the overrides, and
-/// returns the new prefs.
+/// Applies `change` to the saved prefs of `slot`, keeping the pack choice, and returns the
+/// new prefs.
 pub fn save_prefs(
     config_dir: &Path,
     seed: &str,
@@ -322,23 +271,8 @@ mod tests {
         );
     }
 
-    fn pin(count: i64) -> ItemPin {
-        ItemPin {
-            active: true,
-            stage: 1,
-            count,
-        }
-    }
-
-    fn overrides(code: &str, count: i64) -> Overrides {
-        Overrides {
-            items: BTreeMap::from([(code.to_owned(), pin(count))]),
-            sections: BTreeMap::from([("Loc/Sec".to_owned(), 2)]),
-        }
-    }
-
     #[test]
-    fn m2_file_loads_with_no_overrides() {
+    fn m2_file_loads() {
         let dir = temp_dir("m2");
         let file = path(&dir, "123", "Alice");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -352,30 +286,6 @@ mod tests {
             variant: "v".into(),
         };
         assert_eq!(load(&dir, "123", "Alice"), choice);
-        assert_eq!(
-            load_overrides(&dir, "123", "Alice", "u"),
-            Overrides::default()
-        );
-
-        // Adding overrides to an M2 file keeps its pack choice.
-        save_overrides(&dir, "123", "Alice", "u", &overrides("a", 1)).unwrap();
-        assert_eq!(load(&dir, "123", "Alice"), choice);
-        assert_eq!(load_overrides(&dir, "123", "Alice", "u"), overrides("a", 1));
-    }
-
-    #[test]
-    fn pack_and_overrides_saves_keep_each_other() {
-        let dir = temp_dir("keep");
-        save_overrides(&dir, "123", "Alice", "u", &overrides("a", 1)).unwrap();
-        let other = PackChoice::Pack {
-            uid: "u".into(),
-            variant: "other".into(),
-        };
-        save(&dir, "123", "Alice", &other).unwrap();
-        assert_eq!(load_overrides(&dir, "123", "Alice", "u"), overrides("a", 1));
-        save_overrides(&dir, "123", "Alice", "u", &overrides("b", 3)).unwrap();
-        assert_eq!(load(&dir, "123", "Alice"), other);
-        assert_eq!(load_overrides(&dir, "123", "Alice", "u"), overrides("b", 3));
     }
 
     /// The saved file of Alice.
@@ -417,7 +327,7 @@ mod tests {
     }
 
     #[test]
-    fn each_save_keeps_the_prefs_the_pack_and_the_overrides() {
+    fn each_save_keeps_the_prefs_and_the_pack() {
         let pack = PackChoice::Pack {
             uid: "u".into(),
             variant: "v".into(),
@@ -427,37 +337,18 @@ mod tests {
             goal: Some(42),
         };
         type Save<'a> = &'a dyn Fn(&Path);
-        let saves: [Save; 3] = [
-            &|d| save(d, "123", "Alice", &pack).unwrap(),
-            &|d| save_overrides(d, "123", "Alice", "u", &overrides("a", 1)).unwrap(),
-            &|d| {
-                save_prefs(d, "123", "Alice", |p| *p = prefs).unwrap();
-            },
-        ];
+        let saves: [Save; 2] = [&|d| save(d, "123", "Alice", &pack).unwrap(), &|d| {
+            save_prefs(d, "123", "Alice", |p| *p = prefs).unwrap();
+        }];
         // Every order, each save made twice in a row.
-        for (n, order) in [
-            [0, 1, 2],
-            [0, 2, 1],
-            [1, 0, 2],
-            [1, 2, 0],
-            [2, 0, 1],
-            [2, 1, 0],
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let dir = temp_dir(&format!("all-three-{n}"));
+        for order in [[0, 1], [1, 0]] {
+            let dir = temp_dir(&format!("both-{}", order[0]));
             for i in order {
                 saves[i](&dir);
                 saves[i](&dir);
             }
             assert_eq!(load(&dir, "123", "Alice"), pack, "{order:?}");
             assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{order:?}");
-            assert_eq!(
-                load_overrides(&dir, "123", "Alice", "u"),
-                overrides("a", 1),
-                "{order:?}"
-            );
         }
     }
 
@@ -480,54 +371,17 @@ mod tests {
             assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{extra}");
             let before = on_disk(&dir);
 
-            // Saving what is already there changes nothing, and adds no key.
+            // Saving what is already there adds no key, and drops the manual overrides of before M6.
             save(&dir, "123", "Alice", &PackChoice::None).unwrap();
             save_prefs(&dir, "123", "Alice", |_| ()).unwrap();
-            let mut after = on_disk(&dir);
+            let mut want = before;
+            want.as_object_mut().unwrap().shift_remove("overrides");
             if extra.contains("null") {
-                after["goal"] = serde_json::Value::Null;
+                want.as_object_mut().unwrap().shift_remove("goal");
             }
-            assert_eq!(after, before, "{extra}");
-            assert_eq!(load_overrides(&dir, "123", "Alice", "u"), overrides("a", 1));
+            assert_eq!(on_disk(&dir), want, "{extra}");
+            assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{extra}");
         }
-    }
-
-    #[test]
-    fn two_pack_uids_coexist_and_empty_overrides_are_dropped() {
-        let dir = temp_dir("uids");
-        save_overrides(&dir, "123", "Alice", "u1", &overrides("a", 1)).unwrap();
-        save_overrides(&dir, "123", "Alice", "u2", &overrides("b", 2)).unwrap();
-        assert_eq!(
-            load_overrides(&dir, "123", "Alice", "u1"),
-            overrides("a", 1)
-        );
-        assert_eq!(
-            load_overrides(&dir, "123", "Alice", "u2"),
-            overrides("b", 2)
-        );
-
-        let text = fs::read_to_string(path(&dir, "123", "Alice")).unwrap();
-        assert!(text.contains("\n  \"overrides\": {"), "not pretty: {text}");
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&text).unwrap()["overrides"]["u1"],
-            serde_json::json!({
-                "items": {"a": {"active": true, "stage": 1, "count": 1}},
-                "sections": {"Loc/Sec": 2}
-            })
-        );
-
-        // Reset: an emptied uid leaves the file, then `overrides` itself goes.
-        save_overrides(&dir, "123", "Alice", "u1", &Overrides::default()).unwrap();
-        assert_eq!(
-            load_overrides(&dir, "123", "Alice", "u2"),
-            overrides("b", 2)
-        );
-        save_overrides(&dir, "123", "Alice", "u2", &Overrides::default()).unwrap();
-        let text = fs::read_to_string(path(&dir, "123", "Alice")).unwrap();
-        assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&text).unwrap(),
-            serde_json::json!({"version": 1, "pack": "auto"})
-        );
     }
 
     #[test]
@@ -538,8 +392,6 @@ mod tests {
                 let dir = &dir;
                 s.spawn(move || {
                     for i in 0..50 {
-                        let uid = format!("u{t}-{i}");
-                        save_overrides(dir, "123", "Alice", &uid, &overrides("a", i)).unwrap();
                         if t == 0 {
                             save(dir, "123", "Alice", &PackChoice::None).unwrap();
                             save_prefs(dir, "123", "Alice", |p| p.muted = true).unwrap();
@@ -556,35 +408,6 @@ mod tests {
             goal: Some(49),
         };
         assert_eq!(load_prefs(&dir, "123", "Alice"), prefs);
-        for t in 0..2 {
-            for i in 0..50 {
-                let uid = format!("u{t}-{i}");
-                assert_eq!(
-                    load_overrides(&dir, "123", "Alice", &uid),
-                    overrides("a", i),
-                    "{uid}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn corrupt_file_reads_with_no_overrides() {
-        let dir = temp_dir("corrupt-overrides");
-        let file = path(&dir, "123", "Alice");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        for text in [
-            "{not json",
-            r#"{"version": 1, "pack": "none", "overrides": {"u": {"items": {"a": 3}}}}"#,
-            r#"{"version": 2, "pack": "none", "overrides": {"u": {"sections": {"x": 1}}}}"#,
-        ] {
-            fs::write(&file, text).unwrap();
-            assert_eq!(
-                load_overrides(&dir, "123", "Alice", "u"),
-                Overrides::default(),
-                "{text}"
-            );
-        }
     }
 
     #[test]

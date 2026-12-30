@@ -109,6 +109,7 @@ mod tests {
                 "hints": [{"receiving": "P1", "item": "Potion", "finding": "P2", "location": "Cave"}],
                 "logic": {
                     "pack": {"uid": "pack", "variant": "standard", "version": "1.0"},
+                    // Of an M5 file: no longer read.
                     "overrides": {
                         "items": {"key": {"active": true, "stage": 0, "count": 1}},
                         "sections": {"Cave/A": 1},
