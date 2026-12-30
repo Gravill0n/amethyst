@@ -1,6 +1,6 @@
-//! Per-slot choices: `slots/<seed>/<slot>.json` (in the app config dir), holding which pack a slot
-//! runs and its [`SlotPrefs`]. Seed and slot names come from the AP server, so they are
-//! escaped before they touch a path.
+//! Per-slot files: `slots/<seed>/<slot>.json` (in the app config dir), holding whether you silenced
+//! the slot. Seed and slot names come from the AP server, so they are escaped before they touch a
+//! path.
 //! Also the packs folders searched before M6 (no settings UI yet).
 
 use std::ffi::OsString;
@@ -8,49 +8,20 @@ use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 const VERSION: u32 = 1;
 
-/// Which pack a slot runs. Saved as `"auto"`, `"none"` or `{"uid": …, "variant": …}`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PackChoice {
-    /// The pack matched to the slot's game, if any.
-    #[default]
-    Auto,
-    /// No pack: the slot shows "No logic".
-    None,
-    #[serde(untagged)]
-    Pack { uid: String, variant: String },
-}
-
-/// What you set for a slot's notifications. A default is left out of the file.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SlotPrefs {
-    /// None of its changes gives a notification.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub muted: bool,
-    /// The location id picked as its goal: replaces the known one (see `notify::known_goal`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub goal: Option<i64>,
-}
-
+/// Other keys are ignored, and gone at the next save: before M6 files also held a pack choice,
+/// manual overrides and a picked goal.
 #[derive(Serialize, Deserialize)]
 struct SlotFile {
     version: u32,
-    pack: PackChoice,
-    /// Absent before M5. Its fields sit beside `pack`.
-    #[serde(flatten)]
-    prefs: SlotPrefs,
+    /// None of the slot's changes gives a notification. Left out of the file when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    muted: bool,
 }
-
-/// Every write is a read-modify-write of the whole file under this lock, so the pack choice
-/// and the prefs never drop each other's changes.
-// ponytail: one lock for every slot file; per-path locks if saves ever contend.
-static WRITE: Mutex<()> = Mutex::new(());
 
 /// `config_dir/slots/<seed>/<slot>.json`, always exactly two levels under `slots`.
 pub fn path(config_dir: &Path, seed: &str, slot: &str) -> PathBuf {
@@ -87,83 +58,45 @@ pub(crate) fn component(name: &str) -> String {
     out
 }
 
-/// The file of `slot`. A missing file reads as defaults (`Auto`, no prefs); an unreadable,
-/// corrupt or unknown-version file is logged and read as defaults too (the next save replaces it).
-fn read(config_dir: &Path, seed: &str, slot: &str) -> SlotFile {
-    let empty = SlotFile {
-        version: VERSION,
-        pack: PackChoice::Auto,
-        prefs: SlotPrefs::default(),
-    };
+/// Whether `slot` of the room with seed `seed` is silenced. A missing file reads as not; an
+/// unreadable, corrupt or unknown-version file is logged and reads as not too (the next save
+/// replaces it).
+pub fn load_muted(config_dir: &Path, seed: &str, slot: &str) -> bool {
     let path = path(config_dir, seed, slot);
     let text = match fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return empty,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
         Err(e) => {
             eprintln!("could not read {}: {e}", path.display());
-            return empty;
+            return false;
         }
     };
     match serde_json::from_str::<SlotFile>(&text) {
-        Ok(file) if file.version == VERSION => file,
+        Ok(file) if file.version == VERSION => file.muted,
         Ok(file) => {
             eprintln!(
                 "ignoring {} (unknown version {})",
                 path.display(),
                 file.version
             );
-            empty
+            false
         }
         Err(e) => {
             eprintln!("ignoring {} ({e})", path.display());
-            empty
+            false
         }
     }
 }
 
-/// Reads the file of `slot`, applies `change` and writes it back (atomic), under [`WRITE`].
-fn update(
-    config_dir: &Path,
-    seed: &str,
-    slot: &str,
-    change: impl FnOnce(&mut SlotFile),
-) -> io::Result<()> {
-    let _guard = WRITE.lock().unwrap_or_else(|e| e.into_inner());
-    let mut file = read(config_dir, seed, slot);
-    change(&mut file);
+/// Saves whether `slot` of the room with seed `seed` is silenced. The mute is all the file holds,
+/// so it is written whole (atomic).
+pub fn save_muted(config_dir: &Path, seed: &str, slot: &str, muted: bool) -> io::Result<()> {
+    let file = SlotFile {
+        version: VERSION,
+        muted,
+    };
     let text = serde_json::to_string_pretty(&file).expect("SlotFile always serialises");
     crate::write_atomic(&path(config_dir, seed, slot), text.as_bytes())
-}
-
-/// The saved choice for `slot` of the room with seed `seed` (`Auto` if none, see [`read`]).
-pub fn load(config_dir: &Path, seed: &str, slot: &str) -> PackChoice {
-    read(config_dir, seed, slot).pack
-}
-
-/// Saves `choice` for `slot` of the room with seed `seed`, keeping the rest.
-pub fn save(config_dir: &Path, seed: &str, slot: &str, choice: &PackChoice) -> io::Result<()> {
-    update(config_dir, seed, slot, |file| file.pack = choice.clone())
-}
-
-/// The saved prefs of `slot` (defaults if none, see [`read`]).
-pub fn load_prefs(config_dir: &Path, seed: &str, slot: &str) -> SlotPrefs {
-    read(config_dir, seed, slot).prefs
-}
-
-/// Applies `change` to the saved prefs of `slot`, keeping the pack choice, and returns the
-/// new prefs.
-pub fn save_prefs(
-    config_dir: &Path,
-    seed: &str,
-    slot: &str,
-    change: impl FnOnce(&mut SlotPrefs),
-) -> io::Result<SlotPrefs> {
-    let mut prefs = SlotPrefs::default();
-    update(config_dir, seed, slot, |file| {
-        change(&mut file.prefs);
-        prefs = file.prefs;
-    })?;
-    Ok(prefs)
 }
 
 /// The packs folders to scan: `AMETHYST_PACKS_DIR` if set, else PopTracker's default user packs
@@ -227,201 +160,99 @@ mod tests {
         dir
     }
 
-    #[test]
-    fn missing_file_loads_auto() {
-        let dir = temp_dir("missing");
-        assert_eq!(load(&dir, "123", "Alice"), PackChoice::Auto);
-    }
-
-    #[test]
-    fn save_then_load_round_trips_each_choice() {
-        let dir = temp_dir("roundtrip");
-        let pack = PackChoice::Pack {
-            uid: "fake_pack".into(),
-            variant: "var_logic".into(),
-        };
-        for choice in [PackChoice::None, pack, PackChoice::Auto] {
-            save(&dir, "123", "Alice", &choice).unwrap();
-            assert_eq!(load(&dir, "123", "Alice"), choice);
-        }
-    }
-
-    #[test]
-    fn file_format_matches_the_plan() {
-        let dir = temp_dir("format");
-        let file = |choice: &PackChoice| {
-            save(&dir, "123", "Alice", choice).unwrap();
-            let text = fs::read_to_string(dir.join("slots/123/Alice.json")).unwrap();
-            serde_json::from_str::<serde_json::Value>(&text).unwrap()
-        };
-        assert_eq!(
-            file(&PackChoice::Auto),
-            serde_json::json!({"version": 1, "pack": "auto"})
-        );
-        assert_eq!(
-            file(&PackChoice::None),
-            serde_json::json!({"version": 1, "pack": "none"})
-        );
-        assert_eq!(
-            file(&PackChoice::Pack {
-                uid: "u".into(),
-                variant: "v".into()
-            }),
-            serde_json::json!({"version": 1, "pack": {"uid": "u", "variant": "v"}})
-        );
-    }
-
-    #[test]
-    fn m2_file_loads() {
-        let dir = temp_dir("m2");
-        let file = path(&dir, "123", "Alice");
+    /// Alice's file in `dir`, with its folder made.
+    fn alice(dir: &Path) -> PathBuf {
+        let file = path(dir, "123", "Alice");
         fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(
-            &file,
-            r#"{"version": 1, "pack": {"uid": "u", "variant": "v"}}"#,
-        )
-        .unwrap();
-        let choice = PackChoice::Pack {
-            uid: "u".into(),
-            variant: "v".into(),
-        };
-        assert_eq!(load(&dir, "123", "Alice"), choice);
+        file
     }
 
-    /// The saved file of Alice.
-    fn on_disk(dir: &Path) -> serde_json::Value {
-        let text = fs::read_to_string(path(dir, "123", "Alice")).unwrap();
-        serde_json::from_str(&text).unwrap()
+    fn on_disk(file: &Path) -> serde_json::Value {
+        serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap()
     }
 
     #[test]
-    fn prefs_survive_a_reload_and_defaults_leave_no_key() {
-        let dir = temp_dir("prefs");
-        assert_eq!(load_prefs(&dir, "123", "Alice"), SlotPrefs::default());
-        let muted = save_prefs(&dir, "123", "Alice", |p| p.muted = true).unwrap();
-        assert_eq!(load_prefs(&dir, "123", "Alice"), muted);
-        assert_eq!(
-            on_disk(&dir),
-            serde_json::json!({"version": 1, "pack": "auto", "muted": true})
-        );
-        // A second save keeps what the first one set.
-        let both = save_prefs(&dir, "123", "Alice", |p| p.goal = Some(-7)).unwrap();
-        assert_eq!(
-            both,
-            SlotPrefs {
-                muted: true,
-                goal: Some(-7)
-            }
-        );
-        assert_eq!(load_prefs(&dir, "123", "Alice"), both);
-        assert_eq!(
-            on_disk(&dir),
-            serde_json::json!({"version": 1, "pack": "auto", "muted": true, "goal": -7})
-        );
-        save_prefs(&dir, "123", "Alice", |p| *p = SlotPrefs::default()).unwrap();
-        assert_eq!(
-            on_disk(&dir),
-            serde_json::json!({"version": 1, "pack": "auto"})
-        );
-        assert_eq!(load_prefs(&dir, "123", "Bob"), SlotPrefs::default());
-    }
-
-    #[test]
-    fn each_save_keeps_the_prefs_and_the_pack() {
-        let pack = PackChoice::Pack {
-            uid: "u".into(),
-            variant: "v".into(),
-        };
-        let prefs = SlotPrefs {
-            muted: true,
-            goal: Some(42),
-        };
-        type Save<'a> = &'a dyn Fn(&Path);
-        let saves: [Save; 2] = [&|d| save(d, "123", "Alice", &pack).unwrap(), &|d| {
-            save_prefs(d, "123", "Alice", |p| *p = prefs).unwrap();
-        }];
-        // Every order, each save made twice in a row.
-        for order in [[0, 1], [1, 0]] {
-            let dir = temp_dir(&format!("both-{}", order[0]));
-            for i in order {
-                saves[i](&dir);
-                saves[i](&dir);
-            }
-            assert_eq!(load(&dir, "123", "Alice"), pack, "{order:?}");
-            assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{order:?}");
-        }
-    }
-
-    #[test]
-    fn older_and_partial_files_keep_what_they_hold() {
-        let dir = temp_dir("partial");
-        let file = path(&dir, "123", "Alice");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        let m4 = r#""overrides": {"u": {"items": {"a": {"active": true, "stage": 1, "count": 1}},
-            "sections": {"Loc/Sec": 2}}}"#;
-        for (extra, muted, goal) in [
-            ("", false, None),
-            (r#", "muted": true"#, true, None),
-            (r#", "goal": 5"#, false, Some(5)),
-            (r#", "goal": null"#, false, None),
+    fn the_mute_survives_a_reload_and_is_all_the_file_holds() {
+        let dir = temp_dir("mute");
+        assert!(!load_muted(&dir, "123", "Alice"), "no file");
+        for (muted, want) in [
+            (true, serde_json::json!({"version": 1, "muted": true})),
+            (false, serde_json::json!({"version": 1})),
         ] {
-            let text = format!(r#"{{"version": 1, "pack": "none", {m4}{extra}}}"#);
-            fs::write(&file, &text).unwrap();
-            let prefs = SlotPrefs { muted, goal };
-            assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{extra}");
-            let before = on_disk(&dir);
+            save_muted(&dir, "123", "Alice", muted).unwrap();
+            assert_eq!(load_muted(&dir, "123", "Alice"), muted);
+            assert_eq!(on_disk(&dir.join("slots/123/Alice.json")), want);
+        }
+        save_muted(&dir, "123", "Alice", true).unwrap();
+        assert!(!load_muted(&dir, "123", "Bob"));
+    }
 
-            // Saving what is already there adds no key, and drops the manual overrides of before M6.
-            save(&dir, "123", "Alice", &PackChoice::None).unwrap();
-            save_prefs(&dir, "123", "Alice", |_| ()).unwrap();
-            let mut want = before;
-            want.as_object_mut().unwrap().shift_remove("overrides");
-            if extra.contains("null") {
-                want.as_object_mut().unwrap().shift_remove("goal");
-            }
-            assert_eq!(on_disk(&dir), want, "{extra}");
-            assert_eq!(load_prefs(&dir, "123", "Alice"), prefs, "{extra}");
+    #[test]
+    fn older_files_keep_their_mute_and_lose_the_rest() {
+        let dir = temp_dir("older");
+        let file = alice(&dir);
+        let m3 = r#""overrides": {"u": {"items": {"a": {"active": true, "stage": 1, "count": 1}},
+            "sections": {"Loc/Sec": 2}}}"#;
+        for (keys, muted) in [
+            // M2, M3, M5.
+            (r#""pack": {"uid": "u", "variant": "v"}"#.to_owned(), false),
+            (format!(r#""pack": "none", {m3}"#), false),
+            (r#""pack": "auto", "muted": true"#.to_owned(), true),
+            (
+                format!(r#""pack": "auto", {m3}, "muted": true, "goal": -7"#),
+                true,
+            ),
+            (r#""pack": "auto", "goal": 5"#.to_owned(), false),
+            // What is ignored can't lose the mute, whatever it holds.
+            (r#""pack": "sometimes", "muted": true"#.to_owned(), true),
+            (
+                r#""pack": 3, "overrides": [], "goal": "x", "muted": true"#.to_owned(),
+                true,
+            ),
+        ] {
+            fs::write(&file, format!(r#"{{"version": 1, {keys}}}"#)).unwrap();
+            assert_eq!(load_muted(&dir, "123", "Alice"), muted, "{keys}");
+            save_muted(&dir, "123", "Alice", true).unwrap();
+            assert_eq!(
+                on_disk(&file),
+                serde_json::json!({"version": 1, "muted": true}),
+                "{keys}"
+            );
         }
     }
 
     #[test]
-    fn concurrent_saves_lose_nothing() {
+    fn concurrent_saves_leave_a_whole_file() {
         let dir = temp_dir("threads");
+        save_muted(&dir, "123", "Alice", true).unwrap();
         std::thread::scope(|s| {
-            for t in 0..2 {
-                let dir = &dir;
-                s.spawn(move || {
-                    for i in 0..50 {
-                        if t == 0 {
-                            save(dir, "123", "Alice", &PackChoice::None).unwrap();
-                            save_prefs(dir, "123", "Alice", |p| p.muted = true).unwrap();
-                        } else {
-                            save_prefs(dir, "123", "Alice", |p| p.goal = Some(i)).unwrap();
-                        }
+            for _ in 0..2 {
+                s.spawn(|| {
+                    for _ in 0..50 {
+                        save_muted(&dir, "123", "Alice", true).unwrap();
+                        assert!(load_muted(&dir, "123", "Alice"));
                     }
                 });
             }
         });
-        assert_eq!(load(&dir, "123", "Alice"), PackChoice::None);
-        let prefs = SlotPrefs {
-            muted: true,
-            goal: Some(49),
-        };
-        assert_eq!(load_prefs(&dir, "123", "Alice"), prefs);
+        let left = fs::read_dir(dir.join("slots/123")).unwrap().count();
+        assert_eq!(left, 1, "no temp file stays");
     }
 
     #[test]
-    fn corrupt_or_unknown_version_file_loads_auto() {
+    fn a_corrupt_or_unknown_version_file_is_not_muted() {
         let dir = temp_dir("corrupt");
-        let file = path(&dir, "123", "Alice");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let file = alice(&dir);
         for text in [
             "{not json",
-            r#"{"version": 1, "pack": "sometimes"}"#,
-            r#"{"version": 2, "pack": "none"}"#,
+            r#"{"muted": true}"#,
+            r#"{"version": 1, "muted": "yes"}"#,
+            r#"{"version": 2, "muted": true}"#,
         ] {
             fs::write(&file, text).unwrap();
-            assert_eq!(load(&dir, "123", "Alice"), PackChoice::Auto, "{text}");
+            assert!(!load_muted(&dir, "123", "Alice"), "{text}");
+            save_muted(&dir, "123", "Alice", true).unwrap();
+            assert!(load_muted(&dir, "123", "Alice"), "replaced: {text}");
         }
     }
 
@@ -465,8 +296,8 @@ mod tests {
                 );
                 assert!(seen.insert(p.clone()), "{name:?} collides: {}", p.display());
             }
-            save(&dir, "123", name, &PackChoice::None).unwrap();
-            assert_eq!(load(&dir, "123", name), PackChoice::None, "{name:?}");
+            save_muted(&dir, "123", name, true).unwrap();
+            assert!(load_muted(&dir, "123", name), "{name:?}");
         }
         // Nothing was written outside `slots`.
         let mut top: Vec<_> = fs::read_dir(&dir)
