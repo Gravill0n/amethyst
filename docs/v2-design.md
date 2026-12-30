@@ -1,0 +1,177 @@
+# v2 design: apworld logic, new screens, notifications in the app
+
+Decided 2026-12-30, after the proof of concept (M0–M5). This is the spec for M6, M7 and M8 of the
+[roadmap](../ROADMAP.md). Not built yet: until M6 lands, the app still runs PopTracker packs.
+
+## Why
+- PopTracker packs caused large bugs and slowness, and many games have no pack.
+- The white theme is hard on the eyes next to a game.
+- Notifications belong in the app, chat should always be in view, and the keyboard should be enough.
+
+## Decided
+| Topic | Decision |
+|---|---|
+| Logic | The game's own apworld, run by the **user's installed Archipelago** through the Universal Tracker apworld. Neither is bundled |
+| PopTracker | Removed: no packs, maps, item images or manual clicks |
+| Game page | Checks grouped by apworld region. The same page for every game |
+| No logic available | Checks, items, hints and chat still work, and the page says why there is no logic and what to do |
+| Goal | "In logic" comes from the apworld's completion rule, for every game. The goal picker goes. The apworld has no name for the goal, so none is shown |
+| Theme | Dark only. No white background, at start-up included |
+| Window | Designed for a full window on a second screen; still usable at 900×600 |
+| Chat | Visible on every page of a connected room. On a game page it shows that slot's lines plus player messages, with a switch to the whole room, and sends as that slot |
+| Notifications | Pop-ups and a history inside the app. System notifications only when switched on (off by default) |
+| Navigation | Alt+Left / Alt+Right go back and forward like a browser, with two buttons in the top bar |
+
+## Apworld logic (M6)
+
+```
+AP server ──► slot connection (Rust, as today)
+                  │ slot data, items, location ids
+                  ▼
+              helper.rs ──JSON lines──► Archipelago launcher, "Amethyst Helper"
+                  ▲                        └─ Universal Tracker core + installed apworlds
+                  └── in-logic ids, goal in logic, region of each check
+```
+
+### The helper
+- **One process for all your slots**, started through the installed Archipelago launcher with no window. It runs
+  while a room is connected.
+- **It is one small file**, `amethyst_helper.apworld`, embedded in Amethyst. Archipelago only loads it from its own
+  worlds folder, so Settings has a "Set up" button that says so and copies it there. Nothing is written before that
+  click. An older copy is replaced the same way.
+- **Worlds folder:** `custom_worlds` next to a writable install (always the case on Windows), else `worlds` in the
+  user data folder (`$XDG_DATA_HOME/Archipelago`, the AppImage case).
+- **Universal Tracker** (`tracker.apworld`) must be installed by the user. We found no licence file in it, so it is
+  never shipped. Settings says when it is missing.
+- **It cannot outlive Amethyst:** a thread in the helper reads stdin and ends the process at end of file, even when
+  a game's code is looping.
+- **All calls to Universal Tracker are in the helper file.** Its internals can change; a failure gives "no logic"
+  with a reason, never a crash.
+
+### Protocol
+One JSON object per line. Lines that aren't JSON are ignored: Archipelago logs on stdout before the helper starts.
+
+| Direction | Message |
+|---|---|
+| to the helper | `load {slot, game, number, name, team, slot_data, yaml?}` |
+| | `update {slot, rev, items, locations}` |
+| from the helper | `hello {versions}` |
+| | `loaded {slot, world_version, regions}` |
+| | `logic {slot, rev, in_logic, goal}` |
+| | `failed {slot, why, detail?}` |
+
+- `why` is one of `no_apworld`, `needs_yaml`, `bad_yaml`, `disabled` (the world's author opted out), `generator`, `crash`.
+- `rev` maps an answer to the connection and item count it saw. It replaces `Seen` in the "caught up" rule of the
+  notifications.
+- Only the latest state is sent: while an update runs, newer states of the same slot replace each other.
+- No answer within 30 s restarts the helper and marks the slot being computed as failed, so it can't stop the others
+  again. After three restarts in 5 minutes every slot shows that logic has stopped, with a Retry button.
+
+### YAML files
+- Some worlds can't be rebuilt from slot data alone (no `ut_can_gen_without_yaml`): Emerald and Mystery Dungeon
+  Explorers of Sky among the tested ones.
+- Amethyst looks in the Archipelago `Players` folder for a document whose `name` and `game` match the slot, else
+  asks for the file. A wrong name or game is refused with the reason.
+- The file is copied alone into Amethyst's own folder and passed as `player_folder_override`, because the tracker
+  generates every YAML it finds. (`run_generator(None, path)` does not work for this.)
+
+### In the code
+- `EngineHandle` and `LogicReport` (`logic.rs`) are the only seam between a slot and its logic. `LogicReport`
+  becomes `{state, in_logic, goal, seen}` plus the region map. `room.rs`, `notify.rs` and `last_seen.rs` keep their
+  structure; `PackId` becomes the Archipelago, tracker and world versions.
+- A changed version adopts the new logic silently, like a changed pack today. So does the first launch after the
+  update.
+- The recorded sessions (`*.jsonl`, `datapackage.json`) stay as helper fixtures. PopTracker's expected files, dumps
+  and tools go, with `docs/m0-fixtures.md`, `m2-fixtures.md` and `m3-fixtures.md` replaced by one short page.
+- **Tests:** a fake helper (a small script) covers protocol, restarts and hangs in every run. The real one runs only
+  with `AMETHYST_ARCHIPELAGO` set, always with scratch `HOME` and `XDG_*` folders.
+- The child process gets a clean environment (`LD_LIBRARY_PATH`, `APPDIR` and similar removed). If the AppImage
+  can't mount itself, retry with `--appimage-extract-and-run`.
+- On Windows the normal launcher is built without a console; use the console launcher shipped beside it
+  (`…LauncherDebug.exe`).
+
+### Measured before deciding
+Archipelago 0.6.8 on Linux, unpacked copy, scratch folders, no server.
+
+| Test | Result |
+|---|---|
+| Platinum and Celeste against PopTracker, 3 recorded points | Same in-logic sets |
+| Emerald against PopTracker | Differs: the apworld looks at items only, the pack also waits for story events, so some checks show earlier |
+| One process, three games, interleaved | Same as separate runs at all 9 points: Emerald 79 / 423 / 568, Platinum 33 / 34 / 34, Celeste 29 / 29 / 51 (start / mid / near goal) |
+| Start and memory | About 5 s once, about 266 MB with three games |
+| One update | 1 to 13 ms |
+| End of input | Process gone in 0.7 s |
+| Goal in logic | False at the 9 points, true with enough of every item, for all three games |
+| 8 games, one after the other | All load, and every check has a region |
+| Regions | 95 to 705 per game, but 6 for Explorers of Sky's 2,860 checks |
+
+**Not tested:** starting through the AppImage file itself, a live room, Windows.
+
+## Screens (M7)
+Mockups were drawn for 12 screens and are kept outside this public repo, in `tasks/v2-rework/mockups/`.
+
+**On every page of a connected room**
+- **Sidebar:** the room (opens Rooms), Room overview, Hints with its count, then your games with their in-logic
+  count or "Stuck" / "No logic" and a small progress bar, and Settings at the bottom. Each entry shows its shortcut.
+- **Top bar:** back, forward, the "Go to a game, check, item or player" box, and (M8) the bell with its unread count.
+- **Chat** on the right, with the name it sends as. Room chat in M7, per game in M8.
+- With no room connected there are no games and no chat.
+
+| Screen | Content |
+|---|---|
+| Room overview | Your games, then the other players: checks done, in logic, hints, last item, status. Sort and filters as today |
+| Game page | Progress bar (done, in logic, out of logic), goal in or out of logic, Request a hint, mute bell. Checks by region with In logic / All left / Done and a filter; items received; hints. Regions with nothing in logic start closed |
+| Game page without logic | The reason and its action ("Choose the YAML"), then a flat list of checks |
+| Hints | What you need, then what others need from you. Request form with points and cost. Filters by game and To find / Found / All |
+| Notification center | Panel from the bell, see M8 |
+| Go to anything | Ctrl+K: games, checks, items, pages, actions |
+| Keyboard shortcuts | List opened with `?` |
+| Settings | Logic (Archipelago, apworlds, YAML folder, each with its state), notifications, language, shortcuts |
+| Rooms, Edit a room | Same features as today |
+| Add a room | Two steps with no sidebar. The second shows whether logic is ready for each game |
+
+**Look**
+- Background `#221C33`, sidebar `#1B1629`, panels `#2B2440`, raised `#3A3056`, lines `#463B66`; text `#F1EDFA`,
+  secondary text `#B8AED1`; accent `#C3A4FF`, done `#8C66DB`, in logic `#74E3B4`, warning `#FFC46B`.
+- Headings in Geologica, text in Atkinson Hyperlegible Next, both served locally (the content policy is unchanged).
+- The slanted progress bar looks the same everywhere. Text contrast is at least 4.5:1.
+
+**Shortcuts**
+
+| Keys | Action |
+|---|---|
+| Alt+Left, Alt+Right | Back, forward |
+| Ctrl+K | Go to anything |
+| Alt+0, Alt+1 to Alt+8 | Room overview, your games in sidebar order |
+| Alt+H, Ctrl+, | Hints, Settings |
+| Alt+N, Alt+C | Notifications, write in the chat |
+| Alt+R, `/` | On a game: request a hint, filter checks |
+| Esc, `?` | Close or leave a field, list of shortcuts |
+
+- One table in the code drives both the keys and the list.
+- Alt+digit reads the physical key, so it works on AZERTY. `/` and `?` do nothing while typing.
+- Alt+Left cancels the web view's own handling, so it never goes back two pages.
+
+## Chat and notifications (M8)
+- **Answers to commands.** The server answers a command only on the connection that sent it, and skips connections
+  tagged `NoText`. Today that is all of yours but one, so all your slots will receive text. Lines sent to everyone
+  are taken from the chat slot only, private answers from each slot.
+- **Chat on a game page:** lines that involve the slot (items sent or received, hints, answers) plus player
+  messages. A half-typed message survives a page change.
+- **History:** the last 200 notifications per room, saved in the config folder with their slot and read state.
+  Entries are plain text and stay in the language they were written in. A damaged file loses only the history.
+- **Pop-ups** show the same notifications for a few seconds, are announced to screen readers, and open the game.
+- **System notifications** are a switch, off by default, also for existing settings files. The M5 rules (what counts
+  as new, batching, mutes, launch summary) don't change.
+
+## Risks
+| Risk | Impact | Mitigation |
+|---|---|---|
+| The AppImage doesn't start from Amethyst (no FUSE, inherited environment) | No logic | First task of M6; clean environment, extract-and-run retry |
+| Universal Tracker changes its internals | Logic breaks after an update | One file to fix; versions shown in Settings |
+| A YAML with random options gives other options than the seed's | Wrong checks for that game | Compare with the local server; warn when a world doesn't restore its options from slot data |
+| Hundreds of regions | Slow page | Render rows only for open regions |
+| Helper on Windows | No logic there | Console launcher; verified with M9's installer |
+
+## Left out
+Maps, compact window, updating apworlds from Amethyst, sequence-break and glitched logic.

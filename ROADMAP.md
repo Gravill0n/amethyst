@@ -1,127 +1,89 @@
 # Amethyst — Archipelago multi-tracker
 
 One desktop window that tracks all your slots in an Archipelago multiworld:
-live status, inventory, hints, and **in-logic locations computed by PopTracker packs**.
+live status, inventory, hints, and **in-logic locations computed by each game's own apworld**.
+
+M0 to M5 built the proof of concept on PopTracker packs. M6 to M8 rework it: see [docs/v2-design.md](docs/v2-design.md).
+Rows marked *(M6)*, *(M7)* or *(M8)* are decided but not built yet.
 
 ## Decisions so far
 
 | Topic | Decision | Why |
 |---|---|---|
 | Data source | AP websocket protocol with `tags: ["Tracker"]`. Self-hosted rooms: one connection per slot. Hosted rooms (a room page URL is saved): connections for your slots only, other players' checks from the WebHost tracker API (`/api/tracker`, polled every 30 s) | Works for archipelago.gg rooms *and* self-hosted servers; doesn't kick the game client; fewer connections on archipelago.gg (decided in M1 Phase 7) |
-| Logic | Run existing PopTracker packs (JSON + Lua) through our own API compat layer | Reuses community logic + maps; no Python/apworld dependency |
-| App | Tauri (Rust backend, web UI), `mlua` with Lua 5.3 (matches PopTracker 0.35.4) | Small binary, native Lua |
+| Logic | *(M6)* The game's apworld, run by the user's installed Archipelago through the Universal Tracker apworld, in one helper process for all your slots. Neither is bundled. Until M6: PopTracker packs in our own Lua layer | Packs were slow, buggy and missing for many games; same versions as the ones you play with |
+| App | Tauri (Rust backend, web UI). `mlua` goes with the packs in M6 | Small binary |
 | Frontend | Vite + React + TanStack Router/Store, Tailwind, lucide-react, zod, Paraglide (i18n); Biome, Vitest, Playwright | Same stack as astral-tower / scorepad |
 | Session shape | One big multiworld, many of your slots | One room config → N slot connections |
 | Slots shown | **Everyone** in the room from M1: your slots get full tracking, others are status-only | Room-wide picture from day one |
 | Room setup | Paste host:port (+ password) and one known slot name → app lists all room slots → tick yours | AP only reveals the player list after a successful `Connect` |
-| Manual items | Pack items and location chests are clickable as in PopTracker; a click pins the final state (one pin per item), saved per seed, slot and pack uid; "Reset to AP data" replays the slot's engine, no reconnect | Some packs need options AP doesn't send (decided in M3) |
-| Pack images | A `pack:` URI scheme serves the current pack's images through `Pack::read_bytes` | Same trust boundary as pack loading; no copy on disk (decided in M3) |
-| Pack UI updates | One `PackUi` + `PackState` snapshot per evaluation on the engine thread; the Tracker tab pulls it on overview events, gated by revision | No new event, popover consistent with pins (decided in M3) |
-| Map zoom/pan | PopTracker's `mapwidget.cpp` semantics, kept per map instance; the pack's `ActivateTab`/`Zoom`/`Pan`/`reset` hints applied in order | Packs drive the view (Celeste) (decided in M3) |
-| Pin parity | Lua UI dumps plus a patched PopTracker (`AmethystPins()`) as oracle, diffed by `ui_parity_*` tests | Pin state and visibility aren't exposed to Lua (decided in M3) |
 | Overview | Sortable table, one row per slot, your slots pinned on top; columns Player, Game, Connection, Checks, Status, Last item sent; room chat beside it (read + send) | Scales to 30+ slots |
-| Overview filter + stuck | Filter All / With checks in logic / Stuck, kept in localStorage like the sort. A slot is stuck when it is yours, its pack is Ready with 0 in logic, its goal is not done and locations are left (`room::is_stuck`, in Rust) | M5's "Game unstuck" reuses the same rule (decided in M4) |
+| Overview filter + stuck | Filter All / With checks in logic / Stuck, kept in localStorage like the sort. A slot is stuck when it is yours, its logic is ready with 0 in logic, its goal is not done and locations are left (`room::is_stuck`, in Rust) | "Game unstuck" reuses the same rule (decided in M4) |
 | Rooms | Several rooms saved, one active (connected) at a time | Simple switching, bounded connections |
 | Languages | English + French via Paraglide from M1 | Public release, no retrofit later |
 | Platforms | Linux + Windows (macOS later) | No Apple signing cost for v1 |
 | Room editing | Edit screen for saved rooms; a changed server or password needs a re-check; a different seed is refused (add it as a new room); hosted rooms refresh their port from the room page, by button and automatically after 3 failed reconnects | archipelago.gg rooms change port when they restart |
 | Room passwords | OS keyring (`keyring` crate: Secret Service / Credential Manager); `rooms.json` holds no secrets | Passwords never on disk in plain text (decided in M1) |
 | Transport security | A room with a password and a bare `host:port` connects over `wss` only; plain `ws` needs an explicit `ws://` | The password never falls back to cleartext (decided in the M1 review) |
-| Repo | Single Tauri app; the M0 parity check lives on as a `cargo test` with recorded AP fixtures | No extra crate to maintain |
-| Hints | Read **and request** from the app. Rows come from data storage (`_read_hints_{team}_{slot}`, read by your full connections, both directions); `!hint <item>` / `!hint_location <location>` go out on the requesting slot's own connection, after Rust checks the exact name and points ≥ cost | One place to manage hints; the `NoText` text reply is lost, so the hint row and the points are the success signal (decided in M4) |
-| Notifications | Fire even when the window is focused. A slot is compared with what was last reported or adopted, once quiet for 2 s (10 s at most). Two toasts of one slot, or two for goals, are at least 10 s apart | One toast per burst, and nothing is announced twice (decided in M5) |
-| Notification state | `settings.json`: which types are on. Slot file: mute and goal pick. `last_seen/<room id>.json`: what was last reported, for the launch summary; another pack version or other manual pins start silently | A false toast at launch is worse than a missed one (decided in M5) |
-| Target games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World) | Your current multiworld = M0/M2 test set |
-| Packs folder | `AMETHYST_PACKS_DIR`, else PopTracker's default folders; folders and zips; auto-matched per slot by game name, overridable per slot (saved per seed + slot) | No settings UI before M6 (decided in M2) |
-| In logic | Missing locations whose best section is `Normal`; overview column + a slot page with items, missing locations and levels, pack and variant chooser | Sequence break / Inspect shown on the slot page only (decided in M2) |
-| Instruction cap | 600k per `$func` rule and frame handler, like PopTracker; init, watches and handlers uncapped | Packs build big tables at init (FRLG) (decided in M2) |
-
-## Target games & packs
-
-| Game | PopTracker pack | Ver. | Lua lines | Notable | Role |
-|---|---|---|---|---|---|
-| Pokémon Emerald | [seto10987/Archipelago-Emerald-AP-Tracker](https://github.com/seto10987/Archipelago-Emerald-AP-Tracker) (the AliceMousie repo linked by the AP guide is gone) | 2.1.1 | ~7.9k | Smallest API surface; plain `$func` rules, `[]` sequence breaks | ✅ **M0 spike pack** |
-| Pokémon Platinum | [palex00/platinum-ap-tracker](https://github.com/palex00/platinum-ap-tracker) | 2.2.1 | ~7.3k | Heavy `^$func` rules returning `AccessibilityLevel`, `{}` inspect rules, `Highlight`, `LuaItem`, `AddOnFrameHandler` | M2 |
-| Celeste (Open World) | [Zeeveez/CelesteOpenWorldPoptracker](https://github.com/Zeeveez/CelesteOpenWorldPoptracker) | 2.1.3 | ~57k | Logic generated in background with `RunScriptAsync`; ~110 maps, very large layouts (~10k itemgrids); `composite_toggle`; needs PopTracker ≥ 0.35.4 | M2 stress test |
-
-All three are MIT (Celeste has extra third-party image copyrights → never bundle).
-Games without a pack still get the "no logic" view (items + missing locations) from M2.
-
-**Gotchas found in the packs:**
-- Emerald's `game_name` is `Pokémon Emerald` but the AP game is `Pokemon Emerald` → pack matching needs normalisation
-  (strip accents, case-fold) + a manual "choose pack" override.
-- Emerald's `manifest.json` starts with a UTF-8 BOM → JSON loader must strip it.
-- Celeste's layouts are huge → the React layout renderer needs virtualisation / lazy tabs from M3.
-| Audience | Public release | Pack management, sandboxing, cross-platform builds, docs |
+| Repo | Single Tauri app; recorded AP sessions are the test fixtures | No extra crate to maintain |
+| Hints | Read **and request** from the app. Rows come from data storage (`_read_hints_{team}_{slot}`, read by your full connections, both directions); `!hint <item>` / `!hint_location <location>` go out on the requesting slot's own connection, after Rust checks the exact name and points ≥ cost | One place to manage hints; the hint row and the points are the success signal (decided in M4) |
+| Notifications | *(M8)* Pop-ups and a history inside the app; system notifications only when switched on, off by default. Until M8: system toasts, on by default. A slot is compared with what was last reported or adopted, once quiet for 2 s (10 s at most). Two notifications of one slot, or two for goals, are at least 10 s apart | One per burst, and nothing is announced twice (decided in M5) |
+| Notification state | `settings.json`: which types are on. Slot file: mute. `last_seen/<room id>.json`: what was last reported, for the launch summary; a changed logic version starts silently. The goal pick goes in M6 | A false notification at launch is worse than a missed one (decided in M5) |
+| Tested games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World), with recorded sessions. Any game with an installed apworld should work | Test set since M0 |
+| In logic | *(M6)* Missing locations the apworld can reach with the items received. No sequence-break or glitched levels | One clear meaning on every page |
+| Checks list | *(M6)* Grouped by apworld region, the same page for every game. No maps, no manual clicks | One screen to maintain; works without a pack |
+| Archipelago setup | *(M6)* Found automatically or chosen in Settings. A "Set up" click copies one helper file into its worlds folder | Archipelago only loads worlds from there; nothing is written without a click |
+| Look | *(M7)* Dark theme only, sidebar with your games, designed for a full window on a second screen | A white window is tiring beside a game |
+| Navigation | *(M7)* Back and forward with Alt+Left / Alt+Right, Ctrl+K to go anywhere, one shortcut list | Usable without the mouse |
+| Chat | *(M7)* Visible on every page of a connected room. *(M8)* On a game page: that slot's lines plus player messages, sent as that slot | Hints and items of the game you are playing |
+| Audience | Public release (M9): cross-platform builds, user docs | |
 
 ## Scope boundaries
 
-- **In:** PopTracker packs' `"ap"` variants (Archipelago autotracking). Read-only tracking.
-- **Out:** PopTracker's memory autotrackers (SNES/UAT/LuaConnector/`AddMemoryWatch`) — the AP server already gives us the items.
-- **Out (for now):** `apmanual` / `aphintgame` variants (they *send* checks/scouts to the server). Revisit after M6.
-- **Not bundled:** packs. Licenses vary per pack; users install them (see M6).
+- **In:** read-only tracking of an Archipelago multiworld, plus chat and hint requests.
+- **Out:** sending checks, memory autotracking, maps.
+- **Not bundled:** Archipelago, Universal Tracker, apworlds, ROMs. Users install them.
 
 ## Architecture
 
+Target after M6. Until then, a PopTracker engine (one Lua state per slot) sits where the helper is.
+
 ```
              ┌──────────────────── Rust (Tauri core) ────────────────────┐
-AP server ◄──┤ ApClient × N slots                                        │
+AP server ◄──┤ slot connections × N                                      │
  (ws/wss)    │   RoomInfo → DataPackage (cached by checksum) → Connect   │
-             │   ReceivedItems / RoomUpdate / PrintJSON(hint) / SetReply │
+             │   ReceivedItems / RoomUpdate / PrintJSON / SetReply       │
              │        │                                                  │
              │        ▼                                                  │
-             │ SlotState (items, checked, missing, hints, slot_data)     │──► Tauri events ──► Web UI
-             │        │ replayed into                                    │     overview · slot tab
-             │        ▼                                                  │     maps · hints · notifs
-             │ PackEngine × N  (one sandboxed Lua state per slot)        │
-             │   Pack loader (manifest, variant, JSON, images)           │
-             │   Lua API compat (Tracker, ScriptHost, Archipelago, …)    │
-             │   Rule evaluator → AccessibilityLevel per location        │
-             └───────────────────────────────────────────────────────────┘
+             │ SlotStatus (items, checked, missing, hints, logic)        │──► Tauri events ──► Web UI
+             │        │ latest state            ▲ in logic, goal,        │
+             │        ▼                         │ regions                │
+             │ helper.rs ───────────────────────┘                        │
+             └────────┬──────────────────────────────────────────────────┘
+                      ▼ JSON lines
+             Archipelago launcher (one process): Universal Tracker core + apworlds
 ```
 
-- **We own the AP connection; packs only see handlers.** `ApClient` fires the pack's registered
-  `Clear/Item/Location/Retrieved/SetReply` handlers exactly as PopTracker would.
-- **Two connection kinds:** *your* slots run the full pipeline (items → pack engine); *other* slots are
-  status-only Tracker connections (checked/total, goal) with no pack loaded. Cheap enough for a big room.
+- **We own the AP connection;** the helper only sees slot data, items and location ids. It never connects to a server.
+- **Two connection kinds:** *your* slots run the full pipeline (items → logic); *other* slots are
+  status-only Tracker connections (checked/total, goal). Cheap enough for a big room.
   Goal status is read by *your* full connections (`Get` + `SetNotify` on `_read_client_status_{team}_{slot}`
   for every player), so status-only connections stay silent after `Connect`.
 - **Hosted rooms skip the status-only connections:** with a saved room page, other players' checked/total
   come from the WebHost tracker API (about a minute behind); goal status still comes from data storage.
 - **Chat:** exactly one of your connections per room drops `NoText` and receives PrintJSON; it also sends
   `Say` (chat and `!` commands). "Last item sent" comes from the `ItemSend` lines it sees.
-  Hint requests are the exception: `!hint` / `!hint_location` go out on the requesting slot's own
-  connection, which keeps `NoText` (the server's text reply is not received; the new hint row is).
-- **One Lua state per slot** — packs use globals; two slots of the same game must not collide.
-- **Slot save file** = manual item overrides + pack id/variant, keyed by room seed + slot. Survives restarts.
-- **Pack auto-selection:** slot `game` (from `Connected.slot_info`) ↔ `manifest.json` `game_name`, variant with the `ap` flag.
-- **Logic re-evaluation** is batched (one pass after each item packet, respecting `Tracker.BulkUpdate`),
-  not per item — big multiworlds release hundreds of items at once.
-
-## PopTracker compat surface (checklist for M0/M2)
-
-Source of truth: `api/lua/definition/poptracker.lua` in the PopTracker repo + `doc/PACKS.md`, `doc/AUTOTRACKING.md`.
-
-| Area | Must have (M0/M2) | Later |
-|---|---|---|
-Measured against the three target packs (E = Emerald, P = Platinum, C = Celeste).
-
-| Area | M0 (Emerald) | M2 (all three) | Later / unused by targets |
-|---|---|---|---|
-| Pack files | `manifest.json` (BOM-safe), variants + per-variant search path, `scripts/init.lua`, items/locations/maps/layouts JSON, `settings.json` | — | `classes` |
-| `Tracker` | `AddItems/Locations/Maps/Layouts`, `FindObjectForCode`, `ProviderCountForCode`, `BulkUpdate`, `AllowDeferredLogicUpdate`, `UiHint` (no-op ok); item `.Active`/`.CurrentStage`, section `.AvailableChestCount`/`.ChestCount` (measured in M0, see docs/m0-report.md) | `ActiveVariantUID` (P,C), `OpenLink` (C) | `AddClasses` |
-| `ScriptHost` | `LoadScript`, `AddWatchForCode` | `require` (P,C), `CreateLuaItem` (P,C), `AddOnLocationSectionChangedHandler` (P,C), `AddOnFrameHandler` (P), `RunScriptAsync` (C) | memory/variable watches |
-| `Archipelago` | `Add{Clear,Item,Location,Bounced,Retrieved,SetReply}Handler`, `PlayerNumber`, `TeamNumber`, `Get`, `SetNotify` | `GetPlayerGame` (P,C), `GetPlayerAlias`, `GetItemName`, `Seed`, `ClientStatus`, `CheckedLocations`, `MissingLocations` (C) | `AddScoutHandler`, `LocationChecks/Scouts`, `StatusUpdate` |
-| Enums | — | `AccessibilityLevel.*` (P), `Highlight.*` (P,C), `ImageReference:FromPackRelativePath` (P) | — |
-| Items | `toggle`, `progressive` | `consumable`, `static`, `progressive_toggle` (P), `composite_toggle` (C), `LuaItem` | `toggle_badged` |
-| Rules | AND `,` / OR list, `$func\|args`, `[]`, `{}`, `@loc/section` | `^$func` (P: 246, C: 745) | — |
-| Layouts (M3) | — | `array`, `itemgrid`, `group`, `dock`, `tabbed`, `map`, `layout`, `container`, `item`, `canvas` — done in M3, with `visibility_rules`, `restrict_visibility_rules`, `force_invisibility_rules` and `UiHint` `ActivateTab`/`Zoom`/`Pan`/`reset` | `tracker_broadcast`, `recentpins`, `text`, layout `class`, other hints |
-| M2 extras | — | JSONC, zip packs (case-insensitive entries), `PopVersion`, `AutoTracker:GetConnectionState`, nested `LOCATION_MAPPING` entries (PMD EoS), nil watch callbacks | `JsonItem` `SetOverlay*`, `IgnoreUserInput` (logged stubs) |
-| Lua stdlib | Lua 5.3 (as PopTracker 0.35.4): `string`, `table` | `math` (incl. `random`), `require` | `io`, `os`, `debug` — none of the targets use them → sandbox can drop them |
+  Hint requests go out on the requesting slot's own connection. In M8 all your slots receive text, so that
+  a command sent as any of them shows its answer.
+- **Slot save file** = per-slot choices (mute; pack and manual overrides until M6), keyed by room seed + slot.
+- **Logic updates are batched:** only the latest state of a slot is computed. Big multiworlds release hundreds
+  of items at once.
 
 ## Milestones
 
 Each milestone ends with something runnable.
+Reports up to M5 say "M6" for the public release, which is now M9. M0, M2 and M3 describe the PopTracker engine that
+the new M6 removes; its API checklist is in this file's history (commit `47c1f7c`).
 
 ### M0 — Spike: PopTracker compat go/no-go
 **Status:** done (2026-12-20, branch feat/m0-poptracker-spike) — GO, see docs/m0-report.md
@@ -147,7 +109,7 @@ Each milestone ends with something runnable.
 ### M2 — Pack engine
 **Status:** done (2026-12-22, branch feat/m2-pack-engine) — Emerald, Platinum and Celeste match PopTracker at 3 points (0 diffs) and live; other games show "no logic", see docs/m2-report.md
 
-- Full "must have" compat surface above; pack variant selection; pack auto-matched per slot.
+- Full "must have" compat surface; pack variant selection; pack auto-matched per slot.
 - In-logic count per slot added to the overview.
 - Games without a pack: items + missing locations only (labelled "no logic").
 - **Done when:** every target game with a pack matches PopTracker results; the others show the "no logic" view.
@@ -176,7 +138,7 @@ Each milestone ends with something runnable.
   read-only.
 
 ### M5 — Notifications
-**Status:** built (2026-12-30, branch feat/m5-notifications) — "Done when" met with the real app on a local server, see docs/m5-report.md. Pending: a human pass over the two settings sections and the look of a toast, and Windows (with M6's installer).
+**Status:** built and merged (2026-12-30, PR #7) — "Done when" met with the real app on a local server, see docs/m5-report.md. Pending: a human pass over the two settings sections and the look of a toast, and Windows (with M9's installer).
 - Desktop notifications (Tauri notification plugin, called from Rust), all on by default:
   | Trigger | How it's detected |
   |---|---|
@@ -194,33 +156,71 @@ Each milestone ends with something runnable.
   reached meanwhile, and none if nothing changed; the first run of a room, an uneventful reconnect, a manual click,
   a reset and a pack change give none; turning off a type or a slot silences exactly that, also after a restart.
 
-### M6 — Public release
-- Pack manager: point at an existing PopTracker packs folder, install from zip/URL.
-- Updates: check every pack's `versions_url` on start, show what's new, update on click (never mid-run silently).
-- Lua sandbox audit (no `io`/`os`/`debug`/`loadfile` outside the pack dir; CPU/memory limits per state).
-- Settings screen, CI builds (Linux AppImage/deb, Windows installer), EN/FR user docs, compatibility list of tested packs.
+### M6 — Apworld logic
+Spec: [docs/v2-design.md § Apworld logic](docs/v2-design.md#apworld-logic-m6). The look doesn't change yet.
+
+- Helper process through the installed Archipelago: protocol, restarts, clean exit. First of all, start it once through
+  the real AppImage file.
+- Settings block: find or choose Archipelago, set up the helper, report a missing Universal Tracker.
+- Find each slot's YAML, or let the user choose it.
+- In-logic counts, stuck, goal and notifications follow the apworld; the goal picker goes.
+- Slot page: checks by region with counts and a filter; without logic, a flat list, the reason and its action.
+- Remove the PopTracker engine: packs, Lua, pack UI, maps, manual overrides, dump tools, their tests and docs.
+- **Done when:** with a real Archipelago, the in-logic counts at the 9 recorded points equal those in the spec; on a
+  local copy of the multiworld, all 8 of your slots show logic, and an item that opens checks updates the count and
+  gives one notification; a missing Archipelago, Universal Tracker, apworld or YAML each shows its own reason, and the
+  other slots keep their logic; a helper that is killed comes back by itself, and none is left after closing the app;
+  nothing is written to the Archipelago folder before the "Set up" click; the first launch after the update gives no
+  false notification; no PopTracker code, Lua dependency or pack fixture is left.
+
+### M7 — New screens
+Spec: [docs/v2-design.md § Screens](docs/v2-design.md#screens-m7).
+
+- Dark theme, fonts and shared parts; sidebar, top bar and room chat on every page of a connected room. The bell and
+  the per-game chat come in M8.
+- Back and forward, keyboard shortcuts and their list, "Go to anything" (Ctrl+K).
+- New room overview, game page (with and without logic), hints, rooms, add and edit a room, settings.
+- **Done when:** every screen of the spec exists and matches its mockup at 1440×900, and is usable at 900×600, in
+  English and French; no white shows at any time, start-up included; every shortcut of the spec but Alt+N (M8) works, on
+  AZERTY too, and does nothing wrong while typing; Alt+Left goes back exactly one page in the real app; every page can be reached
+  and used with the keyboard alone; nothing the old screens could do is lost, except packs and the goal pick.
+
+### M8 — Chat and notifications in the app
+Spec: [docs/v2-design.md § Chat and notifications](docs/v2-design.md#chat-and-notifications-m8).
+
+- Text on all your connections, without duplicate lines; chat filtered by game and sent as that slot.
+- Notification history, notification center with unread count, pop-ups.
+- System notifications behind a switch, off by default.
+- **Done when:** on a local copy of the multiworld, a line sent to everyone shows once; `!hint` sent from a game page
+  spends that slot's points and shows its answer; the game's chat shows only its lines and player messages; a release
+  gives one notification per slot of yours in the app and none from the system; with the switch on, the system shows
+  them too; the history and its read state survive a restart, and a damaged history file loses nothing else.
+
+### M9 — Public release
+- CI builds (Linux AppImage/deb, Windows installer); first check of the helper and of system notifications on Windows.
+- EN/FR user docs, including how to install Archipelago and Universal Tracker; README; list of tested games.
+- Security pass: the helper's input and output, files written outside the config folder, the child's environment.
 
 ### Later / maybe
 - Websocket compression (permessage-deflate): MultiServer 0.6.8 warns that clients without it "may stop working in the future".
-- Universal Tracker fallback for games with no pack.
 - Compact always-on-top mode.
 - Several rooms connected at once.
 - macOS builds (signing + notarization).
-- `apmanual` / `aphintgame` support (send checks, scout hints from the tracker).
+- Sending checks for manual games, scouting hints from the tracker.
 
 ## Risks
 
 | Risk | Impact | Mitigation |
 |---|---|---|
-| Packs rely on undocumented PopTracker behaviour | Logic diverges silently | M0 diff-against-PopTracker test; keep a per-pack compat list |
-| Large API surface (`LuaItem`, async scripts, layouts) | M2/M3 balloon | Implement on demand, driven by the packs you actually play |
-| Packs expect manual clicks for things AP doesn't send (settings toggles, options) | Wrong logic | Manual clicks as saved per-slot overrides (M3) |
+| The installed Archipelago can't be started, or Universal Tracker changes its internals | No logic | Checks, items, hints and chat keep working; the reason is shown; one helper file to fix (M6) |
+| Apworlds differ from what a player expects (Emerald ignores story events) | Some checks shown early | Said in the user docs; the apworld is the reference |
+| Worlds that need the player's YAML | Wrong or no logic | Found by name and game, else asked for; warn when options may differ from the seed's (M6) |
 | One connection per slot in a 50+ slot room | Server load, rate limits on archipelago.gg | Status-only connections send nothing after `Connect`; 4 concurrent handshakes. **M1 measured:** 9 slots on archipelago.gg, p50 ~330 ms / max ~510 ms handshake, no throttling (docs/m1-report.md); 50+ slots still unmeasured. Hosted rooms now connect your slots only (M1 Phase 7) |
-| Packs are arbitrary third-party Lua | Security issue for a public app | Sandboxed state from day one, audited in M6 |
-| PopTracker / pack licences | Can't redistribute | Reimplement the API from docs, never bundle packs; confirm PopTracker licence before M6 |
+| Apworlds are arbitrary Python | Security | Only those the user already installed for playing; run in a separate process |
+| Licences: none found in Universal Tracker | Can't redistribute | Never bundled; the user installs it |
 
 ## Open questions
 
-- ~~`RunScriptAsync` (Celeste): run on a worker Lua state, or synchronously on load as a first cut?~~ → synchronously at the call in a sandboxed child state, callback after the evaluation (`settle()`); parity-tested, Celeste evaluates in ~250 ms (M2).
 - ~~Hint requests: confirm a `Tracker`-tagged connection may send `Say` (`!hint`)?~~ → yes: MultiServer only blocks text *to* `NoText` clients; Say and `!hint` round-trip verified on a 0.6.8 server (M1 Phase 7).
-- ~~Which PopTracker version to diff against in M0 (packs target 0.35.4)?~~ → 0.35.4 (runs Lua 5.3); fixtures need an AP server ≥ 0.6.1.
+- Does the helper start through the AppImage file itself, from inside Amethyst? First task of M6.
+- Does the helper's stdin and stdout work with the Windows console launcher? Checked in M9.
