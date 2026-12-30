@@ -6,19 +6,29 @@
 //! one pass, then the finished body (not the title, which is plain text) goes through
 //! [`escape_body`].
 
-use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use crate::room::{CLIENT_GOAL, SlotView};
+use crate::ap::slot::HintRow;
+use crate::room::{CLIENT_GOAL, SlotView, hint_key};
 
 /// A remote name longer than this is cut.
 const VALUE_MAX_CHARS: usize = 80;
 
 /// Players a "Goal reached" note names before it ends in "…".
 const GOAL_NAMES: usize = 10;
+
+/// A slot (or the goals) is reported once nothing about it changed for this long…
+const QUIET: Duration = Duration::from_secs(2);
+/// …or this long after its first pending change.
+const MAX_WAIT: Duration = Duration::from_secs(10);
+
+/// `HintStatus` of a found hint.
+const HINT_FOUND: i64 = 40;
 
 static EN: LazyLock<Map<String, Value>> =
     LazyLock::new(|| parse(include_str!("../../messages/en.json")));
@@ -40,39 +50,165 @@ pub struct Note {
     pub body: String,
 }
 
-/// Compares a room's slots with the last state it saw. One per runner: it starts knowing nothing,
-/// and the first known value of anything is adopted without a note.
+/// When to report what is pending: [`QUIET`] after the last change, or [`MAX_WAIT`] after the
+/// first pending one. None while nothing is pending.
+#[derive(Default)]
+struct Window(Option<Times>);
+
+struct Times {
+    first: Instant,
+    last: Instant,
+}
+
+impl Window {
+    /// Whether to report now, which closes the window. `changed`: since the last call.
+    fn due(&mut self, now: Instant, pending: bool, changed: bool) -> bool {
+        if !pending {
+            self.0 = None;
+            return false;
+        }
+        let t = self.0.get_or_insert(Times {
+            first: now,
+            last: now,
+        });
+        if changed {
+            t.last = now;
+        }
+        let due = now >= t.last + QUIET || now >= t.first + MAX_WAIT;
+        if due {
+            self.0 = None;
+        }
+        due
+    }
+}
+
+/// One of your slots.
+struct Slot {
+    /// The baseline: its hints when last reported, or when nothing was pending. None until its
+    /// first list is read.
+    hints: Option<Arc<Vec<HintRow>>>,
+    /// The last view, to tell when anything about the slot changed.
+    seen: SlotView,
+    window: Window,
+}
+
+/// Compares a room's slots with the last state it reported. One per runner: it starts knowing
+/// nothing, and the first known value of anything is adopted without a note.
 #[derive(Default)]
 pub struct Notifier {
-    /// Each slot's last known `ClientStatus`. An unknown status never replaces a known one.
+    /// Each slot's last known `ClientStatus`, without the goals in `reached`. An unknown status
+    /// never replaces a known one.
     goals: HashMap<String, i64>,
+    /// Players whose goal is not reported yet, in the order they reached it.
+    reached: Vec<String>,
+    goal_window: Window,
+    /// Your slots, by name.
+    slots: HashMap<String, Slot>,
 }
 
 impl Notifier {
-    /// Adopts `views` and returns what changed since the last call. Players who reached their
-    /// goal, yours or not, share one note.
-    pub fn update(&mut self, locale: Locale, views: &[SlotView]) -> Vec<Note> {
-        let mut reached = Vec::new();
+    /// Takes `views` in and returns the notes due at `now`: one per slot of yours, and one shared
+    /// by the players who reached their goal, yours or not. While [`Self::is_pending`], call it
+    /// again even if nothing changes.
+    pub fn update(&mut self, now: Instant, locale: Locale, views: &[SlotView]) -> Vec<Note> {
+        let mut notes = Vec::new();
+        for v in views.iter().filter(|v| v.mine) {
+            notes.extend(self.slot_note(now, locale, v));
+        }
+        notes.extend(self.goal_note(now, locale, views));
+        notes
+    }
+
+    /// Whether something waits for its quiet window to end.
+    pub fn is_pending(&self) -> bool {
+        self.goal_window.0.is_some() || self.slots.values().any(|s| s.window.0.is_some())
+    }
+
+    fn slot_note(&mut self, now: Instant, locale: Locale, v: &SlotView) -> Option<Note> {
+        let slot = self.slots.entry(v.name.clone()).or_insert_with(|| Slot {
+            hints: None,
+            seen: v.clone(),
+            window: Window::default(),
+        });
+        let changed = slot.seen != *v;
+        if changed {
+            slot.seen = v.clone();
+        }
+        let line = hint_line(locale, slot.hints.as_deref(), v.hints.as_deref());
+        let due = slot.window.due(now, line.is_some(), changed);
+        if (due || line.is_none()) && v.hints.is_some() {
+            slot.hints = v.hints.clone();
+        }
+        line.filter(|_| due).map(|line| Note {
+            title: clean(&v.name),
+            body: escape_body(&line),
+        })
+    }
+
+    fn goal_note(&mut self, now: Instant, locale: Locale, views: &[SlotView]) -> Option<Note> {
+        let before = self.reached.len();
         for v in views {
             let Some(status) = v.goal_status else {
                 continue;
             };
-            let before = self.goals.insert(v.name.clone(), status);
-            if status == CLIENT_GOAL && before.is_some_and(|b| b != CLIENT_GOAL) {
-                reached.push(clean(&v.name));
+            if self.reached.contains(&v.name) {
+                continue;
+            }
+            let known = self.goals.get(&v.name);
+            if status == CLIENT_GOAL && known.is_some_and(|k| *k != CLIENT_GOAL) {
+                self.reached.push(v.name.clone());
+            } else {
+                self.goals.insert(v.name.clone(), status);
             }
         }
-        if reached.is_empty() {
-            return Vec::new();
+        let count = self.reached.len();
+        if !self.goal_window.due(now, count > 0, count > before) {
+            return None;
         }
-        if reached.len() > GOAL_NAMES {
-            reached.truncate(GOAL_NAMES);
-            reached.push("…".to_owned());
+        let mut names: Vec<_> = self.reached.iter().map(|n| clean(n)).collect();
+        if count > GOAL_NAMES {
+            names.truncate(GOAL_NAMES);
+            names.push("…".to_owned());
         }
-        vec![Note {
+        for name in self.reached.drain(..) {
+            self.goals.insert(name, CLIENT_GOAL);
+        }
+        Some(Note {
             title: text(locale, "notify_goal_reached", &[]),
-            body: escape_body(&reached.join(", ")),
-        }]
+            body: escape_body(&names.join(", ")),
+        })
+    }
+}
+
+/// The line about the unfound hints of `now` that are not in `before`: None without one, or
+/// without a list to compare.
+fn hint_line(
+    locale: Locale,
+    before: Option<&Vec<HintRow>>,
+    now: Option<&Vec<HintRow>>,
+) -> Option<String> {
+    let known: HashSet<_> = before?.iter().map(hint_key).collect();
+    let new: Vec<_> = now?
+        .iter()
+        .filter(|h| !h.found && h.status != HINT_FOUND && !known.contains(&hint_key(h)))
+        .collect();
+    match new[..] {
+        [] => None,
+        [h] => Some(text(
+            locale,
+            "notify_hint_one",
+            &[
+                ("receiving", &h.receiving),
+                ("item", &h.item),
+                ("finding", &h.finding),
+                ("location", &h.location),
+            ],
+        )),
+        _ => Some(text(
+            locale,
+            "notify_hint_many",
+            &[("count", &new.len().to_string())],
+        )),
     }
 }
 
@@ -162,6 +298,7 @@ mod tests {
                 name: (*name).to_owned(),
                 mine: i == 0,
                 goal_status: *goal_status,
+                hints: None,
             })
             .collect()
     }
@@ -173,34 +310,68 @@ mod tests {
         }
     }
 
+    /// A notifier and its clock.
+    struct Run {
+        notifier: Notifier,
+        now: Instant,
+        locale: Locale,
+    }
+
+    impl Run {
+        fn new(locale: Locale) -> Run {
+            Run {
+                notifier: Notifier::default(),
+                now: Instant::now(),
+                locale,
+            }
+        }
+
+        /// The notes for `views`, seen `ms` after the last ones.
+        fn after(&mut self, ms: u64, views: &[SlotView]) -> Vec<Note> {
+            self.now += Duration::from_millis(ms);
+            self.notifier.update(self.now, self.locale, views)
+        }
+
+        /// The notes for `views` once they stayed the same for 2 s. None come before that.
+        fn settle(&mut self, views: &[SlotView]) -> Vec<Note> {
+            assert_eq!(self.after(0, views), [], "at once");
+            assert_eq!(self.after(1999, views), [], "too early");
+            let notes = self.after(1, views);
+            assert!(!self.notifier.is_pending());
+            notes
+        }
+    }
+
     #[test]
     fn a_goal_reached_by_any_player_gives_one_note() {
         for player in ["Alice", "Bob"] {
             let status = |s| views(&[("Alice", s), ("Bob", s)]);
-            let mut n = Notifier::default();
-            assert_eq!(n.update(Locale::En, &status(Some(20))), []);
+            let mut run = Run::new(Locale::En);
+            assert_eq!(run.settle(&status(Some(20))), []);
             let mut reached = status(Some(20));
             reached
                 .iter_mut()
                 .find(|v| v.name == player)
                 .unwrap()
                 .goal_status = Some(30);
-            assert_eq!(n.update(Locale::En, &reached), [goal_note(player)]);
-            assert_eq!(n.update(Locale::En, &reached), [], "reported once");
+            assert_eq!(run.settle(&reached), [goal_note(player)]);
+            assert_eq!(run.settle(&reached), [], "reported once");
         }
     }
 
     #[test]
     fn goals_reached_together_share_one_note_in_the_given_language() {
-        let mut n = Notifier::default();
-        n.update(
-            Locale::Fr,
-            &views(&[("Alice", Some(20)), ("Bob", Some(5)), ("Cleo", Some(20))]),
-        );
-        let notes = n.update(
-            Locale::Fr,
-            &views(&[("Alice", Some(30)), ("Bob", Some(30)), ("Cleo", Some(20))]),
-        );
+        let mut run = Run::new(Locale::Fr);
+        run.settle(&views(&[
+            ("Alice", Some(20)),
+            ("Bob", Some(5)),
+            ("Cleo", Some(20)),
+        ]));
+        let notes = run.settle(&views(&[
+            ("Alice", Some(30)),
+            ("Bob", Some(30)),
+            ("Cleo", Some(20)),
+        ]));
         assert_eq!(
             notes,
             [Note {
@@ -210,31 +381,46 @@ mod tests {
         );
     }
 
+    #[test]
+    fn goals_reached_within_2_s_of_each_other_share_one_note() {
+        let goals = |a, b, c| views(&[("Alice", Some(a)), ("Bob", Some(b)), ("Cleo", Some(c))]);
+        let mut run = Run::new(Locale::En);
+        assert_eq!(run.after(0, &goals(20, 20, 20)), []);
+        assert_eq!(run.after(500, &goals(20, 30, 20)), []);
+        assert_eq!(run.after(1900, &goals(30, 30, 20)), []);
+        assert_eq!(run.after(1900, &goals(30, 30, 20)), []);
+        assert_eq!(
+            run.after(100, &goals(30, 30, 20)),
+            [goal_note("Bob, Alice")]
+        );
+        assert_eq!(run.settle(&goals(30, 30, 30)), [goal_note("Cleo")]);
+    }
+
     /// `ClientStatus` 0 is a real value: the server sets it when a slot's last client leaves.
     #[test]
     fn a_goal_right_after_the_players_client_was_away_is_reported() {
-        let mut n = Notifier::default();
-        n.update(Locale::En, &views(&[("Alice", Some(0))]));
+        let mut run = Run::new(Locale::En);
+        run.settle(&views(&[("Alice", Some(0))]));
         assert_eq!(
-            n.update(Locale::En, &views(&[("Alice", Some(30))])),
+            run.settle(&views(&[("Alice", Some(30))])),
             [goal_note("Alice")]
         );
     }
 
     #[test]
     fn the_first_status_read_is_adopted_silently() {
-        let mut n = Notifier::default();
+        let mut run = Run::new(Locale::En);
         // Bob is read later than Alice; both had already reached their goal.
         for bob in [None, Some(30), Some(30)] {
             let v = views(&[("Alice", Some(30)), ("Bob", bob)]);
-            assert_eq!(n.update(Locale::En, &v), []);
+            assert_eq!(run.settle(&v), []);
         }
     }
 
     #[test]
     fn an_unknown_status_never_replaces_a_known_one() {
-        let mut n = Notifier::default();
-        let mut goal = |status| n.update(Locale::En, &views(&[("Alice", status)]));
+        let mut run = Run::new(Locale::En);
+        let mut goal = |status| run.settle(&views(&[("Alice", status)]));
         assert_eq!(goal(Some(20)), []);
         assert_eq!(goal(None), []);
         assert_eq!(goal(Some(30)), [goal_note("Alice")], "reached while away");
@@ -246,10 +432,10 @@ mod tests {
     #[test]
     fn player_names_are_cleaned_and_escaped_in_the_body() {
         let (a, b) = ("<b>A & B</b>\n", "x".repeat(500));
-        let mut n = Notifier::default();
-        n.update(Locale::En, &views(&[(a, Some(20)), (&b, Some(20))]));
+        let mut run = Run::new(Locale::En);
+        run.settle(&views(&[(a, Some(20)), (&b, Some(20))]));
         assert_eq!(
-            n.update(Locale::En, &views(&[(a, Some(30)), (&b, Some(30))])),
+            run.settle(&views(&[(a, Some(30)), (&b, Some(30))])),
             [goal_note(&format!(
                 "&lt;b&gt;A &amp; B&lt;/b&gt; , {}",
                 "x".repeat(80)
@@ -272,13 +458,188 @@ mod tests {
             (11, "P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, …"),
             (12, "P1, P2, P3, P4, P5, P6, P7, P8, P9, P10, …"),
         ] {
-            let mut n = Notifier::default();
-            n.update(Locale::En, &all(count, Some(20)));
-            assert_eq!(
-                n.update(Locale::En, &all(count, Some(30))),
-                [goal_note(body)]
-            );
+            let mut run = Run::new(Locale::En);
+            run.settle(&all(count, Some(20)));
+            assert_eq!(run.settle(&all(count, Some(30))), [goal_note(body)]);
         }
+    }
+
+    /// Bob's Potion for Alice, at `location` of Bob's world.
+    fn hint(location: &str) -> HintRow {
+        HintRow {
+            receiving: "Alice".into(),
+            finding: "Bob".into(),
+            item: "Potion".into(),
+            location: location.into(),
+            entrance: String::new(),
+            found: false,
+            status: 0,
+            item_flags: 0,
+        }
+    }
+
+    /// Your slot `name` with these hints.
+    fn hinted(name: &str, hints: &[HintRow]) -> SlotView {
+        SlotView {
+            name: name.into(),
+            mine: true,
+            goal_status: Some(20),
+            hints: Some(Arc::new(hints.to_vec())),
+        }
+    }
+
+    fn note(title: &str, body: &str) -> Note {
+        Note {
+            title: title.into(),
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn one_new_hint_is_spelled_out() {
+        for (locale, body) in [
+            (
+                Locale::En,
+                "New hint: Alice's Potion is at Cave in Bob's world",
+            ),
+            (
+                Locale::Fr,
+                "Nouvel indice : Potion pour Alice, chez Bob (lieu : Cave)",
+            ),
+        ] {
+            let mut run = Run::new(locale);
+            assert_eq!(run.settle(&[hinted("Alice", &[hint("Lab")])]), []);
+            let v = [hinted("Alice", &[hint("Lab"), hint("Cave")])];
+            assert_eq!(run.settle(&v), [note("Alice", body)]);
+            assert_eq!(run.settle(&v), [], "reported once");
+        }
+    }
+
+    #[test]
+    fn several_new_hints_give_one_count() {
+        let mut run = Run::new(Locale::Fr);
+        run.settle(&[hinted("Alice", &[])]);
+        // The same item in two places: two hints.
+        let two = [hinted("Alice", &[hint("Lab"), hint("Cave")])];
+        assert_eq!(run.settle(&two), [note("Alice", "2 nouveaux indices")]);
+
+        let mut run = Run::new(Locale::En);
+        run.settle(&[hinted("Alice", &[])]);
+        let rows: Vec<_> = (0..200).map(|i| hint(&format!("Spot {i}"))).collect();
+        for n in 1..200 {
+            assert_eq!(run.after(5, &[hinted("Alice", &rows[..n])]), []);
+        }
+        assert_eq!(
+            run.settle(&[hinted("Alice", &rows)]),
+            [note("Alice", "200 new hints")]
+        );
+    }
+
+    #[test]
+    fn a_hint_between_two_of_your_slots_gives_one_note_on_each() {
+        let both = |rows: &[HintRow]| [hinted("Alice", rows), hinted("Bob", rows)];
+        let mut run = Run::new(Locale::En);
+        run.settle(&both(&[]));
+        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        assert_eq!(
+            run.settle(&both(&[hint("Cave")])),
+            [note("Alice", body), note("Bob", body)]
+        );
+    }
+
+    #[test]
+    fn a_found_hint_or_a_new_status_gives_no_note() {
+        let found = |location| HintRow {
+            found: true,
+            status: 40,
+            ..hint(location)
+        };
+        let mut run = Run::new(Locale::En);
+        run.settle(&[hinted("Alice", &[hint("Lab")])]);
+        let priority = HintRow {
+            status: 30,
+            ..hint("Lab")
+        };
+        assert_eq!(run.settle(&[hinted("Alice", &[priority])]), []);
+        assert_eq!(run.settle(&[hinted("Alice", &[found("Lab")])]), []);
+        let arrived = [hinted("Alice", &[found("Lab"), found("Cave")])];
+        assert_eq!(run.settle(&arrived), [], "already found on arrival");
+
+        // Found before it could be reported.
+        let mut rows = vec![found("Lab"), found("Cave"), hint("Shop")];
+        assert_eq!(run.after(0, &[hinted("Alice", &rows)]), []);
+        assert!(run.notifier.is_pending());
+        rows[2] = found("Shop");
+        assert_eq!(run.settle(&[hinted("Alice", &rows)]), []);
+    }
+
+    #[test]
+    fn the_first_hint_list_and_a_list_read_again_give_no_note() {
+        let mut run = Run::new(Locale::En);
+        let unread = SlotView {
+            hints: None,
+            ..hinted("Alice", &[])
+        };
+        assert_eq!(run.settle(&[unread]), []);
+        let rows = [hint("Lab"), hint("Cave")];
+        assert_eq!(run.settle(&[hinted("Alice", &rows)]), [], "first list");
+        assert_eq!(
+            run.settle(&[hinted("Alice", &rows)]),
+            [],
+            "after a reconnect"
+        );
+    }
+
+    #[test]
+    fn a_stream_of_hints_is_reported_10_s_after_its_first() {
+        let rows: Vec<_> = (0..30).map(|i| hint(&format!("Spot {i}"))).collect();
+        let mut run = Run::new(Locale::En);
+        run.settle(&[hinted("Alice", &[])]);
+        let mut shown = Vec::new();
+        // One more hint each second, from second 0.
+        for second in 0..22 {
+            let v = [hinted("Alice", &rows[..=second])];
+            let ms = if second == 0 { 0 } else { 1000 };
+            for n in run.after(ms, &v) {
+                shown.push((second, n.body));
+            }
+        }
+        assert_eq!(
+            shown,
+            [(10, "11 new hints".to_owned()), (21, "11 new hints".into())]
+        );
+    }
+
+    #[test]
+    fn each_slot_has_its_own_window() {
+        let v = |a: &[HintRow], b: &[HintRow]| [hinted("Alice", a), hinted("Bob", b)];
+        let one = [hint("Cave")];
+        let titles =
+            |notes: Vec<Note>| -> Vec<String> { notes.into_iter().map(|n| n.title).collect() };
+        let mut run = Run::new(Locale::En);
+        run.settle(&v(&[], &[]));
+        assert_eq!(run.after(0, &v(&one, &[])), []);
+        assert_eq!(run.after(1500, &v(&one, &one)), []);
+        assert_eq!(titles(run.after(500, &v(&one, &one))), ["Alice"]);
+        assert_eq!(titles(run.after(1500, &v(&one, &one))), ["Bob"]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_hints_names_are_cleaned_and_escaped_in_the_body_only() {
+        let row = HintRow {
+            item: "<i>{location}</i>\n".into(),
+            ..hint("Rock & Roll")
+        };
+        let mut run = Run::new(Locale::En);
+        run.settle(&[hinted("<b>A</b>\n", &[])]);
+        assert_eq!(
+            run.settle(&[hinted("<b>A</b>\n", &[row])]),
+            [note(
+                "<b>A</b> ",
+                "New hint: Alice's &lt;i&gt;{location}&lt;/i&gt;  is at Rock &amp; Roll in Bob's world"
+            )]
+        );
     }
 
     #[test]

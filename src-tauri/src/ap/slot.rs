@@ -87,6 +87,8 @@ pub struct SlotStatus {
     pub epoch: u64,
     /// Every hint where this slot finds or receives the item (full slots), as last read.
     pub hints: Arc<Vec<HintRow>>,
+    /// Whether a hint list was ever read: until then an empty `hints` means nothing.
+    pub hints_read: bool,
     /// The slot's hint points (full slots), as of the last `Connected` or `RoomUpdate`.
     pub hint_points: i64,
     /// `RoomInfo.hint_cost` (percent), set at each `Connected` (full slots); see [`hint_cost`].
@@ -453,7 +455,8 @@ impl Tracker {
             {
                 match serde_json::from_value::<Vec<Hint>>(value.clone()) {
                     Ok(hints) => {
-                        status.hints = Arc::new(hints.iter().map(|h| name_hint(s, h)).collect())
+                        status.hints = Arc::new(hints.iter().map(|h| name_hint(s, h)).collect());
+                        status.hints_read = true;
                     }
                     Err(e) => eprintln!("{name}: unreadable {key} ({e}): hints kept"),
                 }
@@ -1289,6 +1292,26 @@ pub(crate) mod tests {
             ..hint("Alice", "Bob", "Potion", "Route 103")
         }];
         assert_eq!(*map["Alice"].hints, want);
+    }
+
+    #[test]
+    fn hints_count_as_read_from_the_first_list_that_parses() {
+        let alice = |frames: &[Value]| {
+            let mut all = vec![
+                json!([room_info()]),
+                json!([data_package()]),
+                json!([connected(1)]),
+            ];
+            all.extend_from_slice(frames);
+            track(&all)["Alice"].hints_read
+        };
+        let reply = |v: Value| json!([{"cmd": "Retrieved", "keys": {"_read_hints_0_1": v}}]);
+        assert!(!alice(&[]));
+        assert!(!alice(&[reply(json!(null)), reply(json!({"oops": 1}))]));
+        assert!(!alice(&[json!([hints_reply("_read_hints_0_2")])]), "Bob's");
+        assert!(alice(&[reply(json!([]))]), "an empty list is a list");
+        assert!(alice(&[reply(json!([])), reply(json!(null))]), "kept");
+        assert!(alice(&[reply(json!([])), json!([connected(1)])]), "kept");
     }
 
     #[test]

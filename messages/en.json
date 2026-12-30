@@ -229,5 +229,7 @@
 	"hints_request_kind": "Hint about",
 	"hints_request_location": "Location",
 	"hints_request_unknown_location": "Choose a location from the list: this name isn't in the slot's game.",
-	"notify_goal_reached": "Goal reached"
+	"notify_goal_reached": "Goal reached",
+	"notify_hint_one": "New hint: {receiving}'s {item} is at {location} in {finding}'s world",
+	"notify_hint_many": "{count} new hints"
 }

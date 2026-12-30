@@ -238,5 +238,7 @@
 	"hints_request_kind": "Indice sur",
 	"hints_request_location": "Lieu",
 	"hints_request_unknown_location": "Choisissez un lieu dans la liste : ce nom n'existe pas dans le jeu de l'emplacement.",
-	"notify_goal_reached": "Objectif atteint"
+	"notify_goal_reached": "Objectif atteint",
+	"notify_hint_one": "Nouvel indice : {item} pour {receiving}, chez {finding} (lieu : {location})",
+	"notify_hint_many": "{count} nouveaux indices"
 }

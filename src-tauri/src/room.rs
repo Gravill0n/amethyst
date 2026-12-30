@@ -181,10 +181,12 @@ pub struct SlotView {
     pub mine: bool,
     /// See [`SlotRow::goal_status`].
     pub goal_status: Option<i64>,
+    /// Your slot's hints; None until its first list is read, and for the others'.
+    pub hints: Option<Arc<Vec<HintRow>>>,
 }
 
 /// What makes two hint rows the same hint, in display order (receiver, then item).
-fn hint_key(h: &HintRow) -> (&str, &str, &str, &str) {
+pub(crate) fn hint_key(h: &HintRow) -> (&str, &str, &str, &str) {
     (&h.receiving, &h.item, &h.finding, &h.location)
 }
 
@@ -739,10 +741,16 @@ impl RoomRunner {
         let map = self.shared.lock().unwrap();
         self.slots
             .iter()
-            .map(|(s, mine)| SlotView {
-                name: s.name.clone(),
-                mine: *mine,
-                goal_status: map.get(&s.name).and_then(|st| st.goal_status),
+            .map(|(s, mine)| {
+                let st = map.get(&s.name);
+                SlotView {
+                    name: s.name.clone(),
+                    mine: *mine,
+                    goal_status: st.and_then(|st| st.goal_status),
+                    hints: st
+                        .filter(|st| *mine && st.hints_read)
+                        .map(|st| st.hints.clone()),
+                }
             })
             .collect()
     }
@@ -1401,6 +1409,27 @@ pub(crate) mod tests {
                 ("P5", false, None),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn views_carry_your_slots_hints_once_read() {
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1", "P2"]),
+            "",
+            &cache_dir("views-hints"),
+            Default::default(),
+        );
+        let row = hint_row("P1", "P4", "Badge", false);
+        {
+            let mut map = runner.shared.lock().unwrap();
+            for name in ["P1", "P3"] {
+                let st = map.get_mut(name).unwrap();
+                (st.hints, st.hints_read) = (Arc::new(vec![row.clone()]), true);
+            }
+        }
+        let hints: Vec<_> = runner.views().into_iter().map(|v| v.hints).collect();
+        // P2 is yours but not read yet; P3 is not yours.
+        assert_eq!(hints, [Some(Arc::new(vec![row])), None, None, None, None]);
     }
 
     #[tokio::test]

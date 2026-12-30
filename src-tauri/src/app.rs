@@ -906,17 +906,35 @@ fn show_notes(app: AppHandle, changed: watch::Receiver<()>) {
     });
 }
 
-/// Feeds a new [`Notifier`] at most 4 times a second and `show`s its notes. Ends once the runner
-/// behind `changed` is gone or is no longer the current one, so its baseline is never compared
-/// with another room.
+/// How often [`watch_notes`] looks at pending notes when nothing else changes.
+const NOTES_EVERY: Duration = Duration::from_millis(500);
+
+/// Feeds a new [`Notifier`] at most 4 times a second and `show`s its notes. Wakes on a change, and
+/// every [`NOTES_EVERY`] only while a note is pending. Ends once the runner behind `changed` is
+/// gone or is no longer the current one, so its baseline is never compared with another room.
 async fn watch_notes(state: &AppState, mut changed: watch::Receiver<()>, show: impl Fn(Note)) {
     let mut notifier = Notifier::default();
-    while changed.changed().await.is_ok() {
+    loop {
+        let change = changed.changed();
+        let open = if notifier.is_pending() {
+            let woken = tokio::time::timeout(NOTES_EVERY, change).await;
+            woken.unwrap_or(Ok(()))
+        } else {
+            change.await
+        };
+        if open.is_err() {
+            return;
+        }
         let Some(views) = current_runner(state, &changed, RoomRunner::views) else {
             return;
         };
         let locale = *state.locale.lock().unwrap();
-        notifier.update(locale, &views).into_iter().for_each(&show);
+        // tokio's clock, which the tests pause.
+        let now = tokio::time::Instant::now().into_std();
+        notifier
+            .update(now, locale, &views)
+            .into_iter()
+            .for_each(&show);
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
@@ -1620,7 +1638,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_replaced_runners_watcher_ends_and_the_next_one_starts_from_nothing() {
         use crate::room::tests::{room, set_goal_status, wait_until};
         let dir = temp_dir("notes");
@@ -1666,6 +1684,8 @@ mod tests {
             .await
             .expect("the old watcher ends")
             .unwrap();
+        // Longer than anything stays pending.
+        tokio::time::sleep(Duration::from_secs(15)).await;
         assert_eq!(*shown.lock().unwrap(), ["P2"], "P2's goal is not new");
 
         set_goal_status(
@@ -1682,7 +1702,96 @@ mod tests {
             .unwrap();
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
+    async fn a_pending_note_dies_with_its_runner() {
+        use crate::room::tests::{room, set_goal_status};
+        let dir = temp_dir("notes-pending");
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1"]),
+            "",
+            &dir,
+            BTreeMap::new(),
+        );
+        runner.stop(); // so that only this test changes it
+        set_goal_status(&runner, "P2", Some(20));
+        let changed = runner.subscribe();
+        let state = app_state(&dir);
+        *state.runner.lock().unwrap() = Some(runner);
+        let replace = async {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            set_goal_status(
+                state.runner.lock().unwrap().as_ref().unwrap(),
+                "P2",
+                Some(30),
+            );
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            // Kept alive and silent: the watcher finds out by itself.
+            state.runner.lock().unwrap().take()
+        };
+        let watch = watch_notes(&state, changed, |n| panic!("shown: {n:?}"));
+        let both = async { tokio::join!(watch, replace) };
+        tokio::time::timeout(Duration::from_secs(5), both)
+            .await
+            .expect("the watcher ends");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_watcher_sleeps_unless_a_note_is_pending() {
+        use crate::room::tests::{room, set_goal_status};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = temp_dir("notes-sleep");
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1"]),
+            "",
+            &dir,
+            BTreeMap::new(),
+        );
+        runner.stop(); // so that only this test changes it
+        let changed = runner.subscribe();
+        let state = Arc::new(app_state(&dir));
+        *state.runner.lock().unwrap() = Some(runner);
+        let set = |status| {
+            let runner = state.runner.lock().unwrap();
+            set_goal_status(runner.as_ref().unwrap(), "P2", Some(status));
+        };
+        let shown = Arc::new(Mutex::new(Vec::<String>::new()));
+        let wakes = Arc::new(AtomicUsize::new(0));
+        // Its own task, so only its own wake-ups are counted.
+        let watcher = {
+            let (state, shown, wakes) = (state.clone(), shown.clone(), wakes.clone());
+            tokio::spawn(async move {
+                let show = |n: Note| shown.lock().unwrap().push(n.body);
+                let mut watch = std::pin::pin!(watch_notes(&state, changed, show));
+                std::future::poll_fn(|cx| {
+                    wakes.fetch_add(1, Ordering::Relaxed);
+                    watch.as_mut().poll(cx)
+                })
+                .await
+            })
+        };
+        let sleeps_for_an_hour = async || {
+            let before = wakes.load(Ordering::Relaxed);
+            tokio::time::sleep(Duration::from_secs(3600)).await;
+            assert_eq!(wakes.load(Ordering::Relaxed), before);
+        };
+
+        set(20);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sleeps_for_an_hour().await;
+
+        // No other change arrives, yet the toast comes.
+        set(30);
+        tokio::time::sleep(Duration::from_millis(1900)).await;
+        assert!(shown.lock().unwrap().is_empty(), "too early");
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+        assert_eq!(*shown.lock().unwrap(), ["P2"]);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        sleeps_for_an_hour().await;
+        assert_eq!(*shown.lock().unwrap(), ["P2"]);
+        watcher.abort();
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_language_switch_applies_to_the_next_toast() {
         use crate::room::tests::{room, set_goal_status, wait_until};
         let dir = temp_dir("locale");
