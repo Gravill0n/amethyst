@@ -126,6 +126,24 @@
 	"slot_missing_empty": "Aucun emplacement manquant",
 	"slot_in_logic": "Dans la logique",
 	"slot_out_of_logic": "Hors logique",
+	"slot_filter_label": "Filtrer par emplacement ou région",
+	"slot_filter_count": "Résultats : {shown} sur {total}",
+	"slot_filter_empty": "Aucun emplacement ni aucune région ne correspond à ce filtre",
+	"slot_region_none": "Autres vérifications",
+	"slot_region_counts": [
+		{
+			"declarations": [
+				"input in_logic",
+				"input left",
+				"local leftPlural = left: plural"
+			],
+			"selectors": ["leftPlural"],
+			"match": {
+				"leftPlural=one": "{in_logic} dans la logique, {left} restant",
+				"leftPlural=other": "{in_logic} dans la logique, {left} restants"
+			}
+		}
+	],
 	"slot_notify_heading": "Notifications",
 	"slot_mute": "Mettre cet emplacement en sourdine",
 	"slot_mute_help": "Si la case est cochée, Amethyst n'affiche aucune notification sur cet emplacement.",

@@ -86,6 +86,8 @@ export type MockState = {
 	lastSent: Record<string, number>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
+	/** `mockRegions`; absent means the usual MISSING. */
+	regions?: number;
 	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
 	setPrefsError?: boolean;
 	/** `mockGetPrefsError`: get_notify_types fails. */
@@ -162,8 +164,18 @@ const MISSING = PLACES.flatMap((place, i) =>
 		region: place === "Safari Zone" && n === 3 ? null : place,
 	})),
 );
-/** Some never come into logic. */
-const MAX_IN_LOGIC = MISSING.length - 6;
+/** For `mockRegions`: 4 checks per region, 5 in the first 60 (700 regions have 2,860), and a first
+ * region with a long name. */
+const manyMissing = (regions: number) =>
+	Array.from({ length: regions }, (_, i) => {
+		const n = String(i + 1).padStart(3, "0");
+		const region = i ? `Region ${n}` : `Region ${n} ${"LongName".repeat(20)}`;
+		return Array.from({ length: i < 60 ? 5 : 4 }, (_, j) => ({
+			id: 10_000 + i * 10 + j,
+			name: `${region} - Item ${j + 1}`,
+			region,
+		}));
+	}).flat();
 const ITEMS: Record<string, SlotDetail["items"]> = {
 	"Pokemon Emerald": [
 		{ name: "Acro Bike", count: 1 },
@@ -371,6 +383,7 @@ const SEED_CHAT: ChatLine[] = [
  * logic; the other's stays at 3, its goal in logic. Others' rows have none. `mockLogic=Loading`,
  * `Stuck` (Ready with 0 in logic for good) and the reasons about one slot (`needs_yaml`…) change your
  * first slot only; `no_archipelago`, `not_set_up`, `no_tracker`, `no_start` and `stopped` all yours.
+ * `mockRegions=<n>`: your slots' missing locations are in n regions, about 4 in each.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
  * received by the slot; Location: found by the slot there) and takes the cost.
@@ -430,6 +443,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		runner: 1,
 		lastSent: {},
 		logic: MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null,
+		regions: Number(params.get("mockRegions")) || undefined,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
@@ -482,8 +496,11 @@ export function createMock(
 		const { game } = room.slots[i];
 		const first = name === room.my_slots[0];
 		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
+		const missing = s.regions ? manyMissing(s.regions) : MISSING;
+		// Some never come into logic.
+		const max = missing.length - 6;
 		const inLogic =
-			special === "Stuck" ? 0 : first ? Math.min(MAX_IN_LOGIC, 5 + s.ticks) : 3;
+			special === "Stuck" ? 0 : first ? Math.min(max, 5 + s.ticks) : 3;
 		const logic: SlotLogic =
 			special === "Loading"
 				? { kind: "Loading" }
@@ -496,9 +513,12 @@ export function createMock(
 			logic,
 			muted: s.muted?.[name] ?? false,
 			items: ITEMS[game] ?? [],
-			missing: MISSING.map((x, j) => ({
+			// Without a ready logic Rust knows no region.
+			missing: missing.map((x, j) => ({
 				...x,
-				in_logic: logic.kind === "Ready" ? j < inLogic : null,
+				...(logic.kind === "Ready"
+					? { in_logic: j < inLogic }
+					: { in_logic: null, region: null }),
 			})),
 		};
 	}

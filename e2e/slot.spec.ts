@@ -171,17 +171,207 @@ function calls(page: Page, cmd: string) {
 	);
 }
 
+const missingSection = (page: Page) =>
+	page.getByRole("region", { name: /^(Missing locations|Emplacements manq)/ });
+
+/** A region of the missing locations by its exact name. */
+const region = (page: Page, name: string) =>
+	missingSection(page).getByRole("group", { name, exact: true });
+
+/** The checks in logic, added up from the regions' counts. */
+async function inLogicTotal(page: Page) {
+	const counts = await missingSection(page)
+		.locator("summary")
+		.allTextContents();
+	return counts.reduce(
+		(n, t) => n + Number(/(\d+) (in logic|dans la logique)/.exec(t)?.[1]),
+		0,
+	);
+}
+
 /** One overview event, and the page drawn with the data it reloaded (one more check in logic). */
 async function tickAndReload(page: Page) {
-	const inLogic = list(
-		page,
-		/^(Missing locations|Emplacements manquants)/,
-	).getByText(/^(In logic|Dans la logique)$/);
-	await expect(inLogic.first()).toBeVisible();
-	const before = await inLogic.count();
+	await expect(missingSection(page).locator("summary").first()).toBeVisible();
+	const before = await inLogicTotal(page);
 	await page.evaluate(() => (window as unknown as MockWindow).__mockTick());
-	await expect.poll(() => inLogic.count()).toBeGreaterThan(before);
+	await expect.poll(() => inLogicTotal(page)).toBeGreaterThan(before);
 }
+
+test("checks are grouped by region, with counts and rows only when open", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	// Gravi_Zelda's 3 checks in logic never change.
+	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	const missing = missingSection(page);
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
+		"Granite Cave",
+		"Meteor Falls",
+		"Mt. Chimney",
+		"Petalburg Woods",
+		"Route 104",
+		"Route 110",
+		"Rusturf Tunnel",
+		"Safari Zone",
+		"Other checks",
+	]);
+	await expect(region(page, "Granite Cave")).toContainText(
+		"3 in logic, 3 left",
+	);
+	await expect(region(page, "Safari Zone")).toContainText("0 in logic, 2 left");
+	await expect(region(page, "Other checks")).toContainText(
+		"0 in logic, 1 left",
+	);
+	expect(await inLogicTotal(page)).toBe(3);
+
+	// Only the region with checks in logic starts open; closed ones have no rows in the page.
+	await expect(missing.locator("li")).toHaveCount(3);
+	const safari = region(page, "Safari Zone");
+	await safari.getByRole("heading").click();
+	await expect(safari.getByRole("listitem")).toHaveCount(2);
+	await safari.locator("summary").focus();
+	await page.keyboard.press("Enter");
+	await expect(safari.locator("li")).toHaveCount(0);
+	await page.keyboard.press("Space");
+	await expect(safari.getByRole("listitem")).toHaveCount(2);
+	await expect(safari.locator("summary")).toBeFocused();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("the filter and the open regions survive an update", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const missing = missingSection(page);
+	const filter = missing.getByRole("searchbox", {
+		name: "Filter by location or region",
+	});
+	const status = missing.getByRole("status");
+	await expect(status).toBeEmpty();
+	await region(page, "Granite Cave").getByRole("heading").click();
+	await region(page, "Safari Zone").getByRole("heading").click();
+
+	// A region's name keeps its checks; its count stays the whole region's.
+	await filter.fill("ROUTE");
+	await expect(status).toHaveText("Results: 6 of 24");
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
+		"Route 104",
+		"Route 110",
+	]);
+	await expect(missing.getByRole("listitem")).toHaveCount(6);
+	await region(page, "Route 110").getByRole("heading").click();
+	await expect(missing.locator("li")).toHaveCount(3);
+
+	await filter.focus();
+	// Enough updates to bring Route 104 into logic.
+	await page.evaluate(async () => {
+		for (let i = 0; i < 8; i++)
+			await (window as unknown as MockWindow).__mockTick();
+	});
+	await expect(region(page, "Route 104")).toContainText(/[1-3] in logic/);
+	await expect(filter).toBeFocused();
+	await expect(filter).toHaveValue("ROUTE");
+	await expect(missing.locator("li")).toHaveCount(3);
+
+	// Part of a check's name.
+	await filter.fill("route 104 - item 2");
+	await expect(status).toHaveText("Results: 1 of 24");
+	await expect(missing.getByRole("listitem")).toHaveCount(1);
+	await expect(region(page, "Route 104")).toContainText("3 left");
+
+	await filter.fill("zzz");
+	await expect(status).toHaveText("No location or region matches this filter");
+	await expect(missing.locator("li")).toHaveCount(0);
+
+	// Cleared: what you opened and closed before is back, also after another update.
+	await filter.clear();
+	await tickAndReload(page);
+	await expect(status).toBeEmpty();
+	await expect(region(page, "Granite Cave").locator("li")).toHaveCount(0);
+	await expect(region(page, "Safari Zone").locator("li")).toHaveCount(2);
+	await expect(region(page, "Route 104").locator("li")).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+test("a new check in logic raises its region's count without opening it", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(EMERALD);
+	const chimney = region(page, "Mt. Chimney");
+	await expect(chimney).toContainText("0 in logic, 3 left");
+	await tickAndReload(page);
+	await tickAndReload(page);
+	await expect(chimney).toContainText(/[1-3] in logic, 3 left/);
+	await expect(chimney.locator("li")).toHaveCount(0);
+});
+
+test("an update keeps the scroll position", async ({ page }) => {
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockRegions=700`);
+	await region(page, "Region 300").getByRole("heading").click();
+	const top = await page.evaluate(() => window.scrollY);
+	expect(top).toBeGreaterThan(1000);
+	await tickAndReload(page);
+	await tickAndReload(page);
+	expect(await page.evaluate(() => window.scrollY)).toBe(top);
+	await expect(region(page, "Region 300").locator("li")).toHaveCount(4);
+});
+
+test("without a logic the list is flat and the filter works", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${EMERALD}&mockLogic=no_apworld`);
+	const missing = missingSection(page);
+	await expect(missing.getByRole("listitem")).toHaveCount(24);
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(0);
+	await missing.getByRole("searchbox").fill("cave");
+	await expect(missing.getByRole("listitem")).toHaveCount(3);
+	await expect(missing.getByRole("status")).toHaveText("Results: 3 of 24");
+	await missing.getByRole("searchbox").fill("zzz");
+	await expect(missing.getByRole("status")).toHaveText(
+		"No location or region matches this filter",
+	);
+	expect(errors).toEqual([]);
+});
+
+test("700 regions: closed ones have no rows, and long names fit, in French", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "fr");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockRegions=700",
+	);
+	const missing = missingSection(page);
+	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(700);
+	await expect(missing.locator("li")).toHaveCount(5);
+	await expect(region(page, "Region 700")).toContainText(
+		"0 dans la logique, 4 restants",
+	);
+	await noHorizontalScroll(page);
+	await missing
+		.getByRole("searchbox", { name: "Filtrer par emplacement ou région" })
+		.fill("region 700");
+	await expect(missing.getByRole("status")).toHaveText(
+		"Résultats : 4 sur 2860",
+	);
+	await expect(missing.getByRole("listitem")).toHaveCount(4);
+	await missing.getByRole("searchbox").fill("zzz");
+	await expect(missing.getByRole("status")).toHaveText(
+		"Aucun emplacement ni aucune région ne correspond à ce filtre",
+	);
+
+	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	await expect(region(page, "Autres vérifications")).toContainText(
+		"0 dans la logique, 1 restant",
+	);
+	expect(errors).toEqual([]);
+});
 
 test("silence a slot: kept after leaving the page and after a reload, EN then FR", async ({
 	page,
