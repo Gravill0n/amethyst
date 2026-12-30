@@ -87,7 +87,8 @@ struct Slot {
     /// Its hints. None until its first list is read.
     hints: Option<Arc<Vec<HintRow>>>,
     /// Its logic. None until it is first caught up and quiet, and after a click made while a
-    /// replay was settling: the next quiet state is then adopted.
+    /// replay was settling, or an unmute without a state to compare: the next quiet state is then
+    /// adopted.
     logic: Option<CaughtUp>,
     /// The last caught-up logic seen: what is pending, while the slot is behind or once a click
     /// has mixed with it.
@@ -126,7 +127,7 @@ pub struct Notifier {
     /// Each slot's last known `ClientStatus`, without the goals in `reached`. An unknown status
     /// never replaces a known one.
     goals: HashMap<String, i64>,
-    /// Players whose goal is not reported yet, in the order they reached it.
+    /// Players whose goal is not reported yet, in the order they reached it. No muted slot.
     reached: Vec<String>,
     goal_window: Window,
     /// Your slots, by name.
@@ -157,6 +158,9 @@ impl Notifier {
     ///   partial states;
     /// - no logic is compared while the slot is behind. Its hints wait for it, so that both share
     ///   the note.
+    ///
+    /// A muted slot follows the same rules without its note. Unmuting it adopts at once what is
+    /// pending, or the next quiet logic while there is none to compare.
     fn slot_note(&mut self, now: Instant, locale: Locale, v: &SlotView) -> Option<Note> {
         let slot = self.slots.entry(v.name.clone()).or_insert_with(|| Slot {
             hints: None,
@@ -167,6 +171,7 @@ impl Notifier {
             hint_since: None,
             logic_since: None,
         });
+        let unmuted = slot.seen.muted && !v.muted;
         if slot.seen != *v {
             slot.seen = v.clone();
             slot.changed_at = now;
@@ -176,6 +181,14 @@ impl Notifier {
             LogicView::CaughtUp(l) => Some(l),
             LogicView::Unavailable | LogicView::Behind => None,
         };
+        // A new pick is adopted at once, so that it is news if it comes into logic right after. Not
+        // during a replay, whose partial states say nothing about it.
+        if let (Some(base), Some(l)) = (&mut slot.logic, current)
+            && base.epoch == l.epoch
+            && base.goal.map(|g| g.location) != l.goal.map(|g| g.location)
+        {
+            base.goal = l.goal;
+        }
         let base = slot.logic.as_ref();
         // A view after a click mixes the click with what was pending: use the last one before it.
         let clicked = current.is_some_and(|l| base.is_some_and(|b| b.manual != l.manual));
@@ -190,11 +203,13 @@ impl Notifier {
         let hint_overdue = overdue(&mut slot.hint_since, now, hint_line.is_some());
         let logic_overdue = overdue(&mut slot.logic_since, now, !logic_lines.is_empty());
         let behind = v.logic == LogicView::Behind;
-        let due = (quiet && !behind)
+        let due = unmuted
+            || (quiet && !behind)
             || hint_overdue
             || (logic_overdue && same_connection)
             || (clicked && !logic_lines.is_empty());
-        let logic_due = current.is_some() && (quiet || clicked || (due && same_connection));
+        let logic_due =
+            unmuted || (current.is_some() && (quiet || clicked || (due && same_connection)));
 
         let mut lines = Vec::new();
         if logic_due {
@@ -212,13 +227,18 @@ impl Notifier {
         if current.is_some() {
             slot.last = current.cloned();
         }
-        (!lines.is_empty()).then(|| Note {
+        (!lines.is_empty() && !v.muted && !unmuted).then(|| Note {
             title: clean(&v.name),
             body: escape_body(&lines.join("\n")),
         })
     }
 
     fn goal_note(&mut self, now: Instant, locale: Locale, views: &[SlotView]) -> Option<Note> {
+        for v in views.iter().filter(|v| v.muted) {
+            if let Some(i) = self.reached.iter().position(|n| *n == v.name) {
+                self.goals.insert(self.reached.remove(i), CLIENT_GOAL);
+            }
+        }
         let before = self.reached.len();
         for v in views {
             let Some(status) = v.goal_status else {
@@ -228,7 +248,7 @@ impl Notifier {
                 continue;
             }
             let known = self.goals.get(&v.name);
-            if status == CLIENT_GOAL && known.is_some_and(|k| *k != CLIENT_GOAL) {
+            if status == CLIENT_GOAL && known.is_some_and(|k| *k != CLIENT_GOAL) && !v.muted {
                 self.reached.push(v.name.clone());
             } else {
                 self.goals.insert(v.name.clone(), status);
@@ -460,6 +480,7 @@ mod tests {
             .map(|(i, (name, goal_status))| SlotView {
                 name: (*name).to_owned(),
                 mine: i == 0,
+                muted: false,
                 goal_status: *goal_status,
                 hints: None,
                 names: GameNames::default(),
@@ -648,6 +669,7 @@ mod tests {
         SlotView {
             name: name.into(),
             mine: true,
+            muted: false,
             goal_status: Some(20),
             hints: Some(Arc::new(hints.to_vec())),
             names: names(),
@@ -1221,6 +1243,186 @@ mod tests {
         let mut run = Run::new(Locale::En);
         assert_eq!(run.settle(&done(&with_goal(false, logic([1], &[])))), []);
         assert_eq!(run.settle(&done(&with_goal(true, logic([1], &[])))), []);
+    }
+
+    /// `logic` with `location` picked as the slot's goal.
+    fn picked(location: i64, in_logic: bool, logic: &CaughtUp) -> CaughtUp {
+        CaughtUp {
+            goal: Some(Goal { location, in_logic }),
+            ..logic.clone()
+        }
+    }
+
+    fn is_goal_line(notes: &[Note]) -> bool {
+        matches!(notes, [n] if n.body.starts_with("Goal in logic: ") && !n.body.contains('\n'))
+    }
+
+    #[test]
+    fn picking_a_goal_already_in_logic_gives_no_note() {
+        let l = logic([1], &[]);
+        for before in [l.clone(), picked(HALL, false, &l), picked(HALL, true, &l)] {
+            let on = picked(98, true, &l);
+            // Caught up.
+            let mut run = run_from(&before);
+            assert_eq!(run.settle(&at(&on)), []);
+            assert_eq!(run.settle(&at(&before)), [], "the pick cleared");
+
+            // While the engine is behind.
+            let mut run = run_from(&before);
+            assert_eq!(run.after(0, &behind()), []);
+            assert_eq!(run.settle(&at(&on)), []);
+
+            // While offline: the replay goes through a state without it.
+            let mut run = run_from(&before);
+            assert_eq!(run.after(0, &behind()), []);
+            let replay = |l| CaughtUp { epoch: 2, ..l };
+            let halfway = replay(picked(98, false, &logic([], &[])));
+            assert_eq!(run.after(5000, &at(&halfway)), []);
+            assert_eq!(run.settle(&at(&replay(on))), []);
+        }
+    }
+
+    #[test]
+    fn picking_a_goal_keeps_the_other_pending_lines() {
+        for lag in [false, true] {
+            let mut run = run_from(&with_goal(false, logic([], &[])));
+            // Surf opens 1 and the known goal. The new pick is already in logic.
+            let opened = logic([1], &[SURF]);
+            let cave = [hint("Cave")];
+            let v = |goal: CaughtUp| alice(LogicView::CaughtUp(goal), &cave);
+            assert_eq!(run.after(0, &v(picked(HALL, true, &opened))), []);
+            if lag {
+                assert_eq!(run.after(500, &alice(LogicView::Behind, &cave)), []);
+            }
+            let body = "No longer stuck\nSurf → 1 new check\n\
+                        New hint: Alice's Potion is at Cave in Bob's world";
+            assert_eq!(
+                run.settle(&v(picked(98, true, &opened))),
+                [alices(body)],
+                "lag: {lag}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_picked_goal_that_comes_into_logic_later_is_reported() {
+        let l = logic([1], &[]);
+        for before in [l.clone(), picked(HALL, true, &l)] {
+            for wait in [250, 60_000] {
+                let mut run = run_from(&before);
+                assert_eq!(run.after(0, &at(&picked(98, false, &l))), []);
+                assert_eq!(run.after(wait, &at(&picked(98, false, &l))), []);
+                let notes = run.settle(&at(&picked(98, true, &l)));
+                assert!(is_goal_line(&notes), "{wait} ms after the pick: {notes:?}");
+            }
+        }
+    }
+
+    /// `views`, the slot `name` silenced.
+    fn mute<const N: usize>(name: &str, mut views: [SlotView; N]) -> [SlotView; N] {
+        views.iter_mut().find(|v| v.name == name).unwrap().muted = true;
+        views
+    }
+
+    #[test]
+    fn a_muted_slot_gives_no_note_and_unmuting_it_shows_nothing_of_it() {
+        let both = |l: CaughtUp, hints: &[HintRow]| {
+            let [alice] = alice(LogicView::CaughtUp(l), hints);
+            let bob = SlotView {
+                name: "Bob".into(),
+                ..alice.clone()
+            };
+            [alice, bob]
+        };
+        let mut run = Run::new(Locale::En);
+        let before = with_goal(false, logic([], &[]));
+        assert_eq!(run.settle(&mute("Alice", both(before, &[]))), []);
+        let cave = [hint("Cave")];
+        let after = both(with_goal(true, logic([1, 2], &[SURF])), &cave);
+        let [note] = &run.settle(&mute("Alice", after.clone()))[..] else {
+            panic!("not one note");
+        };
+        assert_eq!((note.title.as_str(), note.body.lines().count()), ("Bob", 4));
+        assert_eq!(run.settle(&after), [], "unmuted");
+
+        let mut next = after;
+        next[0].logic = LogicView::CaughtUp(with_goal(true, logic([1, 2, 3], &[SURF, CUT])));
+        assert_eq!(run.settle(&next), [alices("Cut → 1 new check")]);
+    }
+
+    #[test]
+    fn muting_a_slot_drops_what_is_pending() {
+        let mut run = run_from(&logic([1], &[]));
+        let l = LogicView::CaughtUp(logic([1, 2], &[SURF]));
+        let v = alice(l, &[hint("Cave")]);
+        assert_eq!(run.after(0, &v), []);
+        assert_eq!(run.settle(&mute("Alice", v.clone())), []);
+        assert_eq!(run.settle(&v), []);
+    }
+
+    #[test]
+    fn unmuting_before_the_quiet_window_ends_shows_nothing_from_before() {
+        let mut run = run_from(&logic([1], &[]));
+        let cave = [hint("Cave")];
+        let v = |l| alice(LogicView::CaughtUp(l), &cave);
+        let surf = v(logic([1, 2], &[SURF]));
+        assert_eq!(run.after(0, &mute("Alice", surf.clone())), []);
+        assert_eq!(run.after(500, &surf), []);
+        // What comes right after is news.
+        assert_eq!(
+            run.settle(&v(logic([1, 2, 3], &[SURF, CUT]))),
+            [alices("Cut → 1 new check")]
+        );
+    }
+
+    #[test]
+    fn unmuting_a_slot_that_is_behind_shows_nothing_from_before() {
+        let after = |epoch| CaughtUp {
+            epoch,
+            ..logic([1, 2], &[SURF])
+        };
+        for epoch in [1, 2] {
+            // The change is not evaluated yet, or was made while offline.
+            let mut run = run_from(&logic([], &[]));
+            assert_eq!(run.after(0, &mute("Alice", behind())), []);
+            assert_eq!(run.after(500, &behind()), []);
+            assert_eq!(run.settle(&at(&after(epoch))), [], "connection {epoch}");
+            let mut l = after(epoch);
+            l.in_logic.insert(3);
+            assert_eq!(run.settle(&at(&l)), [alices("1 new check")]);
+        }
+        // Unmuted during the replay.
+        let mut run = run_from(&logic([], &[]));
+        assert_eq!(run.after(0, &mute("Alice", behind())), []);
+        assert_eq!(run.after(500, &mute("Alice", at(&after(2)))), []);
+        assert_eq!(run.settle(&at(&after(2))), []);
+    }
+
+    #[test]
+    fn a_muted_slots_own_goal_is_left_out_of_the_shared_note() {
+        let goals = |alice, bob| {
+            let v: [SlotView; 2] = (views(&[("Alice", Some(alice)), ("Bob", Some(bob))]))
+                .try_into()
+                .unwrap();
+            v
+        };
+        // Muted all along, or once its goal is pending.
+        for muted_first in [true, false] {
+            let mut run = Run::new(Locale::En);
+            assert_eq!(run.settle(&mute("Alice", goals(20, 20))), []);
+            if !muted_first {
+                assert_eq!(run.after(0, &goals(20, 20)), []);
+                assert_eq!(run.after(0, &goals(30, 20)), []);
+            }
+            let reached = mute("Alice", goals(30, 30));
+            assert_eq!(run.settle(&reached), [goal_note("Bob")]);
+            assert_eq!(run.settle(&goals(30, 30)), [], "unmuted");
+        }
+        // Alone, and unmuted before the note was due.
+        let mut run = Run::new(Locale::En);
+        assert_eq!(run.settle(&goals(20, 20)), []);
+        assert_eq!(run.after(0, &mute("Alice", goals(30, 20))), []);
+        assert_eq!(run.settle(&goals(30, 20)), []);
     }
 
     #[test]

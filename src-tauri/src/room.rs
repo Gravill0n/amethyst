@@ -26,7 +26,7 @@ use crate::pack::items::Action;
 use crate::pack::rules::AccessibilityLevel;
 use crate::packui::{PackState, PackUi};
 use crate::rooms::{ProbeSlot, Room, RoomId};
-use crate::slots::PackChoice;
+use crate::slots::{PackChoice, SlotPrefs};
 use crate::webtracker::{self, WebTracker};
 
 /// Concurrent handshakes per room.
@@ -180,6 +180,8 @@ pub const CLIENT_GOAL: i64 = 30;
 pub struct SlotView {
     pub name: String,
     pub mine: bool,
+    /// Whether you silenced the slot. Never for the others'.
+    pub muted: bool,
     /// See [`SlotRow::goal_status`].
     pub goal_status: Option<i64>,
     /// Your slot's hints; None until its first list is read, and for the others'.
@@ -339,6 +341,17 @@ pub struct MissingLocation {
     pub level: Option<AccessibilityLevel>,
 }
 
+/// A slot's goal, for its page.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GoalDetail {
+    /// The location's name.
+    pub location: String,
+    /// Whether you picked it, even if it is the known one.
+    pub picked: bool,
+    /// See [`MissingLocation::level`].
+    pub level: Option<AccessibilityLevel>,
+}
+
 /// Pack errors a [`SlotDetail`] carries at most.
 const DETAIL_ERRORS: usize = 20;
 
@@ -350,6 +363,10 @@ pub struct SlotDetail {
     pub logic: SlotLogic,
     pub pack: Option<PackRef>,
     pub choice: SlotChoice,
+    /// See [`SlotPrefs::muted`].
+    pub muted: bool,
+    /// Your pick, else the known goal; null with neither.
+    pub goal: Option<GoalDetail>,
     /// The folders searched for packs.
     pub pack_dirs: Vec<String>,
     /// The pack's first errors.
@@ -440,7 +457,7 @@ pub struct RoomRunner {
     hosted: bool,
     shared: Shared,
     changed: watch::Receiver<()>,
-    /// Pings `changed` for runner-level changes ([`Self::set_notice`]).
+    /// Pings `changed` for runner-level changes ([`Self::set_notice`], [`Self::set_slot_prefs`]).
     ping: watch::Sender<()>,
     /// Name of the slot with the text connection.
     chat_slot: Option<String>,
@@ -455,6 +472,8 @@ pub struct RoomRunner {
     /// Set after [`POLL_FAILURES`] failed tracker polls in a row, cleared by the next success.
     tracker_down: Arc<AtomicBool>,
     notice: Mutex<Option<RoomNotice>>,
+    /// By slot name; a slot without an entry has the defaults.
+    prefs: Mutex<BTreeMap<String, SlotPrefs>>,
     tasks: Vec<JoinHandle<()>>,
 }
 
@@ -598,6 +617,7 @@ impl RoomRunner {
             chat,
             tracker_down,
             notice: Mutex::new(None),
+            prefs: Mutex::default(),
             tasks,
         }
     }
@@ -606,6 +626,18 @@ impl RoomRunner {
     pub fn set_notice(&self, notice: RoomNotice) {
         *self.notice.lock().unwrap() = Some(notice);
         self.ping.send_replace(());
+    }
+
+    /// Applies `prefs` to your slot `name` from now on, without a reconnect. Pings
+    /// [`Self::subscribe`], like [`Self::set_notice`].
+    pub fn set_slot_prefs(&self, name: &str, prefs: SlotPrefs) {
+        self.prefs.lock().unwrap().insert(name.to_owned(), prefs);
+        self.ping.send_replace(());
+    }
+
+    fn slot_prefs(&self, name: &str) -> SlotPrefs {
+        let prefs = self.prefs.lock().unwrap();
+        prefs.get(name).copied().unwrap_or_default()
     }
 
     pub fn seed_name(&self) -> &str {
@@ -798,6 +830,7 @@ impl RoomRunner {
                 SlotView {
                     name: s.name.clone(),
                     mine: *mine,
+                    muted: *mine && self.slot_prefs(&s.name).muted,
                     goal_status: st.and_then(|st| st.goal_status),
                     hints: st
                         .filter(|st| *mine && st.hints_read)
@@ -850,6 +883,11 @@ impl RoomRunner {
         }
     }
 
+    /// The location of your slot `name`'s goal: your pick, else the known one.
+    fn goal(&self, name: &str, st: &SlotStatus) -> Option<i64> {
+        self.slot_prefs(name).goal.or(st.goal)
+    }
+
     /// Your slot `name`'s logic for [`Self::views`].
     fn logic_view(&self, name: &str, st: &SlotStatus) -> LogicView {
         let logic = self.logic(name, st);
@@ -873,7 +911,7 @@ impl RoomRunner {
             checked: st.checked,
             manual: seen.manual,
             stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
-            goal: st.goal.map(|location| Goal {
+            goal: self.goal(name, st).map(|location| Goal {
                 location,
                 in_logic: report.location_levels.get(&location)
                     == Some(&AccessibilityLevel::Normal),
@@ -905,13 +943,15 @@ impl RoomRunner {
             *items.entry(st.names.item_name(id)).or_default() += 1;
         }
         let levels = st.logic.as_ref().map(|r| &r.location_levels);
+        let level = |id| levels.and_then(|l| l.get(&id)).copied();
+        let prefs = self.slot_prefs(name);
         let mut missing: Vec<MissingLocation> = st
             .missing
             .iter()
             .map(|&id| MissingLocation {
                 id,
                 name: st.names.location_name(id),
-                level: levels.and_then(|l| l.get(&id)).copied(),
+                level: level(id),
             })
             .collect();
         missing.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
@@ -921,6 +961,12 @@ impl RoomRunner {
             logic: self.logic(name, &st),
             pack: self.packs.get(name).cloned(),
             choice,
+            muted: prefs.muted,
+            goal: self.goal(name, &st).map(|id| GoalDetail {
+                location: st.names.location_name(id),
+                picked: prefs.goal.is_some(),
+                level: level(id),
+            }),
             pack_dirs,
             errors: st
                 .logic
@@ -1627,6 +1673,27 @@ pub(crate) mod tests {
             assert_eq!(l.goal, Some(Goal { location, in_logic }));
         }
 
+        // Your pick replaces the known goal, until you clear it.
+        let known = SlotStatus {
+            goal: Some(4),
+            ..caught_up.clone()
+        };
+        for (pick, location, in_logic) in [
+            (Some(3), 3, true),
+            (Some(9), 9, false),
+            (Option::None, 4, false),
+        ] {
+            let prefs = SlotPrefs {
+                goal: pick,
+                ..Default::default()
+            };
+            runner.set_slot_prefs("P1", prefs);
+            let LogicView::CaughtUp(l) = view(&known) else {
+                panic!("not caught up");
+            };
+            assert_eq!(l.goal, Some(Goal { location, in_logic }), "{pick:?}");
+        }
+
         let reconnecting = ConnState::Reconnecting {
             attempt: 0,
             retry_at: 0,
@@ -2314,6 +2381,30 @@ pub(crate) mod tests {
         assert_eq!(d.pack, Some(mini));
         assert_eq!(d.errors.len(), 20);
         assert_eq!(d.errors[19], "19");
+
+        // Its goal: none, the known one, your pick (location 5 has no level), and the known one again
+        // once the pick is cleared.
+        assert_eq!((d.muted, d.goal), (false, None));
+        let goal = |known, muted, pick| {
+            runner.shared.lock().unwrap().get_mut("P1").unwrap().goal = known;
+            runner.set_slot_prefs("P1", SlotPrefs { muted, goal: pick });
+            let d = detail(&runner).unwrap();
+            assert_eq!(d.muted, muted);
+            d.goal.map(|g| (g.location, g.picked, g.level))
+        };
+        let normal = Some(AccessibilityLevel::Normal);
+        let route = |picked| Some(("Route 103".to_owned(), picked, normal));
+        let cave = Some(("Cave".to_owned(), true, Some(AccessibilityLevel::Cleared)));
+        assert_eq!(goal(Some(3), false, None), route(false));
+        assert_eq!(goal(Some(3), true, Some(4)), cave);
+        assert_eq!(goal(None, false, Some(4)), cave);
+        assert_eq!(goal(Some(3), false, Some(3)), route(true), "the same one");
+        assert_eq!(
+            goal(Some(3), false, Some(5)).map(|(_, picked, level)| (picked, level)),
+            Some((true, None)),
+            "no level"
+        );
+        assert_eq!(goal(Some(3), false, None), route(false), "cleared");
     }
 
     #[tokio::test]
@@ -2776,6 +2867,33 @@ pub(crate) mod tests {
         assert_eq!(runner.server(), "h:1");
     }
 
+    #[tokio::test]
+    async fn set_slot_prefs_mutes_your_slot_and_pings_subscribers() {
+        let runner = RoomRunner::start(
+            &room("ws://127.0.0.1:1", &["P1", "P2"]),
+            "",
+            &cache_dir("prefs"),
+            Default::default(),
+        );
+        runner.stop();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let muted = || -> Vec<bool> { runner.views().iter().map(|v| v.muted).collect() };
+        assert_eq!(muted(), [false; 5]);
+        let mut changed = runner.subscribe();
+        changed.borrow_and_update();
+        let mute = |muted| SlotPrefs {
+            muted,
+            ..Default::default()
+        };
+        runner.set_slot_prefs("P1", mute(true));
+        assert!(changed.has_changed().unwrap());
+        // P3 is not yours.
+        runner.set_slot_prefs("P3", mute(true));
+        assert_eq!(muted(), [true, false, false, false, false]);
+        runner.set_slot_prefs("P1", mute(false));
+        assert_eq!(muted(), [false; 5]);
+    }
+
     #[test]
     fn stuck_is_a_ready_pack_with_nothing_in_logic_and_work_left() {
         let ready = |in_logic| SlotLogic::Ready {
@@ -2965,6 +3083,12 @@ pub(crate) mod tests {
                 uid: "u".into(),
                 variant: "ap".into(),
             },
+            muted: true,
+            goal: Some(GoalDetail {
+                location: "Cave".into(),
+                picked: true,
+                level: None,
+            }),
             pack_dirs: vec!["/packs".into()],
             errors: vec!["e".into()],
             items: vec![ItemCount {
@@ -2989,6 +3113,7 @@ pub(crate) mod tests {
             json!({"name": "P1", "game": "G", "logic": {"kind": "NoPack", "detail": {"errors": 1}},
                 "pack": {"uid": "u", "name": "Mini", "version": "1.0", "variant": "ap"},
                 "choice": {"kind": "Pack", "detail": {"uid": "u", "variant": "ap"}},
+                "muted": true, "goal": {"location": "Cave", "picked": true, "level": null},
                 "pack_dirs": ["/packs"], "errors": ["e"],
                 "items": [{"name": "Potion", "count": 2}],
                 "missing": [{"id": 3, "name": "Cave", "level": "SequenceBreak"},
@@ -3007,11 +3132,14 @@ pub(crate) mod tests {
         }
         let packless = SlotDetail {
             pack: None,
+            goal: None,
             ..detail.clone()
         };
         let v = serde_json::to_value(&packless).unwrap();
-        assert!(v.as_object().unwrap().contains_key("pack"));
-        assert_eq!(v["pack"], Value::Null);
+        for key in ["pack", "goal"] {
+            assert!(v.as_object().unwrap().contains_key(key), "{key}");
+            assert_eq!(v[key], Value::Null, "{key}");
+        }
         for (choice, want) in [
             (PackChoice::Auto, json!({"kind": "Auto"})),
             (PackChoice::None, json!({"kind": "None"})),
