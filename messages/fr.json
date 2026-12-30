@@ -240,5 +240,9 @@
 	"hints_request_unknown_location": "Choisissez un lieu dans la liste : ce nom n'existe pas dans le jeu de l'emplacement.",
 	"notify_goal_reached": "Objectif atteint",
 	"notify_hint_one": "Nouvel indice : {item} pour {receiving}, chez {finding} (lieu : {location})",
-	"notify_hint_many": "{count} nouveaux indices"
+	"notify_hint_many": "{count} nouveaux indices",
+	"notify_unstuck": "N'est plus bloqué",
+	"notify_checks_one": "1 nouvelle vérification",
+	"notify_checks_many": "{count} nouvelles vérifications",
+	"notify_items": "{count} objets"
 }

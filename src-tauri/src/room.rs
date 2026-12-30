@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::ap::datapackage::GameNames;
 use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
@@ -183,6 +184,9 @@ pub struct SlotView {
     pub goal_status: Option<i64>,
     /// Your slot's hints; None until its first list is read, and for the others'.
     pub hints: Option<Arc<Vec<HintRow>>>,
+    /// Names the ids of [`CaughtUp::items`]. Empty until your slot first connects, and for the
+    /// others'.
+    pub names: GameNames,
     pub logic: LogicView,
 }
 
@@ -194,17 +198,24 @@ pub enum LogicView {
     /// Not connected, or the latest report doesn't cover this connection's items and the pack's
     /// data-storage reads yet.
     Behind,
-    CaughtUp {
-        /// Missing locations in logic: [`SlotLogic::Ready`]'s `in_logic` is its size.
-        in_logic: BTreeSet<i64>,
-        /// See [`SlotStatus::items`].
-        items: Arc<Vec<i64>>,
-        checked: usize,
-        /// See [`logic::Seen::manual`].
-        manual: u64,
-        /// See [`is_stuck`].
-        stuck: bool,
-    },
+    CaughtUp(CaughtUp),
+}
+
+/// The state a caught-up report describes. Right after a reconnect it may still be missing items:
+/// a report can fall between two of the replay's.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaughtUp {
+    /// See [`SlotStatus::epoch`].
+    pub epoch: u64,
+    /// Missing locations in logic: [`SlotLogic::Ready`]'s `in_logic` is its size.
+    pub in_logic: BTreeSet<i64>,
+    /// See [`SlotStatus::items`].
+    pub items: Arc<Vec<i64>>,
+    pub checked: usize,
+    /// See [`logic::Seen::manual`].
+    pub manual: u64,
+    /// See [`is_stuck`].
+    pub stuck: bool,
 }
 
 /// The locations of `missing` whose best section level is `Normal`.
@@ -780,6 +791,10 @@ impl RoomRunner {
                     hints: st
                         .filter(|st| *mine && st.hints_read)
                         .map(|st| st.hints.clone()),
+                    names: st
+                        .filter(|_| *mine)
+                        .map(|st| st.names.clone())
+                        .unwrap_or_default(),
                     logic: st
                         .filter(|_| *mine)
                         .map_or(LogicView::Unavailable, |st| self.logic_view(&s.name, st)),
@@ -840,13 +855,14 @@ impl RoomRunner {
         {
             return LogicView::Behind;
         }
-        LogicView::CaughtUp {
+        LogicView::CaughtUp(CaughtUp {
+            epoch: st.epoch,
             in_logic: in_logic(&st.missing, &report.location_levels).collect(),
             items: st.items.clone(),
             checked: st.checked,
             manual: seen.manual,
             stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
-        }
+        })
     }
 
     /// Your slot `name`'s page; None for the others' slots. `choice` and `pack_dirs` come from
@@ -1074,6 +1090,7 @@ impl Drop for RoomRunner {
 pub(crate) mod tests {
     use super::*;
     use crate::ap::slot::tests::{data_package, room_info};
+    use crate::notify::{Locale, Notifier};
     use futures_util::{SinkExt, StreamExt};
     use serde_json::{Value, json};
     use std::time::{Duration, Instant};
@@ -1554,13 +1571,14 @@ pub(crate) mod tests {
             })
         };
 
-        let ready = LogicView::CaughtUp {
+        let ready = LogicView::CaughtUp(CaughtUp {
+            epoch: 2,
             in_logic: [3, 5].into(),
             items: Arc::new(vec![13, 20]),
             checked: 1,
             manual: 5,
             stuck: false,
-        };
+        });
         assert_eq!(view(&caught_up), ready);
         let Some(SlotLogic::Ready { in_logic, .. }) = runner.snapshot().slots[0].logic else {
             panic!("not ready");
@@ -1571,9 +1589,7 @@ pub(crate) mod tests {
             missing: Arc::new([4, 6].into()),
             ..caught_up.clone()
         };
-        assert!(
-            matches!(view(&stuck), LogicView::CaughtUp { in_logic, stuck: true, .. } if in_logic.is_empty())
-        );
+        assert!(matches!(view(&stuck), LogicView::CaughtUp(l) if l.stuck && l.in_logic.is_empty()));
 
         let reconnecting = ConnState::Reconnecting {
             attempt: 0,
@@ -1687,19 +1703,176 @@ pub(crate) mod tests {
         // up with 3 items and no key.
         wait_until(
             "P1 caught up",
-            || matches!(logic(), LogicView::CaughtUp { items, .. } if items.len() == 3),
+            || matches!(logic(), LogicView::CaughtUp(l) if l.items.len() == 3),
         )
         .await;
         assert_eq!(
             logic(),
-            LogicView::CaughtUp {
+            LogicView::CaughtUp(CaughtUp {
+                epoch: 1,
                 in_logic: [3].into(),
                 items: Arc::new(vec![13, 13, 20]),
                 checked: 2,
                 manual: 0,
                 stuck: false,
-            }
+            })
         );
+        runner.stop();
+    }
+
+    type ServerWs = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+    async fn send(ws: &mut ServerWs, packets: Value) {
+        ws.send(Message::text(packets.to_string())).await.unwrap();
+    }
+
+    /// The next packet the client sends for which `ok`; the ones before it get no answer.
+    async fn next_packet(ws: &mut ServerWs, ok: impl Fn(&Value) -> bool) -> Value {
+        let read = async {
+            loop {
+                let Some(Ok(Message::Text(t))) = ws.next().await else {
+                    panic!("closed");
+                };
+                let packets: Vec<Value> = serde_json::from_str(t.as_str()).unwrap();
+                if let Some(p) = packets.into_iter().find(&ok) {
+                    return p;
+                }
+            }
+        };
+        (tokio::time::timeout(Duration::from_secs(5), read).await).expect("a packet")
+    }
+
+    fn received(index: usize, items: &[i64]) -> Value {
+        let items: Vec<_> = items
+            .iter()
+            .map(|i| json!({"item": i, "location": 9, "player": 1}))
+            .collect();
+        json!({"cmd": "ReceivedItems", "index": index, "items": items})
+    }
+
+    /// Takes P1's next connection, with these items, up to its pack's `Get` of "events", which is
+    /// left unanswered.
+    async fn connect_p1(listener: &TcpListener, items: &[i64]) -> ServerWs {
+        let accept = tokio::time::timeout(Duration::from_secs(5), listener.accept());
+        let (stream, _) = accept.await.expect("P1 connects").unwrap();
+        let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+        send(&mut ws, json!([room_info()])).await;
+        let asked = |p: &Value| p["cmd"] == "GetDataPackage" || p["cmd"] == "Connect";
+        // Cached after the first connection.
+        while next_packet(&mut ws, asked).await["cmd"] == "GetDataPackage" {
+            send(&mut ws, json!([data_package()])).await;
+        }
+        let connected = json!({"cmd": "Connected", "team": 0, "slot": 1, "players": players(),
+            "checked_locations": [1, 2], "missing_locations": [3, 4, 5, 6],
+            "slot_info": slot_info()});
+        send(&mut ws, json!([connected, received(0, items)])).await;
+        next_packet(&mut ws, |p| *p == json!({"cmd": "Get", "keys": ["events"]})).await;
+        ws
+    }
+
+    /// The notes for `runner` now, then once nothing changed for 2 s (on `now`, a made-up clock).
+    fn notes(notifier: &mut Notifier, now: &mut Instant, runner: &RoomRunner) -> Vec<String> {
+        let mut bodies = Vec::new();
+        for ms in [1, 2000] {
+            *now += Duration::from_millis(ms);
+            let notes = notifier.update(*now, Locale::En, &runner.views());
+            bodies.extend(notes.into_iter().map(|n| n.body));
+        }
+        bodies
+    }
+
+    /// The pack reads "events" in its Clear handler. The answer opens 3, a Badge opens 4 and 5,
+    /// and a second Badge opens 6.
+    #[tokio::test]
+    async fn a_runners_new_checks_give_notes_and_its_reconnects_none() {
+        let pack = crate::engine::temp_pack(
+            "new-checks",
+            r#"Tracker:AddItems("items.json")
+            Tracker:AddLocations("locations.json")
+            LOCATION_MAPPING = { [3] = "@Cave/A", [4] = "@Cave/B", [5] = "@Cave/C", [6] = "@Cave/D" }
+            local function item(code) return Tracker:FindObjectForCode(code) end
+            Archipelago:AddClearHandler("t", function()
+                item("key").Active = false
+                item("badge").AcquiredCount = 0
+                Archipelago:Get({ "events" })
+            end)
+            Archipelago:AddRetrievedHandler("t", function(key)
+                if key == "events" then item("key").Active = true end
+            end)
+            Archipelago:AddItemHandler("t", function(_, id)
+                if id == 20 then item("badge").AcquiredCount = item("badge").AcquiredCount + 1 end
+            end)"#,
+        );
+        let dir = std::env::temp_dir().join(format!(
+            "amethyst-temp-pack-new-checks-{}",
+            std::process::id()
+        ));
+        std::fs::write(
+            dir.join("items.json"),
+            r#"[{"name": "Key", "type": "toggle", "codes": "key"},
+                {"name": "Badge", "type": "consumable", "codes": "badge"}]"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("locations.json"),
+            r#"[{"name": "Cave", "sections": [
+                {"name": "A", "access_rules": ["key"]},
+                {"name": "B", "access_rules": ["badge"]},
+                {"name": "C", "access_rules": ["badge"]},
+                {"name": "D", "access_rules": ["badge:2"]}]}]"#,
+        )
+        .unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut room = room(&format!("ws://{}", listener.local_addr().unwrap()), &["P1"]);
+        room.slots.truncate(1);
+        let runner = RoomRunner::start_with(
+            &room,
+            "",
+            &cache_dir("new-checks"),
+            [("P1".to_owned(), pack.into())].into(),
+            POLL,
+            |_| Duration::ZERO,
+        );
+        let logic = || runner.views().swap_remove(0).logic;
+        let caught_up = async |epoch: u64, items: usize| {
+            wait_until(
+                "caught up",
+                || matches!(logic(), LogicView::CaughtUp(l) if l.epoch == epoch && l.items.len() == items),
+            )
+            .await;
+        };
+        let events = json!([{"cmd": "Retrieved", "keys": {"events": 1}}]);
+        let (mut notifier, mut now) = (Notifier::default(), Instant::now());
+        let mut notes = || notes(&mut notifier, &mut now, &runner);
+        let nothing: [&str; 0] = [];
+
+        // The first connection, answered late.
+        let mut ws = connect_p1(&listener, &[13]).await;
+        assert_eq!(logic(), LogicView::Behind);
+        assert_eq!(notes(), nothing);
+        send(&mut ws, events.clone()).await;
+        caught_up(1, 1).await;
+        assert_eq!(notes(), nothing);
+
+        send(&mut ws, json!([received(1, &[20])])).await;
+        caught_up(1, 2).await;
+        assert_eq!(notes(), ["Badge → 2 new checks"]);
+
+        // A dropped connection, then the same state again.
+        drop(ws);
+        let mut ws = connect_p1(&listener, &[13, 20]).await;
+        assert_eq!(notes(), nothing);
+        send(&mut ws, events.clone()).await;
+        caught_up(2, 2).await;
+        assert_eq!(notes(), nothing);
+
+        // Another one, with a Badge received meanwhile.
+        drop(ws);
+        let mut ws = connect_p1(&listener, &[13, 20, 20]).await;
+        assert_eq!(notes(), nothing);
+        send(&mut ws, events).await;
+        caught_up(3, 3).await;
+        assert_eq!(notes(), ["Badge → 1 new check"]);
         runner.stop();
     }
 
