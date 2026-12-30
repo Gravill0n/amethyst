@@ -185,7 +185,8 @@ export const SlotDetail = z.object({
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
 	/** The location that is its goal: your pick, else the known one; null with neither. `location` is
-	 * "Unknown" for a pick until the slot connects; `level` is null without a pack level for it. */
+	 * "Unknown" for a pick until the slot connects; `level` is what the pack's rules give it, checked or
+	 * not (never "Cleared"), and null without a pack level for it. */
 	goal: z
 		.object({
 			location: z.string(),

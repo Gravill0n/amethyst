@@ -96,12 +96,18 @@ pub struct Seen {
     pub overrides: Arc<Overrides>,
 }
 
+/// Levels by AP location id.
+pub type Levels = BTreeMap<i64, AccessibilityLevel>;
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct LogicReport {
     pub state: LogicState,
     /// AP location id → best level among its `LOCATION_MAPPING` sections (ids whose codes
     /// resolve no section are left out).
-    pub location_levels: Arc<BTreeMap<i64, AccessibilityLevel>>,
+    pub location_levels: Arc<Levels>,
+    /// See [`Self::rule_level`]: of the locations at `Cleared` only, since it is the level above
+    /// for the others.
+    pub cleared_rule_levels: Arc<Levels>,
     /// The first [`crate::lua::MAX_ERRORS`] distinct pack errors.
     pub errors: Arc<[String]>,
     /// How many pack errors were reported in all, repeats included.
@@ -117,12 +123,20 @@ impl LogicReport {
         LogicReport {
             state,
             location_levels: Arc::default(),
+            cleared_rule_levels: Arc::default(),
             errors: Arc::default(),
             error_total: 0,
             ui: None,
             pack_state: None,
             seen: Seen::default(),
         }
+    }
+
+    /// The best level the access rules give location `id`'s sections, checked or not: never
+    /// `Cleared`. None where `location_levels` has none.
+    pub fn rule_level(&self, id: i64) -> Option<AccessibilityLevel> {
+        let levels = [&self.cleared_rule_levels, &self.location_levels];
+        levels.iter().find_map(|l| l.get(&id)).copied()
     }
 }
 
@@ -430,17 +444,18 @@ impl Worker {
 }
 
 fn report(engine: &PackEngine) -> LogicReport {
-    let (state, levels) = match location_levels(engine) {
-        Ok(levels) if levels.is_empty() => (LogicState::NoPack, levels),
+    let (state, (levels, cleared_rules)) = match location_levels(engine) {
+        Ok(levels) if levels.0.is_empty() => (LogicState::NoPack, levels),
         Ok(levels) => (LogicState::Ready, levels),
         Err(e) => (
             LogicState::Failed(format!("reading LOCATION_MAPPING: {e}")),
-            BTreeMap::new(),
+            Default::default(),
         ),
     };
     LogicReport {
         state,
         location_levels: Arc::new(levels),
+        cleared_rule_levels: Arc::new(cleared_rules),
         errors: engine.errors().into(),
         error_total: engine.error_count(),
         ui: None,
@@ -449,20 +464,22 @@ fn report(engine: &PackEngine) -> LogicReport {
     }
 }
 
-/// Each `LOCATION_MAPPING` id's best section level, as of the last evaluation.
-pub fn location_levels(engine: &PackEngine) -> mlua::Result<BTreeMap<i64, AccessibilityLevel>> {
-    let mapping = engine.location_mapping()?.unwrap_or_default();
-    Ok(mapping
-        .into_iter()
-        .filter_map(|(id, codes)| {
-            let best = codes
-                .iter()
-                .filter_map(|c| engine.section_for_code(c))
-                .map(|s| s.level)
-                .max_by_key(|&l| l as i64)?;
-            Some((id, best))
-        })
-        .collect())
+/// Each `LOCATION_MAPPING` id's best section level, as of the last evaluation, and the best rule
+/// level of those at `Cleared` (see [`LogicReport`]).
+pub fn location_levels(engine: &PackEngine) -> mlua::Result<(Levels, Levels)> {
+    let (mut levels, mut cleared_rules) = (Levels::new(), Levels::new());
+    for (id, codes) in engine.location_mapping()?.unwrap_or_default() {
+        let sections = codes.iter().filter_map(|c| engine.section_for_code(c));
+        let best = sections
+            .map(|s| (s.level, s.reach))
+            .reduce(|a, b| (a.0.max(b.0), a.1.max(b.1)));
+        let Some((level, reach)) = best else { continue };
+        levels.insert(id, level);
+        if level == AccessibilityLevel::Cleared {
+            cleared_rules.insert(id, reach);
+        }
+    }
+    Ok((levels, cleared_rules))
 }
 
 #[cfg(test)]
@@ -655,6 +672,43 @@ mod tests {
         assert!(r.location_levels.is_empty());
         assert_eq!(r.errors.len(), 2, "init.lua's: {:?}", r.errors);
         assert_eq!(r.error_total, 2);
+    }
+
+    /// A location checked for you (`collect`) can still be out of reach.
+    #[test]
+    fn a_checked_location_keeps_the_level_its_rules_give() {
+        use AccessibilityLevel::{Cleared, None as Out, Normal};
+        let engine = PackEngine::load(minipack()).unwrap();
+        let run = |lua: &str| {
+            engine.lua().load(lua).exec().unwrap();
+            engine.settle();
+            report(&engine)
+        };
+        // Str and Arr need `sword`, Pot nothing. 3 is half checked; 4 has no section.
+        let r = run(r#"
+            LOCATION_MAPPING = {
+                [1] = "@Forms/Str/S",
+                [2] = "@Forms/Arr/S",
+                [3] = { "@Forms/Str/S", "@Map/Hut/Pot" },
+                [4] = "@Nowhere/Chest",
+            }
+            Tracker:FindObjectForCode("sword").Active = false
+            Tracker:FindObjectForCode("@Forms/Str/S").AvailableChestCount = 0"#);
+        let levels = [(1, Cleared), (2, Out), (3, Cleared)];
+        assert_eq!(*r.location_levels, levels.into());
+        let rules = |r: &LogicReport| [1, 2, 3, 4].map(|id| r.rule_level(id));
+        assert_eq!(rules(&r), [Some(Out), Some(Out), Some(Normal), None]);
+        assert_eq!(
+            r.cleared_rule_levels.keys().collect::<Vec<_>>(),
+            [&1, &3],
+            "only where it differs"
+        );
+
+        let r = run(r#"Tracker:FindObjectForCode("sword").Active = true"#);
+        let levels = [(1, Cleared), (2, Normal), (3, Cleared)];
+        assert_eq!(*r.location_levels, levels.into());
+        let normal = Some(Normal);
+        assert_eq!(rules(&r), [normal, normal, normal, None]);
     }
 
     /// Drops `h` on another thread; panics unless that returns within a second.
@@ -1178,7 +1232,7 @@ mod tests {
         let reference = PackEngine::load(Pack::open(&dir).unwrap()).unwrap();
         crate::dump::replay(&reference, &frames, &dp, &cache).unwrap();
         reference.settle();
-        let want = location_levels(&reference).unwrap();
+        let (want, _) = location_levels(&reference).unwrap();
         assert!(!want.is_empty());
 
         let (tx, mut rx) = unbounded_channel();

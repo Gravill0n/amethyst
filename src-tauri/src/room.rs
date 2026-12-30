@@ -239,8 +239,8 @@ pub struct PackId {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Goal {
     pub location: i64,
-    /// Whether the pack's level for it is `Normal`, even when the slot doesn't contain it. False
-    /// once it is cleared, and without a level.
+    /// Whether the pack's rules put it at `Normal` ([`logic::LogicReport::rule_level`]), even when
+    /// it is checked or the slot doesn't contain it. False without a level.
     pub in_logic: bool,
 }
 
@@ -361,7 +361,7 @@ pub struct GoalDetail {
     pub location: String,
     /// Whether you picked it, even if it is the known one.
     pub picked: bool,
-    /// See [`MissingLocation::level`].
+    /// See [`logic::LogicReport::rule_level`]: like [`MissingLocation::level`], but never `Cleared`.
     pub level: Option<AccessibilityLevel>,
 }
 
@@ -932,8 +932,7 @@ impl RoomRunner {
             stuck: is_stuck(Some(&logic), st.goal_status, st.checked, st.total),
             goal: self.goal(name, st).map(|location| Goal {
                 location,
-                in_logic: report.location_levels.get(&location)
-                    == Some(&AccessibilityLevel::Normal),
+                in_logic: report.rule_level(location) == Some(AccessibilityLevel::Normal),
             }),
             pack: PackId {
                 uid: pack.uid.clone(),
@@ -990,7 +989,7 @@ impl RoomRunner {
             goal: self.goal(name, &st).map(|id| GoalDetail {
                 location: st.names.location_name(id),
                 picked: prefs.goal.is_some(),
-                level: level(id),
+                level: st.logic.as_ref().and_then(|r| r.rule_level(id)),
             }),
             pack_dirs,
             errors: st
@@ -1650,9 +1649,11 @@ pub(crate) mod tests {
                     (5, Normal),
                     (7, Normal),
                     (8, Cleared),
+                    (10, Cleared),
                 ]
                 .into(),
             ),
+            cleared_rule_levels: Arc::new([(8, Normal), (10, None)].into()),
             errors: Arc::default(),
             error_total: 0,
             ui: Option::None,
@@ -1710,8 +1711,16 @@ pub(crate) mod tests {
         };
         assert!(matches!(view(&stuck), LogicView::CaughtUp(l) if l.stuck && l.in_logic.is_empty()));
 
-        // 3 is missing and in logic, 7 is in logic but not in the slot, 8 is cleared, 9 has no level.
-        for (location, in_logic) in [(3, true), (7, true), (4, false), (8, false), (9, false)] {
+        // 3 is missing and in logic, 7 is in logic but not in the slot, 8 is checked and in logic,
+        // 10 is checked but out of logic, 9 has no level.
+        for (location, in_logic) in [
+            (3, true),
+            (7, true),
+            (4, false),
+            (8, true),
+            (10, false),
+            (9, false),
+        ] {
             let st = SlotStatus {
                 goal: Some(location),
                 ..caught_up.clone()
@@ -1720,6 +1729,35 @@ pub(crate) mod tests {
                 panic!("not caught up");
             };
             assert_eq!(l.goal, Some(Goal { location, in_logic }));
+            assert_eq!(l.in_logic, [3, 5].into(), "the goal changes nothing else");
+        }
+
+        // A goal that another player's `collect` checked comes into logic later: one line, once.
+        // Getting checked when it was in logic already is not news.
+        let checked_goal = |level| SlotStatus {
+            goal: Some(8),
+            logic: Some(logic::LogicReport {
+                cleared_rule_levels: Arc::new([(8, level)].into()),
+                ..report.clone()
+            }),
+            ..caught_up.clone()
+        };
+        let mut open = checked_goal(Normal);
+        let levels = &mut open.logic.as_mut().unwrap().location_levels;
+        Arc::make_mut(levels).insert(8, Normal);
+        for (before, body) in [
+            (checked_goal(None), &["Goal in logic: Unknown"][..]),
+            (open, &[]),
+        ] {
+            let (mut notifier, mut now) = (Notifier::default(), Instant::now());
+            let mut notes = |st: &SlotStatus| {
+                view(st);
+                notes(&mut notifier, &mut now, &runner)
+            };
+            let nothing: [&str; 0] = [];
+            assert_eq!(notes(&before), nothing);
+            assert_eq!(notes(&checked_goal(Normal)), body);
+            assert_eq!(notes(&checked_goal(Normal)), nothing, "reported once");
         }
 
         // Your pick replaces the known goal, until you clear it.
@@ -2095,6 +2133,7 @@ pub(crate) mod tests {
             p3.logic = Some(logic::LogicReport {
                 state: LogicState::Ready,
                 location_levels: Arc::new(levels.into()),
+                cleared_rule_levels: Arc::default(),
                 errors: Arc::default(),
                 error_total: 0,
                 ui: Option::None,
@@ -2410,6 +2449,7 @@ pub(crate) mod tests {
                     ]
                     .into(),
                 ),
+                cleared_rule_levels: Arc::new([(4, AccessibilityLevel::SequenceBreak)].into()),
                 errors: (0..25).map(|n| n.to_string()).collect(),
                 error_total: 1000,
                 ui: Option::None,
@@ -2437,8 +2477,8 @@ pub(crate) mod tests {
         assert_eq!(d.errors.len(), 20);
         assert_eq!(d.errors[19], "19");
 
-        // Its goal: none, the known one, your pick (location 5 has no level), and the known one again
-        // once the pick is cleared.
+        // Its goal: none, the known one, your pick (location 4 is checked: the level its rules give;
+        // 5 has no level), and the known one again once the pick is cleared.
         assert_eq!((d.muted, d.goal), (false, None));
         let goal = |known, muted, pick| {
             runner.shared.lock().unwrap().get_mut("P1").unwrap().goal = known;
@@ -2449,7 +2489,11 @@ pub(crate) mod tests {
         };
         let normal = Some(AccessibilityLevel::Normal);
         let route = |picked| Some(("Route 103".to_owned(), picked, normal));
-        let cave = Some(("Cave".to_owned(), true, Some(AccessibilityLevel::Cleared)));
+        let cave = Some((
+            "Cave".to_owned(),
+            true,
+            Some(AccessibilityLevel::SequenceBreak),
+        ));
         assert_eq!(goal(Some(3), false, None), route(false));
         assert_eq!(goal(Some(3), true, Some(4)), cave);
         assert_eq!(goal(None, false, Some(4)), cave);

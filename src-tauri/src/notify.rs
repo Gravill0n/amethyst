@@ -1533,8 +1533,7 @@ mod tests {
         let on = with_goal(true, logic([1], &[]));
         let mut run = run_from(&on);
         assert_eq!(run.settle(&at(&on)), [], "in logic at first connect");
-        // Checked, then the slot reconnects.
-        assert_eq!(run.settle(&at(&off)), [], "cleared");
+        assert_eq!(run.settle(&at(&off)), [], "out of logic again");
 
         let mut clicked = on.clone();
         clicked.manual = 1;
@@ -2625,7 +2624,7 @@ mod tests {
             let frames = read(&format!("{point}.jsonl"));
             crate::dump::replay(&engine, &frames, &read("datapackage.json"), "".as_ref()).unwrap();
             engine.settle();
-            let level = crate::logic::location_levels(&engine).unwrap()[&goal.unwrap()];
+            let level = crate::logic::location_levels(&engine).unwrap().0[&goal.unwrap()];
             assert_eq!(level == AccessibilityLevel::Normal, in_logic, "{point}");
         }
     }
