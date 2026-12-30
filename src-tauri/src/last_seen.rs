@@ -15,6 +15,10 @@ use crate::slots::component;
 
 const VERSION: u32 = 1;
 
+/// A server decides how much there is to save (hints, names), so a larger file is neither written nor
+/// read.
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// `B`: a [`RoomBaseline`], or a reference to one.
 #[derive(Serialize, Deserialize)]
 struct LastSeenFile<B> {
@@ -23,6 +27,13 @@ struct LastSeenFile<B> {
     team: i64,
     #[serde(flatten)]
     baseline: B,
+}
+
+fn check_size(bytes: u64) -> io::Result<()> {
+    if bytes > MAX_BYTES as u64 {
+        return Err(io::Error::other(format!("too large ({bytes} bytes)")));
+    }
+    Ok(())
 }
 
 /// Always directly in `last_seen`: `rooms.json` can be edited by hand, so the id is escaped.
@@ -36,7 +47,11 @@ fn path(config_dir: &Path, room_id: &str) -> PathBuf {
 /// logged, unless it is missing, and the next save replaces it.
 pub fn load(config_dir: &Path, room: &Room) -> Option<RoomBaseline> {
     let path = path(config_dir, &room.id);
-    let text = match fs::read_to_string(&path) {
+    let read = fs::metadata(&path).and_then(|file| {
+        check_size(file.len())?;
+        fs::read_to_string(&path)
+    });
+    let text = match read {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return None,
         Err(e) => {
@@ -56,7 +71,8 @@ pub fn load(config_dir: &Path, room: &Room) -> Option<RoomBaseline> {
     None
 }
 
-/// Saves `baseline` for `room` (atomic).
+/// Saves `baseline` for `room` (atomic). One over [`MAX_BYTES`] is refused, and the older file is
+/// removed: the next run would report again what was reported since.
 pub fn save(config_dir: &Path, room: &Room, baseline: &RoomBaseline) -> io::Result<()> {
     let file = LastSeenFile {
         version: VERSION,
@@ -65,6 +81,10 @@ pub fn save(config_dir: &Path, room: &Room, baseline: &RoomBaseline) -> io::Resu
         baseline,
     };
     let text = serde_json::to_string(&file).expect("LastSeenFile always serialises");
+    if let Err(e) = check_size(text.len() as u64) {
+        remove(config_dir, &room.id)?;
+        return Err(e);
+    }
     crate::write_atomic(&path(config_dir, &room.id), text.as_bytes())
 }
 
@@ -184,6 +204,40 @@ mod tests {
             remove(&dir, id).unwrap();
         }
         assert_eq!((files(&dir), files(&dir.join("last_seen"))), (1, 0));
+    }
+
+    #[test]
+    fn a_state_over_4_mib_is_refused_and_leaves_no_older_one() {
+        let dir = cache_dir("last-seen-large");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        let path = dir.join("last_seen/r1.json");
+        let of = |name: usize| -> RoomBaseline {
+            serde_json::from_value(json!({"goals": {"x".repeat(name): 20}, "slots": {}})).unwrap()
+        };
+        save(&dir, &room, &of(0)).unwrap();
+        let most = MAX_BYTES - fs::read(&path).unwrap().len();
+        save(&dir, &room, &of(most)).unwrap();
+        assert_eq!(fs::read(&path).unwrap().len(), MAX_BYTES);
+        assert_eq!(load(&dir, &room), Some(of(most)));
+
+        // The older state would be old news at the next launch.
+        save(&dir, &room, &of(most + 1)).unwrap_err();
+        assert!(!path.exists());
+        save(&dir, &room, &of(most + 1)).unwrap_err();
+        assert_eq!(load(&dir, &room), None);
+    }
+
+    #[test]
+    fn a_file_over_4_mib_is_not_read() {
+        let dir = cache_dir("last-seen-large-file");
+        let room = room("ws://127.0.0.1:1", &["P1"]);
+        save(&dir, &room, &baseline()).unwrap();
+        let path = dir.join("last_seen/r1.json");
+        let text = fs::read_to_string(&path).unwrap();
+        for (len, want) in [(MAX_BYTES, Some(baseline())), (MAX_BYTES + 1, None)] {
+            fs::write(&path, text.clone() + &" ".repeat(len - text.len())).unwrap();
+            assert_eq!(load(&dir, &room), want, "{len}");
+        }
     }
 
     #[test]

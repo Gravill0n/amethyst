@@ -51,6 +51,23 @@ pub struct AppState {
     pub last_seen: Mutex<HashMap<RoomId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
+impl AppState {
+    /// As the app starts: what is saved in `config_dir`, and nothing connected.
+    fn load(config_dir: PathBuf, cache_dir: PathBuf) -> AppState {
+        AppState {
+            cache_dir,
+            secrets: KeyringStore,
+            rooms: Mutex::new(rooms::load(&rooms_path(&config_dir))),
+            runner: Mutex::new(None),
+            port_checked: Mutex::default(),
+            locale: Mutex::default(),
+            notify_types: watch::Sender::new(settings::load(&config_dir)),
+            last_seen: Mutex::default(),
+            config_dir,
+        }
+    }
+}
+
 /// Least time between two port lookups of one room.
 const PORT_CHECK_EVERY: Duration = Duration::from_secs(60);
 
@@ -544,11 +561,19 @@ pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
     Ok(())
 }
 
-/// Gives a new `runner` of `room` the saved prefs of your slots.
-fn restore_prefs(config_dir: &Path, room: &Room, runner: &RoomRunner) {
+/// A new runner of `room`, with the saved prefs of your slots.
+fn start_runner(
+    state: &AppState,
+    room: &Room,
+    password: &str,
+    packs: BTreeMap<String, SlotPack>,
+) -> RoomRunner {
+    let runner = RoomRunner::start(room, password, &state.cache_dir, packs);
     for name in &room.my_slots {
-        runner.set_slot_prefs(name, slots::load_prefs(config_dir, &room.seed_name, name));
+        let prefs = slots::load_prefs(&state.config_dir, &room.seed_name, name);
+        runner.set_slot_prefs(name, prefs);
     }
+    runner
 }
 
 /// What a room page's server `page` means for a runner on `running`, with `saved` in `rooms.json`.
@@ -667,26 +692,27 @@ async fn list_rooms(app: AppHandle) -> RoomsState {
     blocking(app, |_, state| rooms_state(&state.rooms.lock().unwrap())).await
 }
 
-/// The runner is only dropped once the room is gone from `rooms.json`, and its `last_seen` file
-/// is removed last.
 #[tauri::command]
 async fn delete_room(app: AppHandle, id: String) -> Result<DeleteResult, String> {
-    let deleted = id.clone();
-    let res = blocking(app.clone(), move |_, state| {
-        let mut file = state.rooms.lock().unwrap();
-        let was_active = file.active.as_deref() == Some(id.as_str());
-        let res = remove_room(&state.config_dir, &mut file, &state.secrets, &id).map_err(|e| {
-            eprintln!("could not delete room {id}: {e}");
-            "could not save rooms.json".to_owned()
-        })?;
-        if was_active {
-            // Dropping the runner closes its connections.
-            state.runner.lock().unwrap().take();
-        }
-        Ok::<_, String>(res)
-    })
-    .await?;
-    forget_room(&app.state::<AppState>(), &deleted).await;
+    blocking(app, move |_, state| delete_now(state, &id)).await
+}
+
+/// [`delete_room`]'s body, on a blocking-pool thread. The runner is only dropped once the room is
+/// gone from `rooms.json`, and its `last_seen` file is removed last.
+fn delete_now(state: &AppState, id: &str) -> Result<DeleteResult, String> {
+    let mut file = state.rooms.lock().unwrap();
+    let was_active = file.active.as_deref() == Some(id);
+    let res = remove_room(&state.config_dir, &mut file, &state.secrets, id).map_err(|e| {
+        eprintln!("could not delete room {id}: {e}");
+        "could not save rooms.json".to_owned()
+    })?;
+    if was_active {
+        // Dropping the runner closes its connections.
+        state.runner.lock().unwrap().take();
+    }
+    // Not held while waiting for the runner's watcher.
+    drop(file);
+    tauri::async_runtime::block_on(forget_room(state, id));
     Ok(res)
 }
 
@@ -840,11 +866,7 @@ fn spawn_runner(app: &AppHandle, state: &AppState, room: &Room, password: &str) 
     // ponytail: rescans on every (re)start; cache the catalog if large folders make starts slow.
     let catalog = catalog::scan(&slots::pack_dirs(app.path().document_dir().ok()));
     let packs = slot_packs(&state.config_dir, room, &catalog);
-    let runner = tauri::async_runtime::block_on(async {
-        RoomRunner::start(room, password, &state.cache_dir, packs)
-    });
-    restore_prefs(&state.config_dir, room, &runner);
-    runner
+    tauri::async_runtime::block_on(async { start_runner(state, room, password, packs) })
 }
 
 /// Activates room `id` and streams its overview, replacing the current runner only once
@@ -1096,12 +1118,14 @@ async fn feed_notifier(
 async fn save_last_seen(
     config_dir: &Path,
     room: Arc<Room>,
-    mut on_disk: Arc<RoomBaseline>,
+    on_disk: Arc<RoomBaseline>,
     mut baselines: watch::Receiver<Arc<RoomBaseline>>,
 ) {
+    // None after a failed write, which may have removed the file.
+    let mut on_disk = Some(on_disk);
     while baselines.changed().await.is_ok() {
         let next = baselines.borrow_and_update().clone();
-        if next == on_disk {
+        if on_disk.as_ref() == Some(&next) {
             continue;
         }
         let write = {
@@ -1110,8 +1134,11 @@ async fn save_last_seen(
         };
         let saved = tokio::task::spawn_blocking(write).await;
         match saved.unwrap_or_else(|e| Err(e.into())) {
-            Ok(()) => on_disk = next,
-            Err(e) => eprintln!("could not save what room {} last reported: {e}", room.id),
+            Ok(()) => on_disk = Some(next),
+            Err(e) => {
+                on_disk = None;
+                eprintln!("could not save what room {} last reported: {e}", room.id);
+            }
         }
     }
 }
@@ -1488,20 +1515,10 @@ pub fn run() {
         .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let path = app.path();
-            let config_dir = path.app_config_dir()?;
-            let rooms = Mutex::new(rooms::load(&rooms_path(&config_dir)));
-            let notify_types = watch::Sender::new(settings::load(&config_dir));
-            app.manage(AppState {
-                config_dir,
-                cache_dir: path.app_cache_dir()?,
-                secrets: KeyringStore,
-                rooms,
-                runner: Mutex::new(None),
-                port_checked: Mutex::default(),
-                locale: Mutex::default(),
-                notify_types,
-                last_seen: Mutex::default(),
-            });
+            app.manage(AppState::load(
+                path.app_config_dir()?,
+                path.app_cache_dir()?,
+            ));
             // Auto-connect the persisted active room, off the main thread (keyring, fsync).
             tauri::async_runtime::spawn(blocking(app.handle().clone(), |app, state| {
                 let mut file = state.rooms.lock().unwrap();
@@ -1857,17 +1874,7 @@ mod tests {
     }
 
     fn app_state(dir: &Path) -> AppState {
-        AppState {
-            config_dir: dir.into(),
-            cache_dir: dir.into(),
-            secrets: KeyringStore,
-            rooms: Mutex::default(),
-            runner: Mutex::new(None),
-            port_checked: Mutex::default(),
-            locale: Mutex::default(),
-            notify_types: watch::Sender::new(settings::load(dir)),
-            last_seen: Mutex::default(),
-        }
+        AppState::load(dir.into(), dir.into())
     }
 
     #[tokio::test(start_paused = true)]
@@ -2296,7 +2303,7 @@ mod tests {
         let toasts = Toasts::new(&dir);
         toasts.start(&room, &[("P2", 20), ("P3", 20)], &[]);
         for player in ["P2", "P3"] {
-            secs(5).await;
+            secs(10).await;
             toasts.set_goal(player, 30);
         }
         secs(5).await;
@@ -2324,6 +2331,35 @@ mod tests {
             toasts.take(),
             [toast("Goal reached · since last time", "P2")]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_state_too_large_to_save_makes_the_next_run_start_silently() {
+        let dir = temp_dir("last-seen-large");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let file = dir.join("last_seen/r1.json");
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20)], &[]);
+        secs(5).await;
+        assert!(file.exists());
+        let set_hints = |hints: &[&str]| {
+            let runner = toasts.state.runner.lock().unwrap();
+            set_hints(runner.as_ref().unwrap(), "P1", hints);
+        };
+        let large = "x".repeat(5 * 1024 * 1024);
+        set_hints(&[&large]);
+        secs(5).await;
+        assert_eq!(toasts.take().len(), 1);
+        assert!(!file.exists(), "it would report that hint again");
+        let next = Toasts::new(&dir);
+        next.start(&room, &[("P2", 20)], &[&large]);
+        secs(5).await;
+        assert_eq!(next.take(), []);
+
+        // Back to what was saved before.
+        set_hints(&[]);
+        secs(31).await;
+        assert!(file.exists(), "saved again");
     }
 
     #[tokio::test(start_paused = true)]
@@ -2378,6 +2414,52 @@ mod tests {
         secs(60).await;
         assert_eq!(files.each_ref().map(|f| f.exists()), [false, false]);
         forget_room(&toasts.state, &room.id).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_room_ends_its_runner_and_removes_what_it_reported() {
+        use crate::room::tests::wait_until;
+        let dir = temp_dir("delete-room");
+        let active = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let other = Room {
+            id: "r2".into(),
+            ..active.clone()
+        };
+        let saved = RoomsFile {
+            active: Some(active.id.clone()),
+            rooms: vec![active.clone(), other.clone()],
+            ..Default::default()
+        };
+        rooms::save(&rooms_path(&dir), &saved).unwrap();
+        last_seen::save(&dir, &other, &RoomBaseline::default()).unwrap();
+        let files = [&active, &other].map(|r| dir.join(format!("last_seen/{}.json", r.id)));
+        let exist = || files.each_ref().map(|f| f.exists());
+        let toasts = Toasts::new(&dir);
+        let watcher = toasts.start(&active, &[("P2", 20)], &[]);
+        wait_until("the active room's file", || exist() == [true, true]).await;
+        // Its own thread, as the runner's watcher needs this one. A deadlock fails the test.
+        let delete = async |id: &'static str| {
+            let state = toasts.state.clone();
+            let deleting = std::thread::spawn(move || delete_now(&state, id));
+            wait_until("the room is deleted", || deleting.is_finished()).await;
+            let res = deleting.join().unwrap().unwrap();
+            assert!(!res.keyring_unavailable);
+        };
+        let left = || rooms_state(&rooms::load(&rooms_path(&dir)));
+
+        delete("r2").await;
+        assert_eq!(exist(), [true, false]);
+        assert_eq!(left().active.as_deref(), Some("r1"));
+        assert!(toasts.state.runner.lock().unwrap().is_some());
+
+        // With a change its watcher still has to save.
+        toasts.set_goal("P2", 10);
+        delete("r1").await;
+        assert_eq!(exist(), [false, false]);
+        assert_eq!((left().active, left().rooms.len()), (None, 0));
+        assert!(toasts.state.runner.lock().unwrap().is_none());
+        wait_until("its watcher ends", || watcher.is_finished()).await;
+        assert_eq!(exist(), [false, false], "it does not come back");
     }
 
     #[test]
@@ -3472,12 +3554,10 @@ mod tests {
         assert!(serde_json::from_value::<SlotChoice>(json!("auto")).is_err());
     }
 
-    /// [`app_state`] with `room` active, on a runner started and given its saved prefs as
-    /// `spawn_runner` does.
+    /// [`app_state`] with `room` active, on a runner started as `spawn_runner` does.
     fn running(dir: &Path, room: Room) -> AppState {
         let state = app_state(dir);
-        let runner = RoomRunner::start(&room, "", dir, BTreeMap::new());
-        restore_prefs(dir, &room, &runner);
+        let runner = start_runner(&state, &room, "", BTreeMap::new());
         *state.runner.lock().unwrap() = Some(runner);
         *state.rooms.lock().unwrap() = RoomsFile {
             active: Some(room.id.clone()),
