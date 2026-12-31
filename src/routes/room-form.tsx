@@ -1,10 +1,15 @@
 import { useCanGoBack, useNavigate, useRouter } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
-import { type ComponentProps, useRef, useState } from "react";
+import {
+	type ComponentProps,
+	type ReactNode,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import { z } from "zod";
 import {
 	type ProbeError,
-	type ProbeSlot,
 	type RoomPage,
 	resolveRoomPage,
 	type SaveError,
@@ -20,7 +25,14 @@ export const secondary = `${button} border border-line hover:bg-raised`;
 export const modal =
 	"m-auto w-110 rounded-xl border border-line bg-panel px-6 pt-5 pb-6 leading-5.5 text-ink backdrop:bg-deep/75";
 export const input =
-	"h-11 w-full min-w-0 rounded-lg border border-line bg-deep px-3";
+	"h-11 w-full min-w-0 scroll-my-24 rounded-lg border border-line bg-deep px-3";
+/** A form's button that keeps the focus while it can't be used. */
+export const submit = `${primary} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
+/** A form's buttons, always in view: a room can have hundreds of players. */
+export const bar = "sticky bottom-0 -mb-3 space-y-3 bg-page py-3";
+
+/** From this many players on, a list gets a filter: it no longer fits a window. */
+export const MANY = 20;
 
 /** Leaves a form for the page it was opened from. */
 export function useBack() {
@@ -50,6 +62,14 @@ export function serverIssue(value: string): Issue | null {
 	return res.success ? null : (res.error.issues[0].message as Issue);
 }
 
+/** The host of a usable server address: the saved password is only for the room's own. */
+export const serverHost = (server: string) =>
+	server
+		.trim()
+		.replace(/^wss?:\/\//, "")
+		.replace(/:\d+\/?$/, "")
+		.toLowerCase();
+
 const ISSUE: Record<Issue, () => string> = {
 	required: m.setup_required,
 	format: m.setup_server_invalid,
@@ -77,6 +97,36 @@ export function errorText(e: ProbeError | SaveError): string {
 		case "Other":
 			return m.setup_error_other({ detail: e.detail });
 	}
+}
+
+/** The fields an error can be about, in the order of the forms. */
+const FIELDS = ["server", "password", "slot"] as const;
+/** `form`: about none of them. */
+export type Errors = {
+	[f in (typeof FIELDS)[number] | "form"]?: string | null;
+};
+
+const FIELD_OF: { [k in (ProbeError | SaveError)["kind"]]?: keyof Errors } = {
+	Unreachable: "server",
+	SeedChanged: "server",
+	WrongPassword: "password",
+	SecretStoreUnavailable: "password",
+	UnknownSlot: "slot",
+};
+
+/** `e` in words, on the field it is about. */
+export const fieldErrors = (e: ProbeError | SaveError): Errors => ({
+	[FIELD_OF[e.kind] ?? "form"]: errorText(e),
+});
+
+/** A form's errors; setting them moves the focus to the first field with one. */
+export function useErrors() {
+	const [errors, setErrors] = useState<Errors>({});
+	useEffect(() => {
+		const first = FIELDS.find((f) => errors[f]);
+		if (first) document.getElementById(first)?.focus();
+	}, [errors]);
+	return [errors, setErrors] as const;
 }
 
 export const PAGE_ERROR: Record<WebTrackerError, () => string> = {
@@ -118,48 +168,65 @@ export function useRoomPage(
 	const [roomUrl, setRoomUrl] = useState("");
 	const [page, setPage] = useState<RoomPage | null>(null);
 	const [pageError, setPageError] = useState<WebTrackerError | null>(null);
-	/** Bumped per resolve: only the latest one may land. */
-	const resolveSeq = useRef(0);
-	const lastResolved = useRef("");
+	/** The last link read, or being read. */
+	const last = useRef<{ url: string | null; page: Promise<RoomPage | null> }>({
+		url: "",
+		page: Promise.resolve(null),
+	});
 	/** The server value last filled from the room page; the note shows while the field still holds it. */
 	const autoServer = useRef<string | null>(null);
+	/** What the server field holds now, also for a caller that waited for the link. */
+	const latest = useRef(server);
+	latest.current = server;
 
-	/** Resolves the room page; returns the server it filled, if any. */
-	async function resolve(raw: string): Promise<string | null> {
+	/** Reads the room page, at most once per link: a second call waits for the first. Gives the page,
+	 * null without one, and the server to use, filled or not. */
+	async function resolve(raw: string) {
 		const url = raw.trim();
-		if (url === lastResolved.current) return null;
-		lastResolved.current = url;
-		const seq = ++resolveSeq.current;
+		if (url !== last.current.url) {
+			const reading = { url, page: Promise.resolve<RoomPage | null>(null) };
+			last.current = reading;
+			reading.page = read(url, () => last.current === reading);
+		}
+		return { page: await last.current.page, server: latest.current };
+	}
+
+	/** `current`: only the latest link may land. */
+	async function read(url: string, current: () => boolean) {
 		setPage(null);
-		setPageError(null);
-		if (!url) return null;
+		if (!url) {
+			setPageError(null);
+			return null;
+		}
 		let res: Awaited<ReturnType<typeof resolveRoomPage>>;
 		try {
 			res = await resolveRoomPage(url);
 		} catch {
 			res = { ok: false, error: "Unreachable" };
 		}
-		if (seq !== resolveSeq.current) return null;
+		if (!current()) return null;
+		// Not before the answer: the page would move under a click on the button, which starts this.
+		setPageError(res.ok ? null : res.error);
 		if (!res.ok) {
-			setPageError(res.error);
+			// The same link may work the next time.
+			if (res.error === "Unreachable") last.current.url = null;
 			return null;
 		}
 		setPage(res.value);
-		const filled = res.value.server;
+		const now = latest.current;
 		// Never overwrite what the user typed: only an empty or auto-filled field.
 		if (
-			!filled ||
-			(server.trim() && server !== autoServer.current && server !== saved)
+			res.value.server &&
+			(!now.trim() || now === autoServer.current || now === saved)
 		)
-			return null;
-		autoServer.current = filled;
-		setServer(filled);
-		return filled;
+			fill(res.value.server);
+		return res.value;
 	}
 
 	/** Fills `server` on request, overwriting it, with the room page note. */
 	function fill(value: string) {
 		autoServer.current = value;
+		latest.current = value;
 		setServer(value);
 	}
 
@@ -176,6 +243,7 @@ export function Field({
 	hint,
 	error,
 	live,
+	action,
 	...rest
 }: {
 	id: string;
@@ -184,23 +252,28 @@ export function Field({
 	error?: string | null;
 	/** Announces an error that comes without a submit, which moves the focus here. */
 	live?: boolean;
+	/** A button beside the field. */
+	action?: ReactNode;
 } & ComponentProps<"input">) {
 	return (
 		<div>
 			<label htmlFor={id} className="mb-1.5 block font-semibold">
 				{label}
 			</label>
-			<input
-				id={id}
-				aria-invalid={!!error}
-				aria-describedby={
-					[hint && `${id}-hint`, error && `${id}-error`]
-						.filter(Boolean)
-						.join(" ") || undefined
-				}
-				className={input}
-				{...rest}
-			/>
+			<div className="flex gap-2">
+				<input
+					id={id}
+					aria-invalid={!!error}
+					aria-describedby={
+						[hint && `${id}-hint`, error && `${id}-error`]
+							.filter(Boolean)
+							.join(" ") || undefined
+					}
+					className={input}
+					{...rest}
+				/>
+				{action}
+			</div>
 			{hint && (
 				<p id={`${id}-hint`} className="mt-1.5 text-sm leading-4.75 text-dim">
 					{hint}
@@ -213,17 +286,25 @@ export function Field({
 	);
 }
 
-export function RoomUrlField({ room }: { room: RoomPageState }) {
+export function RoomUrlField({
+	room,
+	hint = m.setup_room_url_hint(),
+	placeholder = "https://archipelago.gg/room/…",
+}: {
+	room: RoomPageState;
+	hint?: string;
+	placeholder?: string;
+}) {
 	const { roomUrl, setRoomUrl, pageError, resolve } = room;
 	return (
 		<Field
 			id="room-url"
 			type="url"
 			label={m.setup_room_url()}
-			hint={m.setup_room_url_hint()}
+			hint={hint}
 			error={pageError && PAGE_ERROR[pageError]()}
 			live
-			placeholder="https://archipelago.gg/room/…"
+			placeholder={placeholder}
 			value={roomUrl}
 			onChange={(e) => {
 				setRoomUrl(e.target.value);
@@ -240,72 +321,26 @@ export function ServerField({
 	onChange,
 	error,
 	autoFilled,
+	hint,
+	action,
 }: {
 	value: string;
 	onChange: (v: string) => void;
 	error: string | null;
 	autoFilled: boolean;
+	hint?: string;
+	action?: ReactNode;
 }) {
 	return (
 		<Field
 			id="server"
 			label={m.setup_server()}
-			hint={autoFilled && m.setup_server_filled()}
+			hint={autoFilled ? m.setup_server_filled() : hint}
+			action={action}
 			error={error}
 			placeholder="archipelago.gg:38281"
 			value={value}
 			onChange={(e) => onChange(e.target.value)}
 		/>
-	);
-}
-
-/** The "which slots are mine" checklist; `webTracker` picks how others are followed. */
-export function SlotChecklist({
-	slots,
-	seed,
-	webTracker,
-	mine,
-	onChange,
-}: {
-	slots: ProbeSlot[];
-	seed: string;
-	webTracker: boolean;
-	mine: Set<string>;
-	onChange: (mine: Set<string>) => void;
-}) {
-	function toggle(slotName: string, on: boolean) {
-		const next = new Set(mine);
-		if (on) next.add(slotName);
-		else next.delete(slotName);
-		onChange(next);
-	}
-
-	return (
-		<fieldset>
-			<legend className="font-medium">{m.setup_slots_legend()}</legend>
-			<p className="mb-2 text-sm text-dim">
-				{m.setup_slots_hint({ count: slots.length, seed })}
-			</p>
-			<p className="mb-2 text-sm text-dim">
-				{webTracker
-					? m.setup_others_web_tracker()
-					: m.setup_others_connections()}
-			</p>
-			<ul className="divide-y divide-raised rounded border border-line">
-				{slots.map((s) => (
-					<li key={s.slot}>
-						<label className="flex items-center gap-3 p-2">
-							<input
-								type="checkbox"
-								checked={mine.has(s.name)}
-								onChange={(e) => toggle(s.name, e.target.checked)}
-							/>
-							<span className="font-medium">{s.name}</span>
-							<span className="text-sm text-dim">{s.game}</span>
-						</label>
-					</li>
-				))}
-			</ul>
-		</fieldset>
 	);
 }

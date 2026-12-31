@@ -86,8 +86,6 @@
 	"setup_error_unexpected": "Une erreur est survenue. Réessayez.",
 	"setup_error_keyring": "Aucun trousseau système disponible : le mot de passe ne peut pas être enregistré. Déverrouillez ou installez un trousseau, ou enregistrez le salon sans mot de passe.",
 	"setup_error_seed_changed": "Ce serveur héberge une autre graine : ajoutez-la comme nouveau salon.",
-	"setup_slots_legend": "Cochez vos emplacements",
-	"setup_slots_hint": "{count} emplacements joueurs dans la graine {seed}.",
 	"setup_players_hint": [
 		{
 			"declarations": ["input count", "local countPlural = count: plural"],
@@ -343,15 +341,35 @@
 	"edit_load_failed": "Impossible de charger ce salon.",
 	"edit_password_unchanged": "Inchangé",
 	"edit_password_clear": "Supprimer le mot de passe enregistré",
-	"edit_check": "Vérifier le serveur",
 	"edit_checking": "Vérification…",
-	"edit_check_needed": "Le serveur ou le mot de passe a changé : vérifiez le serveur avant d'enregistrer.",
-	"edit_checked": "Serveur vérifié : {count} emplacements joueurs.",
-	"edit_save": "Enregistrer les modifications",
+	"edit_save": "Enregistrer",
 	"edit_cancel": "Annuler",
 	"edit_keyring_warning": "Modifications enregistrées, mais l'ancien mot de passe n'a pas pu être retiré du trousseau système.",
 	"edit_done": "Continuer",
-	"edit_refresh_port": "Mettre à jour le port depuis la page du salon",
+	"edit_password_remove": "Supprimer",
+	"edit_password_keep": "Garder",
+	"edit_password_restore": "Garder le mot de passe enregistré",
+	"edit_password_removed": "Supprimé à l'enregistrement",
+	"edit_password_other_server": "C'est un autre serveur : saisissez son mot de passe, ou supprimez celui qui est enregistré s'il n'en a pas.",
+	"edit_url_hint": "Il sert à suivre les autres joueurs et à trouver le nouveau port quand le salon redémarre.",
+	"edit_url_hint_saved": "Il sert à suivre les autres joueurs et à trouver le nouveau port quand le salon redémarre. Laissez ce champ vide pour garder le lien enregistré.",
+	"edit_server_hint": "Si vous le changez, le serveur est vérifié avant l'enregistrement.",
+	"edit_games_gone": "Rien n'a été enregistré. Absent du salon à cette adresse : {names}.",
+	"edit_games_none": "Cochez au moins un jeu pour enregistrer.",
+	"edit_others": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Afficher l'autre joueur",
+				"countPlural=other": "Afficher les {count} autres joueurs"
+			}
+		}
+	],
+	"edit_delete": "Supprimer le salon",
+	"edit_gone_heading": "Ce salon n'existe plus",
+	"edit_gone_body": "Il a été supprimé d'Amethyst : il n'y a rien à modifier.",
+	"edit_refresh_port": "Actualiser le port",
 	"edit_refresh_no_port": "La page du salon n'indique pas encore de port : lancez le salon, puis réessayez.",
 	"hints_heading": "Indices",
 	"hints_left": "{count} à trouver",

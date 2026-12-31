@@ -15,7 +15,6 @@ import {
 	useState,
 } from "react";
 import {
-	type ProbeError,
 	type ProbeSlot,
 	probeRoom,
 	type RoomProbe,
@@ -30,15 +29,20 @@ import { Crystal } from "../shell/Sidebar.tsx";
 import { BANNER, head, small, Table, Trouble, useNow } from "./room.tsx";
 import {
 	Alert,
+	bar,
 	errorText,
 	Field,
+	fieldErrors,
 	input,
+	MANY,
 	primary,
 	RoomUrlField,
 	ServerField,
 	secondary,
 	serverError,
+	submit,
 	useBack,
+	useErrors,
 	useRoomPage,
 } from "./room-form.tsx";
 import {
@@ -58,22 +62,6 @@ export const validateSetupSearch = ({
 	room: typeof room === "string" && room ? room : undefined,
 });
 
-/** The fields an error can be about, in the page's order. */
-const FIELDS = ["server", "password", "slot"] as const;
-/** `form`: about none of them. */
-type Errors = { [f in (typeof FIELDS)[number] | "form"]?: string | null };
-
-const FIELD_OF: { [k in ProbeError["kind"]]?: keyof Errors } = {
-	Unreachable: "server",
-	WrongPassword: "password",
-	UnknownSlot: "slot",
-};
-
-/** From this many players on, the list gets a filter: it no longer fits a window. */
-const MANY = 20;
-
-const submit = `${primary} aria-disabled:cursor-not-allowed aria-disabled:opacity-50`;
-
 /** A room just added, and your games in it. */
 type Added = { id: string; games: ProbeSlot[] };
 
@@ -89,8 +77,6 @@ export function RoomSetup() {
 		<Navigate to="/room/$id" params={{ id: room }} replace />
 	);
 }
-
-const bar = "sticky bottom-0 -mb-3 space-y-3 bg-page py-3";
 
 function Page({ step, children }: { step: number; children: ReactNode }) {
 	return (
@@ -111,7 +97,7 @@ function SetupForm({ onAdded }: { onAdded: (added: Added) => void }) {
 	const [server, setServer] = useState("");
 	const [password, setPassword] = useState("");
 	const [slot, setSlot] = useState("");
-	const [errors, setErrors] = useState<Errors>({});
+	const [errors, setErrors] = useErrors();
 	const [pending, setPending] = useState(false);
 	/** The room of step 2, and how it was reached: what is saved is what was checked. */
 	const [found, setFound] = useState<{
@@ -132,11 +118,6 @@ function SetupForm({ onAdded }: { onAdded: (added: Added) => void }) {
 		title.current?.focus();
 	}, [step]);
 
-	useEffect(() => {
-		const first = FIELDS.find((f) => errors[f]);
-		if (first) document.getElementById(first)?.focus();
-	}, [errors]);
-
 	async function onProbe(e: FormEvent) {
 		e.preventDefault();
 		if (pending) return;
@@ -144,7 +125,7 @@ function SetupForm({ onAdded }: { onAdded: (added: Added) => void }) {
 		setErrors({});
 		try {
 			// Enter in the link field skips its blur: resolve what it holds now (no-op if already done).
-			const target = (await page.resolve(page.roomUrl)) ?? server;
+			const { server: target } = await page.resolve(page.roomUrl);
 			const missing = {
 				server: serverError(target),
 				slot: slot.trim() ? null : m.setup_required(),
@@ -159,10 +140,7 @@ function SetupForm({ onAdded }: { onAdded: (added: Added) => void }) {
 				setFound({ room: res.value, by });
 				setMine(new Set([by.slot]));
 				setFilter("");
-			} else
-				setErrors({
-					[FIELD_OF[res.error.kind] ?? "form"]: errorText(res.error),
-				});
+			} else setErrors(fieldErrors(res.error));
 		} catch {
 			setErrors({ form: m.setup_error_unexpected() });
 		} finally {
@@ -301,7 +279,6 @@ function SetupForm({ onAdded }: { onAdded: (added: Added) => void }) {
 								onChange={(e) => setName(e.target.value)}
 							/>
 						</div>
-						{/* Always in view: a room can have hundreds of players. */}
 						<div className={bar}>
 							<Alert text={errors.form ?? null} />
 							<div className="flex flex-wrap gap-2">

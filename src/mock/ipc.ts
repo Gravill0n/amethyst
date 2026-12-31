@@ -808,9 +808,11 @@ export function createMock(
 			case "probe_room": {
 				if (a.password === "wrong") throw { kind: "WrongPassword" };
 				if (a.slot === "nobody") throw { kind: "UnknownSlot" };
-				// Re-probing a saved room finds its own seed; slot `othseed` finds another one.
+				// Re-probing a saved room, or its address, finds its own seed; slot `othseed` finds another one.
 				// (Rust would probe with the saved password when none is typed; the mock keeps none.)
-				const room = s.rooms.find((r) => r.id === a.room_id);
+				const room = s.rooms.find(
+					(r) => r.id === a.room_id || r.server === a.server,
+				);
 				const seed_name =
 					a.slot === "othseed" ? "OTHER" : (room?.seed_name ?? PROBE.seed_name);
 				return { ...PROBE, slots: [...SLOTS, ...s.morePlayers], seed_name };

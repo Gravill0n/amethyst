@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { hold } from "./hold.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -20,12 +21,45 @@ type Call = {
 	args: { id: string; input: Record<string, unknown> };
 };
 
-async function updateCalls(page: Page) {
-	const calls = await page.evaluate(
+const mockCalls = (page: Page) =>
+	page.evaluate(
 		() => (window as unknown as { __mockIpcCalls: Call[] }).__mockIpcCalls,
 	);
+
+async function updateCalls(page: Page) {
+	const calls = await mockCalls(page);
 	return calls.filter((c) => c.cmd === "update_room").map((c) => c.args);
 }
+
+/** The checks and saves sent, in order. */
+async function sent(page: Page) {
+	const calls = await mockCalls(page);
+	return calls.map((c) => c.cmd).filter((c) => /^(probe|update)_room$/.test(c));
+}
+
+/** Makes `probe_room` fail with `error`, or find only the first `players` ones. */
+const probeGives = (page: Page, answer: { error?: string; players?: number }) =>
+	page.evaluate(({ error, players }) => {
+		const w = window as unknown as {
+			__TAURI_INTERNALS__: {
+				invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown>;
+			};
+		};
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const res = await invoke(cmd, ...rest);
+			if (cmd !== "probe_room") return res;
+			if (error) throw { kind: error };
+			const room = res as { slots: unknown[] };
+			return { ...room, slots: room.slots.slice(0, players) };
+		};
+	}, answer);
+
+const removeButton = (page: Page) =>
+	page.getByRole("button", { name: "Remove saved password" });
+/** The other players are behind a disclosure. */
+const showOthers = (page: Page) =>
+	page.getByText("Show the 10 other players").click();
 
 test("edit from the list: rename and re-tick slots without a check", async ({
 	page,
@@ -34,12 +68,12 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=2");
 
-	// Room 2 has no password: no remove checkbox.
+	// Room 2 has no password: nothing to remove.
 	await page.getByRole("link", { name: "Edit Room 2" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Edit Room 2" }),
 	).toBeVisible();
-	await expect(page.getByLabel("Remove saved password")).toHaveCount(0);
+	await expect(removeButton(page)).toHaveCount(0);
 	await page.getByRole("button", { name: "Cancel" }).click();
 	await expect(page).toHaveURL((u) => u.pathname === "/");
 
@@ -49,7 +83,7 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 	await expect(password).toHaveValue("");
 	await expect(password).toHaveAttribute("placeholder", "Unchanged");
 	await expect(password).toHaveAttribute("type", "password");
-	await expect(page.getByLabel("Remove saved password")).toBeVisible();
+	await expect(removeButton(page)).toBeVisible();
 	await expect(page.getByLabel("Server", { exact: true })).toHaveValue(
 		"archipelago.gg:38280",
 	);
@@ -62,6 +96,7 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 
 	await page.getByLabel("Room name (optional)").fill("Renamed");
 	await page.getByRole("checkbox", { name: /Gravi_Zelda/ }).uncheck();
+	await showOthers(page);
 	await page.getByRole("checkbox", { name: /^Ash/ }).check();
 	await page.getByRole("button", { name: "Save changes" }).click();
 
@@ -75,10 +110,11 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 		password: { kind: "Keep" },
 		my_slots: ["Gravi_Emerald", "Ash"],
 	});
+	expect(await sent(page)).toEqual(["update_room"]);
 	expect(errors).toEqual([]);
 });
 
-test("edit from the password banner: check server, Clear, then Set with no keyring", async ({
+test("edit from the password banner: a new server is checked, Clear, then Set with no keyring", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -88,27 +124,15 @@ test("edit from the password banner: check server, Clear, then Set with no keyri
 	await expect(page).toHaveURL(/\/room\/room-1\/edit$/);
 
 	const save = page.getByRole("button", { name: "Save changes" });
-	const check = page.getByRole("button", { name: "Check server" });
 	const server = page.getByLabel("Server", { exact: true });
 	await page.getByRole("checkbox", { name: /Gravi_Zelda/ }).uncheck();
+	await showOthers(page);
 	await page.getByRole("checkbox", { name: /^Ash/ }).check();
 	await server.fill("archipelago.gg:40000");
-	await expect(save).toBeDisabled();
-	await expect(save).toHaveAccessibleDescription(
-		"The server or password changed: check the server before saving.",
-	);
-	// Back to the saved server: no check needed.
-	await server.fill("archipelago.gg:38280");
-	await expect(save).toBeEnabled();
-	await server.fill("archipelago.gg:40000");
-	await check.click();
-	await expect(
-		page.getByText("Server checked: 12 player slots."),
-	).toBeVisible();
-	await expect(page.getByRole("checkbox", { name: /^Ash/ })).toBeChecked();
 	await save.click();
 
 	await expect(page).toHaveURL(/\/room\/room-1$/);
+	expect(await sent(page)).toEqual(["probe_room", "update_room"]);
 	const rowheaders = page.getByRole("rowheader");
 	await expect(rowheaders.nth(0)).toContainText("Ash");
 	await expect(rowheaders.nth(1)).toContainText("Gravi_Emerald");
@@ -116,13 +140,22 @@ test("edit from the password banner: check server, Clear, then Set with no keyri
 
 	// Remove the saved password.
 	await page.getByRole("link", { name: "Edit room" }).click();
-	const remove = page.getByLabel("Remove saved password");
+	const remove = removeButton(page);
 	const password = page.getByLabel("Password (optional)");
 	await password.fill("x");
 	await expect(remove).toBeDisabled();
 	await password.fill("");
-	await remove.check();
+	await remove.click();
 	await expect(password).toBeDisabled();
+	await expect(password).toHaveAttribute(
+		"placeholder",
+		"Removed when you save",
+	);
+	// It can be taken back.
+	await page.getByRole("button", { name: "Keep saved password" }).click();
+	await expect(password).toBeEnabled();
+	await expect(password).toHaveAttribute("placeholder", "Unchanged");
+	await remove.click();
 	await save.click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 
@@ -130,18 +163,34 @@ test("edit from the password banner: check server, Clear, then Set with no keyri
 	await page.getByRole("link", { name: "Edit room" }).click();
 	await expect(remove).toHaveCount(0);
 	await password.fill("nokeyring");
-	await expect(save).toBeDisabled();
-	await check.click();
-	await expect(save).toBeEnabled();
 	await save.click();
-	await expect(page.getByRole("alert")).toContainText(
-		"No system keyring available",
+	await expect(password).toHaveAccessibleDescription(
+		/^No system keyring available/,
 	);
+	await expect(password).toBeFocused();
 	await expect(page).toHaveURL(/\/room\/room-1\/edit/);
 	await page.getByRole("button", { name: "Cancel" }).click();
 	await page.getByRole("link", { name: "Edit room" }).click();
-	await expect(page.getByLabel("Remove saved password")).toHaveCount(0);
+	await expect(remove).toHaveCount(0);
 
+	const probes = (await mockCalls(page)).filter((c) => c.cmd === "probe_room");
+	expect(probes.map((c) => c.args)).toEqual([
+		// Rust checks with the saved password, which never comes here.
+		{
+			server: "archipelago.gg:40000",
+			password: "",
+			slot: "Gravi_Emerald",
+			room_id: "room-1",
+		},
+		// No room: checked without the password that goes.
+		{ server: "archipelago.gg:40000", password: "", slot: "Gravi_Emerald" },
+		{
+			server: "archipelago.gg:40000",
+			password: "nokeyring",
+			slot: "Gravi_Emerald",
+			room_id: "room-1",
+		},
+	]);
 	const calls = await updateCalls(page);
 	expect(calls.map((c) => c.input.password)).toEqual([
 		{ kind: "Keep" },
@@ -158,18 +207,22 @@ test("edit from the password banner: check server, Clear, then Set with no keyri
 	expect(errors).toEqual([]);
 });
 
-test("a check that finds another seed blocks Save", async ({ page }) => {
+test("a check that finds another seed saves nothing", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto("/room/room-1/edit?mockRooms=1&mockKnownSlot=othseed");
 	const save = page.getByRole("button", { name: "Save changes" });
-	await expect(save).toBeEnabled();
-	await page.getByRole("button", { name: "Check server" }).click();
-	await expect(page.getByRole("alert")).toHaveText(
-		"This server hosts a different seed: add it as a new room.",
+	const server = page.getByLabel("Server", { exact: true });
+	await server.fill("archipelago.gg:40000");
+	await save.click();
+	await expect(server).toHaveAccessibleDescription(
+		/This server hosts a different seed: add it as a new room\.$/,
 	);
-	await expect(save).toBeDisabled();
+	await expect(server).toBeFocused();
+	await save.click();
+	await expect.poll(() => sent(page)).toEqual(["probe_room", "probe_room"]);
 	expect(await updateCalls(page)).toEqual([]);
+	await expect(page).toHaveURL(/\/edit/);
 	expect(errors).toEqual([]);
 });
 
@@ -179,7 +232,7 @@ test("clearing a password with no keyring warns after saving", async ({
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockNoKeyring=1");
 	await page.getByRole("link", { name: "Edit Room 1" }).click();
-	await page.getByLabel("Remove saved password").check();
+	await removeButton(page).click();
 	await page.getByRole("button", { name: "Save changes" }).click();
 	await expect(page.getByRole("alert")).toHaveText(
 		"Changes saved, but the old password could not be removed from the system keyring.",
@@ -205,21 +258,23 @@ test("edit: French pass", async ({ page }) => {
 		"placeholder",
 		"Inchangé",
 	);
+	await page
+		.getByRole("button", { name: "Supprimer le mot de passe enregistré" })
+		.click();
+	await page
+		.getByRole("button", { name: "Garder le mot de passe enregistré" })
+		.click();
+	await page.getByLabel("Mot de passe (facultatif)").fill("wrong");
+	await page.getByRole("button", { name: "Enregistrer" }).click();
 	await expect(
-		page.getByLabel("Supprimer le mot de passe enregistré"),
-	).toBeVisible();
-	await page.getByLabel("Mot de passe (facultatif)").fill("secret");
+		page.getByLabel("Mot de passe (facultatif)"),
+	).toHaveAccessibleDescription("Mot de passe incorrect pour ce salon.");
+	await page.getByText("Afficher les 10 autres joueurs").click();
 	await expect(
-		page.getByText(
-			"Le serveur ou le mot de passe a changé : vérifiez le serveur avant d'enregistrer.",
-		),
-	).toBeVisible();
-	await page.getByRole("button", { name: "Vérifier le serveur" }).click();
-	await expect(
-		page.getByText("Serveur vérifié : 12 emplacements joueurs."),
+		page.getByText("Autres joueurs : une connexion chacun."),
 	).toBeVisible();
 	await expect(page.locator("main")).not.toContainText(
-		/\b(Edit|Check server|Unchanged|Remove saved password|Save changes|Cancel)\b/,
+		/\b(Edit|Show|Unchanged|Remove|Save changes|Cancel|Delete)\b/,
 	);
 	await page.getByRole("button", { name: "Annuler" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
@@ -244,7 +299,6 @@ test("the room page URL replaces the saved server and sets the tracker", async (
 		"archipelago.gg:38282",
 	);
 	await expect(page.getByText("Filled from the room page.")).toBeVisible();
-	await page.getByRole("button", { name: "Check server" }).click();
 	await page.getByRole("button", { name: "Save changes" }).click();
 	await expect(page).toHaveURL(/\/$/);
 	const [call] = await updateCalls(page);
@@ -252,10 +306,11 @@ test("the room page URL replaces the saved server and sets the tracker", async (
 		server: "archipelago.gg:38282",
 		web_tracker: { room_id: "MOCKROOM", tracker_id: "MOCKTRACKER" },
 	});
+	expect(await sent(page)).toEqual(["probe_room", "update_room"]);
 	expect(errors).toEqual([]);
 });
 
-test("refresh the port from the room page, check, save", async ({ page }) => {
+test("refresh the port from the room page, save", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(
@@ -265,14 +320,9 @@ test("refresh the port from the room page, check, save", async ({ page }) => {
 	const server = page.getByLabel("Server", { exact: true });
 	const save = page.getByRole("button", { name: "Save changes" });
 	await expect(server).toHaveValue("archipelago.gg:38280");
-	await page
-		.getByRole("button", { name: "Refresh port from room page" })
-		.click();
+	await page.getByRole("button", { name: "Refresh port" }).click();
 	await expect(server).toHaveValue("archipelago.gg:38282");
 	await expect(page.getByText("Filled from the room page.")).toBeVisible();
-	await expect(save).toBeDisabled();
-	await page.getByRole("button", { name: "Check server" }).click();
-	await expect(save).toBeEnabled();
 	await save.click();
 
 	await expect(page).toHaveURL(/\/room\/room-1$/);
@@ -290,7 +340,7 @@ test("refresh port: errors, no button without room_id, French", async ({
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	const refresh = page.getByRole("button", {
-		name: "Refresh port from room page",
+		name: "Refresh port",
 	});
 	for (const [id, text] of [
 		["notfound", "No room or tracker at this address."],
@@ -327,11 +377,283 @@ test("refresh port: errors, no button without room_id, French", async ({
 		"/room/room-1/edit?mockRooms=1&mockWebTracker=1&mockRoomId=noport",
 	);
 	const fr = page.getByRole("button", {
-		name: "Mettre à jour le port depuis la page du salon",
+		name: "Actualiser le port",
 	});
 	await fr.click();
 	await expect(fr).toHaveAccessibleDescription(
 		"La page du salon n'indique pas encore de port : lancez le salon, puis réessayez.",
 	);
 	expect(errors).toEqual([]);
+});
+
+test("a room whose server is down can still be renamed, not moved", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1");
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	await probeGives(page, { error: "Unreachable" });
+	const server = page.getByLabel("Server", { exact: true });
+	const save = page.getByRole("button", { name: "Save changes" });
+	await server.fill("nope");
+	await save.click();
+	await expect(server).toHaveAccessibleDescription(/ Enter host:port/);
+	expect(await sent(page)).toEqual([]);
+
+	await page.getByLabel("Room name").fill("Renamed");
+	await server.fill("archipelago.gg:40000");
+	await save.click();
+	await expect(server).toHaveAccessibleDescription(
+		/ Could not reach the server\./,
+	);
+	await expect(server).toBeFocused();
+	expect(await updateCalls(page)).toEqual([]);
+
+	await server.fill("archipelago.gg:38280");
+	await save.click();
+	await expect(page.getByRole("listitem", { name: "Renamed" })).toBeVisible();
+	expect(await sent(page)).toEqual(["probe_room", "update_room"]);
+});
+
+test("the saved password never goes to another server by itself", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1");
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	const password = page.getByLabel("Password (optional)");
+	const save = page.getByRole("button", { name: "Save changes" });
+	await page.getByLabel("Server", { exact: true }).fill("localhost:38281");
+	await save.click();
+	await expect(password).toHaveAccessibleDescription(
+		"This is another server: enter its password, or remove the saved one if it has none.",
+	);
+	await expect(password).toBeFocused();
+	expect(await sent(page)).toEqual([]);
+
+	await password.fill("topsecret");
+	const release = await hold(page, "update_room");
+	await save.click();
+	await expect.poll(() => sent(page)).toEqual(["probe_room", "update_room"]);
+	expect(page.url()).not.toContain("topsecret");
+	// Its own field has it, nothing else.
+	expect(
+		await page.evaluate(() => {
+			const copy = document.documentElement.cloneNode(true) as HTMLElement;
+			copy.querySelector("#password")?.remove();
+			return copy.outerHTML;
+		}),
+	).not.toContain("topsecret");
+	expect(
+		await page.evaluate(() =>
+			JSON.stringify([{ ...localStorage }, { ...sessionStorage }]),
+		),
+	).not.toContain("topsecret");
+	await release();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	expect((await updateCalls(page))[0].input).toMatchObject({
+		server: "localhost:38281",
+		password: { kind: "Set", detail: "topsecret" },
+	});
+});
+
+test("one of your games gone from the room: nothing is saved, the new list shows", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1");
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	await probeGives(page, { players: 1 });
+	const save = page.getByRole("button", { name: "Save changes" });
+	await page.getByLabel("Server", { exact: true }).fill("archipelago.gg:40000");
+	await save.click();
+	await expect(page.getByRole("alert")).toHaveText(
+		"Nothing was saved. Not in the room at this address: Gravi_Zelda.",
+	);
+	await expect(page.getByRole("checkbox")).toHaveCount(1);
+	expect(await updateCalls(page)).toEqual([]);
+
+	// Nothing ticked: Save says why it does nothing, also on Enter.
+	const emerald = page.getByRole("checkbox", { name: /Gravi_Emerald/ });
+	await emerald.uncheck();
+	await expect(save).toBeDisabled();
+	await expect(save).toHaveAccessibleDescription(
+		"Tick at least one game to save.",
+	);
+	await page.getByLabel("Room name").press("Enter");
+	expect(await sent(page)).toEqual(["probe_room"]);
+	await emerald.check();
+	await save.click();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	const [call] = await updateCalls(page);
+	expect(call.input.my_slots).toEqual(["Gravi_Emerald"]);
+	expect(call.input.slots).toHaveLength(1);
+	expect(errors).toEqual([]);
+});
+
+test("Save waits for the link being read, and keeps it from being lost", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1");
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	const link = page.getByLabel("Room page link");
+	const save = page.getByRole("button", { name: "Save changes" });
+	await link.fill("https://archipelago.gg/room/notfound");
+	await link.blur();
+	await expect(link).toHaveAccessibleDescription(
+		/ No room or tracker at this address\.$/,
+	);
+	await save.click();
+	await expect(link).toBeFocused();
+	expect(await sent(page)).toEqual([]);
+
+	const release = await hold(page, "resolve_room_page");
+	await link.fill("https://archipelago.gg/room/MOCKROOM");
+	await save.click();
+	await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+	await release();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	expect(await sent(page)).toEqual(["probe_room", "update_room"]);
+	expect((await updateCalls(page))[0].input).toMatchObject({
+		server: "archipelago.gg:38282",
+		web_tracker: { room_id: "MOCKROOM" },
+	});
+});
+
+test("leaving during a save goes back once, during a check saves nothing", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/settings?mockRooms=1");
+	await page.getByRole("link", { name: "Rooms" }).click();
+	const edit = page.getByRole("link", { name: "Edit Room 1" });
+	const save = page.getByRole("button", { name: "Save changes" });
+	const cancel = page.getByRole("button", { name: "Cancel" });
+	const onRooms = (u: URL) => u.pathname === "/";
+
+	await edit.click();
+	await page.getByLabel("Server", { exact: true }).fill("archipelago.gg:40000");
+	const checked = await hold(page, "probe_room");
+	await save.click();
+	await expect(page.getByRole("button", { name: "Checking…" })).toBeVisible();
+	await cancel.click();
+	await expect(page).toHaveURL(onRooms);
+	await checked();
+	await expect.poll(() => sent(page)).toEqual(["probe_room"]);
+
+	await edit.click();
+	await page.getByLabel("Room name").fill("Renamed");
+	const updated = await hold(page, "update_room");
+	await save.click();
+	await cancel.click();
+	await expect(page).toHaveURL(onRooms);
+	await updated();
+	await expect(page.getByRole("listitem", { name: "Renamed" })).toBeVisible();
+	await expect(page).toHaveURL(onRooms);
+	expect(await sent(page)).toEqual(["probe_room", "update_room"]);
+});
+
+test("a double click or a double Enter saves once", async ({ page }) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1");
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	await page.getByRole("button", { name: "Save changes" }).dblclick();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	expect(await sent(page)).toEqual(["update_room"]);
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	await page.getByLabel("Room name").focus();
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Enter");
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	expect(await sent(page)).toEqual(["update_room", "update_room"]);
+});
+
+test("delete asks first, ends on Rooms, and going back says it is gone", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=2&mockActive=1");
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	const remove = page.getByRole("button", { name: "Delete room" });
+	const dialog = page.getByRole("dialog", { name: "Delete Room 1?" });
+	await remove.click();
+	await dialog.getByRole("button", { name: "Cancel" }).click();
+	await expect(dialog).toBeHidden();
+	await expect(remove).toBeFocused();
+	await remove.click();
+	await dialog.getByRole("button", { name: "Delete" }).click();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
+
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(
+		page.getByRole("heading", { level: 1, name: "This room no longer exists" }),
+	).toBeVisible();
+	await expect(page.getByRole("alert")).toHaveCount(0);
+	await page.getByRole("link", { name: "Back to rooms" }).click();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	expect(errors).toEqual([]);
+});
+
+test("delete with no keyring says so before going to Rooms", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/room/room-1/edit?mockRooms=1&mockNoKeyring=1");
+	await page.getByRole("button", { name: "Delete room" }).click();
+	await page
+		.getByRole("dialog")
+		.getByRole("button", { name: "Delete" })
+		.click();
+	await expect(page.getByRole("alert")).toContainText("Room deleted, but");
+	await page.getByRole("button", { name: "Continue" }).click();
+	await expect(
+		page.getByRole("heading", { name: "No saved rooms yet" }),
+	).toBeVisible();
+});
+
+test("hundreds of players: a filter, and Save always in view", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockPlayers=300");
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	// A saved room has the mock's 12 players: a check brings the others.
+	const save = page.getByRole("button", { name: "Save changes" });
+	await page.getByLabel("Server", { exact: true }).fill("archipelago.gg:40000");
+	await save.click();
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	const summary = page.getByText("Show the 310 other players");
+	await summary.click();
+	await expect(page.getByRole("checkbox")).toHaveCount(312);
+	await expect(save).toBeInViewport({ ratio: 1 });
+	const filter = page.getByRole("searchbox", {
+		name: "Filter players and games",
+	});
+	await filter.fill("player_299");
+	await expect(page.getByRole("checkbox")).toHaveCount(3);
+	await filter.press("Enter");
+	await expect(filter).toBeVisible();
+	await page.getByRole("checkbox", { name: /^Player_299/ }).check();
+	await save.click();
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	const calls = await updateCalls(page);
+	expect(calls).toHaveLength(2);
+	expect(calls[1].input.my_slots).toEqual([
+		"Gravi_Emerald",
+		"Gravi_Zelda",
+		"Player_299",
+	]);
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	await expect(
+		page.getByRole("checkbox", { name: /^Player_299/ }),
+	).toBeVisible();
+	const overflow = await page
+		.locator('[data-scroll-restoration-id="page"]')
+		.evaluate((el) => el.scrollWidth - el.clientWidth);
+	expect(overflow).toBe(0);
 });

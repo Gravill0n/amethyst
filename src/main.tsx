@@ -70,7 +70,12 @@ const roomRoute = createRoute({
 const editRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id/edit",
-	loader: ({ params }) => getRoom(params.id),
+	// Null once the room is deleted: the history can still lead here.
+	loader: ({ params }) =>
+		getRoom(params.id).catch((e) => {
+			if (String(e).startsWith("unknown room")) return null;
+			throw e;
+		}),
 	// Never prefill the form from a cached copy of a room that was edited since.
 	gcTime: 0,
 	component: RoomEditScreen,

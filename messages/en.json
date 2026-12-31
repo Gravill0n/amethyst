@@ -86,8 +86,6 @@
 	"setup_error_unexpected": "Something went wrong. Try again.",
 	"setup_error_keyring": "No system keyring available: the password can't be saved. Unlock or install a keyring, or save the room without a password.",
 	"setup_error_seed_changed": "This server hosts a different seed: add it as a new room.",
-	"setup_slots_legend": "Tick your slots",
-	"setup_slots_hint": "{count} player slots in seed {seed}.",
 	"setup_players_hint": [
 		{
 			"declarations": ["input count", "local countPlural = count: plural"],
@@ -325,15 +323,35 @@
 	"edit_load_failed": "Could not load this room.",
 	"edit_password_unchanged": "Unchanged",
 	"edit_password_clear": "Remove saved password",
-	"edit_check": "Check server",
 	"edit_checking": "Checking…",
-	"edit_check_needed": "The server or password changed: check the server before saving.",
-	"edit_checked": "Server checked: {count} player slots.",
 	"edit_save": "Save changes",
 	"edit_cancel": "Cancel",
 	"edit_keyring_warning": "Changes saved, but the old password could not be removed from the system keyring.",
 	"edit_done": "Continue",
-	"edit_refresh_port": "Refresh port from room page",
+	"edit_password_remove": "Remove",
+	"edit_password_keep": "Keep",
+	"edit_password_restore": "Keep saved password",
+	"edit_password_removed": "Removed when you save",
+	"edit_password_other_server": "This is another server: enter its password, or remove the saved one if it has none.",
+	"edit_url_hint": "Used to follow the other players and to find the new port when the room restarts.",
+	"edit_url_hint_saved": "Used to follow the other players and to find the new port when the room restarts. Leave it empty to keep the saved link.",
+	"edit_server_hint": "If you change this, the server is checked before saving.",
+	"edit_games_gone": "Nothing was saved. Not in the room at this address: {names}.",
+	"edit_games_none": "Tick at least one game to save.",
+	"edit_others": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Show the other player",
+				"countPlural=other": "Show the {count} other players"
+			}
+		}
+	],
+	"edit_delete": "Delete room",
+	"edit_gone_heading": "This room no longer exists",
+	"edit_gone_body": "It was deleted from Amethyst, so there is nothing to edit.",
+	"edit_refresh_port": "Refresh port",
 	"edit_refresh_no_port": "The room page shows no port yet: start the room, then try again.",
 	"hints_heading": "Hints",
 	"hints_left": "{count} still to find",

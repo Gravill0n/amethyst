@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
+import { hold } from "./hold.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -314,6 +315,41 @@ test("setup: room page URL errors, auto-fill and web tracker save", async ({
 	).toHaveCount(0);
 	await expect(url).toHaveAccessibleDescription(hint);
 
+	expect(errors).toEqual([]);
+});
+
+test("setup: Find players waits for the link being read", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/rooms/new");
+	const server = page.getByLabel("Server", { exact: true });
+	const link = page.getByLabel("Room page link");
+	const release = await hold(page, "resolve_room_page");
+	await page.getByLabel("One of your slot names").fill("Gravi_Emerald");
+	await paste(link, "https://archipelago.gg/room/abc");
+	await page.getByRole("button", { name: "Find players" }).click();
+	await expect(page.getByRole("button", { name: "Connecting…" })).toBeVisible();
+	await expect(server).toHaveAccessibleDescription("");
+	await release();
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Pick your games",
+	);
+	const probes = (await mockCalls(page)).filter((c) => c.cmd === "probe_room");
+	expect(probes.map((c) => c.args)).toEqual([
+		{ server: "archipelago.gg:38282", password: "", slot: "Gravi_Emerald" },
+	]);
+
+	// A server typed while the link is read is yours, and stays.
+	await page.goto("/rooms/new?mockRooms=0");
+	const again = await hold(page, "resolve_room_page");
+	await paste(link, "https://archipelago.gg/room/abc");
+	await server.fill("localhost:38281");
+	await again();
+	await page.getByLabel("One of your slot names").fill("Gravi_Emerald");
+	await page.getByRole("button", { name: "Find players" }).click();
+	await expect(page.getByText("Other players: via web tracker.")).toBeVisible();
+	await page.getByRole("button", { name: "Back" }).click();
+	await expect(server).toHaveValue("localhost:38281");
 	expect(errors).toEqual([]);
 });
 
