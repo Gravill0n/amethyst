@@ -66,8 +66,8 @@ pub struct Setup {
     pub helper: HelperState,
     /// Universal Tracker is installed.
     pub tracker: bool,
-    /// How many apworlds are in `worlds`, without our helper. `None`: no such folder, or it can't be
-    /// read.
+    /// How many apworlds are in `worlds`, without our helper. `None`: no such folder, it can't be
+    /// read, or not [`counted`](Setup::counted).
     pub apworlds: Option<usize>,
     /// Its folder for the players' YAMLs, where the helper looks for a slot's. It may not exist yet.
     pub players: PathBuf,
@@ -120,27 +120,34 @@ pub fn setup(saved: Option<&Path>, places: &Places) -> Option<Setup> {
         "tracker/__init__.py",
         "tracker/__init__.pyc",
     ];
-    // What Archipelago loads: `worlds/__init__.py`, 0.6.8.
-    let apworlds = count(&worlds, |name| {
-        name.ends_with(".apworld") && !name.starts_with(['_', '.']) && name != HELPER_FILE
-    });
-    // The helper reads every file there but the hidden ones, whatever its extension.
-    let players = worlds.with_file_name("Players");
-    let yamls = count(&players, |name| {
-        let lower = name.to_ascii_lowercase();
-        (lower.ends_with(".yaml") || lower.ends_with(".yml")) && !name.starts_with('.')
-    });
     Some(Setup {
         version,
         chosen: saved.is_some(),
         helper,
         tracker: tracker.into_iter().any(is_world),
-        apworlds,
-        yamls,
+        apworlds: None,
+        yamls: None,
         path,
+        players: worlds.with_file_name("Players"),
         worlds,
-        players,
     })
+}
+
+impl Setup {
+    /// With its files counted, for the page. Not for starting the helper: a slow folder would hold
+    /// the room's connection back.
+    pub fn counted(mut self) -> Self {
+        // What Archipelago loads: `worlds/__init__.py`, 0.6.8.
+        self.apworlds = count(&self.worlds, |name| {
+            name.ends_with(".apworld") && !name.starts_with(['_', '.']) && name != HELPER_FILE
+        });
+        // The helper reads every file there but the hidden ones, whatever its extension.
+        self.yamls = count(&self.players, |name| {
+            let lower = name.to_ascii_lowercase();
+            (lower.ends_with(".yaml") || lower.ends_with(".yml")) && !name.starts_with('.')
+        });
+        self
+    }
 }
 
 /// How many files of `dir` have a name that `counts`. It opens none of them, and doesn't look in
@@ -550,7 +557,7 @@ pub(crate) mod tests {
         let pc = Computer::new();
         let launcher = pc.launcher("opt", "[0, 6, 8]");
         let counts = || {
-            let setup = setup(Some(&launcher), &pc.places()).unwrap();
+            let setup = setup(Some(&launcher), &pc.places()).unwrap().counted();
             assert_eq!(setup.players, pc.0.join("opt/Players"));
             (setup.apworlds, setup.yamls)
         };

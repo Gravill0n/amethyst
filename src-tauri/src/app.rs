@@ -274,6 +274,12 @@ pub fn edit_room(
     }
     let web_tracker = checked_tracker(input.web_tracker)?;
     let has_password = match &input.password {
+        // The page asks for the password first.
+        PasswordChange::Keep
+            if old.has_password && server_host(&input.server) != server_host(&old.server) =>
+        {
+            return Err(SaveError::Other("the password is another server's".into()));
+        }
         PasswordChange::Keep => old.has_password,
         PasswordChange::Set(pw) if pw.is_empty() => {
             return Err(SaveError::Other("empty password".into()));
@@ -503,7 +509,7 @@ pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
 
 /// The user's Archipelago, or the one proposed, and what it still needs. `None`: none was found.
 pub fn logic_setup(state: &AppState) -> Option<Setup> {
-    saved_setup(&state.config_dir, &state.places)
+    saved_setup(&state.config_dir, &state.places).map(Setup::counted)
 }
 
 fn saved_setup(config_dir: &Path, places: &Places) -> Option<Setup> {
@@ -618,7 +624,8 @@ pub fn port_action(page: &str, running: &str, saved: &str) -> PortAction {
 /// (`checked` holds each room's last lookup), for a runner on `running`. A server different from
 /// `running` is returned (to restart there), after writing it to `rooms.json` unless it is already
 /// saved. Everything else returns `None` and changes nothing: no `room_id`, too soon, a failed
-/// lookup, the runner's server, the room edited meanwhile, or a failed write. `rooms` is never
+/// lookup, the runner's server, another host than a saved password's, the room edited meanwhile, or
+/// a failed write. `rooms` is never
 /// locked across the lookup.
 pub async fn refresh_port(
     config_dir: &Path,
@@ -651,6 +658,10 @@ pub async fn refresh_port(
         .rooms
         .iter_mut()
         .find(|r| r.id == id && r.server == old)?;
+    // A new port, on the host that has the password: the link can be to any site.
+    if room.has_password && server_host(&server) != server_host(&old) {
+        return None;
+    }
     match port_action(&server, running, &old) {
         PortAction::Keep => return None,
         PortAction::Restart => return Some(server),
@@ -2368,7 +2379,7 @@ mod tests {
     fn edit(password: PasswordChange) -> UpdateRoomInput {
         UpdateRoomInput {
             name: "Edited".into(),
-            server: "otherhost:1".into(),
+            server: "localhost:1".into(),
             password,
             known_slot: "Alice".into(),
             seed_name: "SEED".into(),
@@ -2482,7 +2493,7 @@ mod tests {
         let saved = &on_disk.rooms[0];
         assert_eq!(
             (saved.name.as_str(), saved.server.as_str()),
-            ("Edited", "otherhost:1")
+            ("Edited", "localhost:1")
         );
         assert_eq!((saved.has_password, saved.team), (true, 2));
         assert_eq!(on_disk.active.as_deref(), Some("a"));
@@ -2572,6 +2583,23 @@ mod tests {
         // A passwordless room has no entry to lose: no warning.
         let res = edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Clear)).unwrap();
         assert!(!res.keyring_unavailable);
+    }
+
+    #[test]
+    fn update_never_keeps_a_password_for_another_host() {
+        let dir = temp_dir("edit-host");
+        let mut file = two_rooms();
+        let before = file.clone();
+        let mut to = |id, server: &str| {
+            let mut e = edit(PasswordChange::Keep);
+            e.server = server.into();
+            let got = edit_room(&dir, &mut file, &Untouchable, id, e);
+            (got.is_ok(), file.clone())
+        };
+        assert_eq!(to("a", "evil.example:38281"), (false, before));
+        // Another port of its own host keeps it, and a room without one can go anywhere.
+        assert!(to("a", "wss://LOCALHOST:2").0);
+        assert!(to("b", "evil.example:38281").0);
     }
 
     #[test]
@@ -2668,7 +2696,7 @@ mod tests {
         })
         .unwrap()
         .unwrap();
-        assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
+        assert_eq!(got, Some(("localhost:1".into(), "new".into())));
         assert_eq!(runner.snapshot().room_name, "Edited");
     }
 
@@ -2847,6 +2875,36 @@ mod tests {
         assert_eq!(got, None);
         assert_eq!(http.seen().len(), 4);
         assert_eq!(std::fs::read_to_string(rooms_path(&dir)).unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn port_refresh_never_takes_a_saved_password_to_another_host() {
+        let dir = temp_dir("port-host");
+        let http = crate::webtracker::tests::mock(&[(ROOM_STATUS, &room_status(2))], false).await;
+        let gap = Duration::from_secs(60);
+        for has_password in [true, false] {
+            let mut file = hosted_file(&dir, "archipelago.gg:1", &http.base);
+            file.rooms[0].has_password = has_password;
+            rooms::save(&rooms_path(&dir), &file).unwrap();
+            let rooms = Mutex::new(file.clone());
+            let got = refresh_port(
+                &dir,
+                &rooms,
+                &Mutex::default(),
+                "a",
+                gap,
+                "archipelago.gg:1",
+            )
+            .await;
+            assert_eq!(http.seen().len(), if has_password { 1 } else { 2 });
+            if has_password {
+                assert_eq!(got, None);
+                assert_eq!(*rooms.lock().unwrap(), file);
+                assert_eq!(rooms::load(&rooms_path(&dir)), file);
+            } else {
+                assert_eq!(got.as_deref(), Some("127.0.0.1:2"));
+            }
+        }
     }
 
     #[test]
