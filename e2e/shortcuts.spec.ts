@@ -140,7 +140,6 @@ test("? typed in a field or a select opens nothing", async ({ page }) => {
 	await expect(list(page)).toBeHidden();
 	// A checkbox is not typed in.
 	await page.keyboard.press("Control+,");
-	await page.getByRole("main").locator("summary").click();
 	await page.getByRole("main").getByRole("checkbox").first().focus();
 	await page.keyboard.press("?");
 	await expect(list(page)).toBeVisible();

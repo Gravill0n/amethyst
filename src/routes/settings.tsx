@@ -10,9 +10,10 @@ import {
 	retryLogic,
 	setUpHelper,
 } from "../ipc.ts";
-import { LanguageSwitch } from "../LanguageSwitch.tsx";
 import { NotifySwitches } from "../NotifySwitches.tsx";
 import { m } from "../paraglide/messages.js";
+import { getLocale, locales, setLocale } from "../paraglide/runtime.js";
+import { openShortcuts } from "../shell/ShortcutsDialog.tsx";
 import { PageHeader } from "../ui.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
@@ -50,14 +51,11 @@ const needsSetUp = (setup: LogicSetup | null) =>
 export function SettingsPage() {
 	return (
 		<main className="max-w-5xl space-y-4.5 p-4 leading-5.5">
-			<PageHeader title={m.settings_heading()}>
-				<div className="flex flex-wrap items-center gap-4">
-					<NotifySwitches />
-					<LanguageSwitch />
-				</div>
-			</PageHeader>
+			<PageHeader title={m.settings_heading()} />
 			<div className="max-w-205 space-y-6">
 				<LogicSettings />
+				<NotifySwitches loaded={route.useLoaderData().notify} />
+				<GeneralSettings />
 			</div>
 		</main>
 	);
@@ -65,7 +63,7 @@ export function SettingsPage() {
 
 function LogicSettings() {
 	const ids = useId();
-	const loaded = route.useLoaderData();
+	const loaded = route.useLoaderData().setup;
 	const [setup, setSetup] = useState(loaded);
 	const [error, setError] = useState<string | null>(null);
 	const [pending, setPending] = useState(false);
@@ -240,6 +238,70 @@ function LogicSettings() {
 						</FolderRow>
 					</>
 				)}
+			</ul>
+		</section>
+	);
+}
+
+const LANGUAGES = { en: "English", fr: "Français" };
+/** Set while the page reloads in another language: the select then takes the focus back. */
+const CHANGED = "language-changed";
+
+function GeneralSettings() {
+	const ids = useId();
+	const language = useRef<HTMLSelectElement>(null);
+	useEffect(() => {
+		if (!sessionStorage.getItem(CHANGED)) return;
+		sessionStorage.removeItem(CHANGED);
+		language.current?.focus({ preventScroll: true });
+	}, []);
+
+	return (
+		<section aria-labelledby={`${ids}-title`}>
+			<h2 id={`${ids}-title`} className="text-lg leading-6.5">
+				{m.settings_general_heading()}
+			</h2>
+			<ul>
+				<Row
+					title={m.language_label()}
+					action={
+						<select
+							ref={language}
+							aria-label={m.language_label()}
+							aria-describedby={`${ids}-language`}
+							value={getLocale()}
+							onChange={(e) => {
+								sessionStorage.setItem(CHANGED, "1");
+								// Saves the choice and reloads the page, which tells Rust (main.tsx).
+								setLocale(e.target.value as keyof typeof LANGUAGES);
+							}}
+							className="h-11 min-w-37.5 rounded-lg border border-line px-3"
+						>
+							{locales.map((l) => (
+								<option key={l} value={l} lang={l}>
+									{LANGUAGES[l]}
+								</option>
+							))}
+						</select>
+					}
+				>
+					<p id={`${ids}-language`}>{m.settings_language_help()}</p>
+				</Row>
+				<Row
+					title={m.shortcuts_heading()}
+					action={
+						<button
+							type="button"
+							aria-haspopup="dialog"
+							onClick={openShortcuts}
+							className={secondary}
+						>
+							{m.settings_shortcuts_show()}
+						</button>
+					}
+				>
+					<p>{m.settings_shortcuts_help()}</p>
+				</Row>
 			</ul>
 		</section>
 	);

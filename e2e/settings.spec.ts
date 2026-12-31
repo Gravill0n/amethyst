@@ -146,7 +146,9 @@ test("with no Archipelago found, the user chooses it", async ({ page }) => {
 	const errors = trackErrors(page);
 	await open(page, "none");
 	await expect(status(page)).toContainText("Archipelago wasn't found");
-	await expect(main(page).getByRole("listitem")).toHaveCount(1);
+	await expect(
+		page.getByRole("region", { name: "Logic" }).getByRole("listitem"),
+	).toHaveCount(1);
 	await expect(row(page, "Archipelago")).toContainText("Not found");
 	await expect(button(page, "Set up")).toHaveCount(0);
 
@@ -335,6 +337,27 @@ test("Back returns to the page Settings was opened from", async ({ page }) => {
 	await expect(link).toHaveAttribute("aria-current", "page");
 	await page.getByRole("banner").getByLabel("Back").click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
+});
+
+test("Show shortcuts opens the list, and closing it gives the focus back", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await open(page, "ready");
+	const show = button(page, "Show shortcuts");
+	await show.click();
+	const list = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+	await expect(list).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(list).toBeHidden();
+	await expect(show).toBeFocused();
+
+	await page.keyboard.press("Enter");
+	await list.getByRole("button", { name: "Close" }).click();
+	await expect(list).toBeHidden();
+	await expect(show).toBeFocused();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
 });
 
 test("the page is in French", async ({ page }) => {

@@ -8,7 +8,13 @@ import {
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
-import { getLogicSetup, getRoom, listRooms, setLocale } from "./ipc.ts";
+import {
+	getLogicSetup,
+	getNotifyTypes,
+	getRoom,
+	listRooms,
+	setLocale,
+} from "./ipc.ts";
 import { followOverview, loadOverview } from "./live.ts";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
@@ -115,7 +121,17 @@ const hintsRoute = createRoute({
 const settingsRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/settings",
-	loader: getLogicSetup,
+	loader: async () => {
+		const [setup, notify] = await Promise.all([
+			getLogicSetup(),
+			// The rest of the page works without them.
+			getNotifyTypes().then(
+				(value) => ({ ok: true as const, value }),
+				(e) => ({ ok: false as const, error: String(e) }),
+			),
+		]);
+		return { setup, notify };
+	},
 	// The page keeps its own copy: never start it from a cached one.
 	gcTime: 0,
 	component: SettingsPage,

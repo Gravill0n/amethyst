@@ -76,7 +76,7 @@ for (const locale of ["en", "fr"])
 		);
 		await page.goto("/settings?mockRooms=1&mockActive=1");
 		await expect(
-			page.getByRole("main").getByRole("heading", { level: 2 }),
+			page.getByRole("main").getByRole("heading", { level: 2 }).first(),
 		).toHaveCSS("font-family", /^Geologica,/);
 		await expect(page.locator("body")).toHaveCSS(
 			"font-family",

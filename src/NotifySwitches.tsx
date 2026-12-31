@@ -1,42 +1,31 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { getNotifyTypes, type NotifyTypes, setNotifyTypes } from "./ipc.ts";
+import { type NotifyTypes, type Result, setNotifyTypes } from "./ipc.ts";
 import { m } from "./paraglide/messages.js";
+import { Alert } from "./routes/room-form.tsx";
 
-/** Which types of notification are on, for every slot: a panel over the page. */
-export function NotifySwitches() {
+/** Which types of notification are on, for all your games: a section of Settings. `loaded` is what
+ * Rust had when the page opened, or why it can't be read. */
+export function NotifySwitches({
+	loaded,
+}: {
+	loaded: Result<NotifyTypes, string>;
+}) {
 	const ids = useId();
-	const details = useRef<HTMLDetailsElement>(null);
+	const types = loaded.ok ? loaded.value : null;
 	// What Rust has, as far as we know; `shown` is ahead of it while changes are being saved.
-	const saved = useRef<NotifyTypes | null>(null);
-	const [shown, setShown] = useState<NotifyTypes | null>(null);
-	const [error, setError] = useState<string | null>(null);
+	const saved = useRef(types);
+	const [shown, setShown] = useState(types);
+	const [error, setError] = useState(
+		loaded.ok ? null : m.notify_types_load_failed({ error: loaded.error }),
+	);
 	const lastSave = useRef<Promise<void>>(Promise.resolve());
+	const alert = useRef<HTMLDivElement>(null);
 
+	// It can be just below what a small window shows.
 	useEffect(() => {
-		const onPointerDown = (e: PointerEvent) => {
-			if (details.current && !details.current.contains(e.target as Node))
-				details.current.open = false;
-		};
-		document.addEventListener("pointerdown", onPointerDown);
-		return () => document.removeEventListener("pointerdown", onPointerDown);
-	}, []);
-
-	/** Loads the saved types; after a failure, the next opening tries again. */
-	async function load() {
-		if (saved.current) return;
-		setError(null);
-		try {
-			const types = await getNotifyTypes();
-			// Closed and reopened meanwhile: the first answer counts, changes may follow it.
-			if (saved.current) return;
-			saved.current = types;
-			setShown(types);
-			setError(null);
-		} catch (e) {
-			if (!saved.current)
-				setError(m.notify_types_load_failed({ error: String(e) }));
-		}
-	}
+		if (error && saved.current)
+			alert.current?.scrollIntoView({ block: "nearest" });
+	}, [error]);
 
 	/** Saves one change after the ones before it, on top of those that worked: Rust takes the full
 	 * set, so building it any earlier could save again a change that failed. */
@@ -58,7 +47,7 @@ export function NotifySwitches() {
 		lastSave.current = save;
 	}
 
-	const types: [keyof NotifyTypes, string][] = [
+	const labels: [keyof NotifyTypes, string][] = [
 		["unlocked", m.notify_types_unlocked()],
 		["unstuck", m.notify_types_unstuck()],
 		["hint", m.notify_types_hint()],
@@ -67,46 +56,39 @@ export function NotifySwitches() {
 	];
 
 	return (
-		<details
-			ref={details}
-			className="relative text-sm"
-			onToggle={(e) => {
-				if (e.currentTarget.open) load();
-			}}
-			onKeyDown={(e) => {
-				if (e.key !== "Escape") return;
-				e.currentTarget.open = false;
-				e.currentTarget.querySelector("summary")?.focus();
-			}}
-		>
-			<summary className="cursor-pointer rounded px-2 py-1 font-medium">
-				{m.slot_notify_heading()}
-			</summary>
-			<div className="absolute right-0 z-10 mt-1 w-80 space-y-2 rounded border border-line bg-panel p-3 shadow-lg">
-				{shown && (
-					<fieldset aria-describedby={`${ids}-help`}>
-						<legend className="mb-1">{m.notify_types_legend()}</legend>
-						{types.map(([type, label]) => (
-							<label key={type} className="flex items-center gap-2 py-0.5">
+		<section aria-labelledby={`${ids}-title`}>
+			<h2 id={`${ids}-title`} className="text-lg leading-6.5">
+				{m.settings_notify_heading()}
+			</h2>
+			{shown && (
+				<fieldset
+					aria-describedby={`${ids}-help`}
+					className="border-b border-raised py-2"
+				>
+					<legend className="text-sm text-dim">
+						{m.notify_types_legend()}
+					</legend>
+					<div className="grid grid-cols-[repeat(auto-fit,minmax(min(230px,100%),1fr))] gap-x-5">
+						{labels.map(([type, label]) => (
+							<label key={type} className="flex min-h-10 items-center gap-2.5">
 								<input
 									type="checkbox"
 									checked={shown[type]}
 									onChange={(e) => change(type, e.target.checked)}
+									className="size-4.5 shrink-0"
 								/>
 								{label}
 							</label>
 						))}
-					</fieldset>
-				)}
-				{error && (
-					<p role="alert" className="break-words text-danger">
-						{error}
+					</div>
+					<p id={`${ids}-help`} className="text-sm text-dim">
+						{m.notify_types_help()}
 					</p>
-				)}
-				<p id={`${ids}-help`} className="text-dim">
-					{m.notify_types_help()}
-				</p>
+				</fieldset>
+			)}
+			<div ref={alert} className="mt-3 scroll-my-4 wrap-anywhere empty:hidden">
+				<Alert text={error} />
 			</div>
-		</details>
+		</section>
 	);
 }

@@ -637,7 +637,7 @@ test("a failed silence save shows an alert and restores the control, EN and FR",
 	await page.reload();
 	await silence.click();
 	await expect(page.getByRole("main").getByRole("alert")).toHaveText(
-		"Impossible d'enregistrer la mise en sourdine : mock: set_slot_muted failed",
+		"Impossible de couper ou de rétablir les notifications : mock: set_slot_muted failed",
 	);
 	await expect(silence).toHaveAttribute("aria-pressed", "false");
 	await noHorizontalScroll(page);
