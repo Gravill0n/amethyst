@@ -41,9 +41,13 @@ fn check(game: &str, points: [(&str, usize, usize); 3]) {
         let mut session = Session::new("", "", "", dir.join("no-cache"));
         session.preload_datapackage(name, &package);
         for frame in frames.lines() {
-            for packet in serde_json::from_str::<Vec<Value>>(frame).unwrap() {
+            let packets = serde_json::from_str::<Vec<Value>>(frame).unwrap();
+            for packet in &packets {
                 let cmd = packet["cmd"].as_str().unwrap();
                 assert!(COMMANDS.contains(&cmd), "{game} {point}: {cmd}");
+                // `ap::slot` tells the replayed items by it: they get no arrival time.
+                let replay = cmd != "ReceivedItems" || packets[0]["cmd"] == "Connected";
+                assert!(replay, "{game} {point}: items apart from `Connected`");
                 if cmd == "RoomInfo" {
                     assert_eq!(packet["password"], false, "{game} {point}");
                     let checksum = &packet["datapackage_checksums"][name];

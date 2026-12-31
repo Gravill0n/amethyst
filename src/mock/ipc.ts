@@ -14,6 +14,7 @@ import {
 	type NotifyTypes,
 	type Overview,
 	type ProbeSlot,
+	type ReceivedItem,
 	type RoomEdit,
 	type RoomPage,
 	type RoomProbe,
@@ -84,6 +85,8 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
+	/** Your slots' newest item by name; absent in state saved before it existed. */
+	lastItem?: Record<string, ReceivedItem>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
 	/** `mockDetail`: what goes with the reason in `logic`. */
@@ -345,6 +348,12 @@ function itemSend(
 	};
 }
 
+/** Received before Amethyst connected, so without a time. */
+const SEED_LAST_ITEM: Record<string, ReceivedItem> = {
+	Gravi_Emerald: { name: "Surf", sender: "Ash", flags: 1, time: null },
+	Gravi_Zelda: { name: "Bow", sender: "Gravi_Zelda", flags: 2, time: null },
+};
+
 /** One line of every kind the chat panel renders. */
 const SEED_CHAT: ChatLine[] = [
 	plain(
@@ -467,6 +476,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
+		lastItem: { ...SEED_LAST_ITEM },
 		logic,
 		detail: params.get("mockDetail"),
 		retryFails: params.get("mockRetry") === "fail",
@@ -503,9 +513,12 @@ export function createMock(
 	const setup = () => (s.setup === undefined ? READY_SETUP : s.setup);
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
 
-	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0. */
+	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0, and the items
+	 * received so far without their times. */
 	function restart() {
 		s.runner++;
+		for (const [name, it] of Object.entries(s.lastItem ?? {}))
+			s.lastItem = { ...s.lastItem, [name]: { ...it, time: null } };
 		s.chat = [];
 		s.chatNextId = 0;
 		emittedId = 0;
@@ -618,6 +631,7 @@ export function createMock(
 			room.my_slots.includes(h.receiving) || room.my_slots.includes(h.finding);
 		return {
 			room_id: room.id,
+			room_name: room.name,
 			runner: s.runner,
 			seed_name: room.seed_name,
 			banner: s.banner,
@@ -656,6 +670,7 @@ export function createMock(
 					total,
 					goal_status,
 					last_sent: s.lastSent[slot.name] ?? null,
+					last_item: mine ? (s.lastItem?.[slot.name] ?? null) : null,
 					logic,
 					hint_points: mine ? (s.hintPoints?.[slot.name] ?? 0) : null,
 					hint_cost: mine ? (HINT_COST[slot.name] ?? 1) : null,
@@ -911,7 +926,7 @@ export function createMock(
 		calls,
 		handle,
 		overview,
-		/** Advances the counts, adds one ItemSend and returns the active room's overview. */
+		/** Advances the counts, sends one item and returns the active room's overview. */
 		tick() {
 			s.ticks++;
 			endRetry();
@@ -924,7 +939,12 @@ export function createMock(
 						? from
 						: room.slots[(s.ticks + 1) % room.slots.length].name;
 				addChat(itemSend(from, to, "Rupee", 0, `Check ${s.ticks}`));
-				s.lastSent[from] = Date.now();
+				const time = Date.now();
+				s.lastSent[from] = time;
+				s.lastItem = {
+					...s.lastItem,
+					[to]: { name: "Rupee", sender: from, flags: 0, time },
+				};
 			}
 			return overview();
 		},

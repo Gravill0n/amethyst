@@ -78,6 +78,8 @@ pub struct SlotStatus {
     pub missing: Arc<BTreeSet<i64>>,
     /// Received item ids in order (full slots), as of the current connection.
     pub items: Arc<Vec<i64>>,
+    /// The last [`RECENT_ITEMS`] of `items`, newest first.
+    pub recent: Vec<ReceivedItem>,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
     /// The slot's latest logic (full slots); `Loading` for the others.
@@ -93,6 +95,22 @@ pub struct SlotStatus {
     pub hint_points: i64,
     /// `RoomInfo.hint_cost` (percent), set at each `Connected` (full slots); see [`hint_cost`].
     pub hint_cost_pct: i64,
+}
+
+/// How many received items keep their details ([`SlotStatus::recent`]).
+const RECENT_ITEMS: usize = 5;
+
+/// One received item, named.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ReceivedItem {
+    pub name: String,
+    /// Who found it (their number when unknown); null for one the server itself gave, such as the
+    /// start inventory.
+    pub sender: Option<String>,
+    pub flags: i64,
+    /// Unix ms of its arrival; null if it came before Amethyst connected, or while it was away: the
+    /// server gives no time.
+    pub time: Option<u64>,
 }
 
 /// A hint's price in points, as MultiServer `get_hint_cost` computes it: `pct` percent of the
@@ -323,9 +341,7 @@ async fn run_slot(
                 }
                 // Locked once, so that a reader can't make each event copy the lists it holds.
                 let mut map = shared.lock().unwrap();
-                for ev in events {
-                    tracker.apply(&mut map, &cfg.name, s, ev, now);
-                }
+                tracker.frame(&mut map, &cfg.name, s, events, now);
                 if let (true, Some(st)) = (connected, map.get_mut(&cfg.name)) {
                     st.epoch = epoch;
                 }
@@ -416,6 +432,31 @@ struct Tracker {
 }
 
 impl Tracker {
+    /// The events of one server frame, which arrived at `now`, with the session as it is after it.
+    fn frame(
+        &mut self,
+        map: &mut BTreeMap<String, SlotStatus>,
+        name: &str,
+        s: &Session,
+        events: &[HandlerEvent],
+        now: u64,
+    ) {
+        let before = map.get(name).map_or(0, |st| st.items.len());
+        for ev in events {
+            self.apply(map, name, s, ev, now);
+        }
+        let Some(status) = map.get_mut(name) else {
+            return;
+        };
+        // MultiServer (`process_client_cmd`, "Connect") sends the items to replay in the same frame
+        // as `Connected`: when they arrived is unknown.
+        let connected = events.contains(&HandlerEvent::Clear);
+        if connected || status.items.len() != before {
+            let arrival = (!connected).then_some(now);
+            status.recent = recent_items(s, &status.recent, before, arrival);
+        }
+    }
+
     fn apply(
         &mut self,
         map: &mut BTreeMap<String, SlotStatus>,
@@ -483,6 +524,40 @@ impl Tracker {
         status.checked = checked;
         status.total = checked + slot.missing.len();
     }
+}
+
+/// The newest of `s`'s items. `known` were the newest when there were `count`: an item among them
+/// keeps its time, on a new connection too since an item's index never changes. The others arrived
+/// at `arrival`.
+fn recent_items(
+    s: &Session,
+    known: &[ReceivedItem],
+    count: usize,
+    arrival: Option<u64>,
+) -> Vec<ReceivedItem> {
+    let Some(slot) = s.slot() else { return vec![] };
+    let names = s.names(&slot.game);
+    let player = |n: i64| {
+        let known = slot.slot_info.get(&n);
+        known.map_or_else(|| n.to_string(), |p| p.name.clone())
+    };
+    let newest = s.items().iter().enumerate().rev().take(RECENT_ITEMS);
+    newest
+        .map(|(index, it)| {
+            let name = names.item_name(it.item);
+            let sender = (it.player != 0).then(|| player(it.player));
+            // Another item there: the server went back to an older save.
+            let before = (count.checked_sub(index + 1))
+                .and_then(|i| known.get(i))
+                .filter(|k| (&k.name, &k.sender) == (&name, &sender));
+            ReceivedItem {
+                time: before.map_or(arrival, |k| k.time),
+                name,
+                sender,
+                flags: it.flags,
+            }
+        })
+        .collect()
 }
 
 /// Names `h` from `s`'s roster and data packages.
@@ -1264,11 +1339,11 @@ pub(crate) mod tests {
             ("Bob".to_owned(), SlotStatus::default()),
         ]);
         for (t, f) in (1u64..).zip(frames) {
+            let mut events = vec![];
             session
-                .handle_frame(&frame(f.clone()), |s, ev| {
-                    tracker.apply(&mut map, "Alice", s, ev, t)
-                })
+                .handle_frame(&frame(f.clone()), |_, ev| events.push(ev.clone()))
                 .unwrap();
+            tracker.frame(&mut map, "Alice", &session, &events, t);
         }
         map
     }
@@ -1443,5 +1518,87 @@ pub(crate) mod tests {
         let alice = &map["Alice"];
         assert_eq!((alice.checked, alice.total), (2, 4));
         assert_eq!(alice.last_sent, None);
+    }
+
+    /// Alice's newest items after `frames` (the first is frame 2): (name, sender, time).
+    fn recent(frames: &[Value]) -> Vec<(String, Option<String>, Option<u64>)> {
+        let mut all = vec![json!([room_info(), data_package()])];
+        all.extend_from_slice(frames);
+        let items = track(&all)["Alice"].recent.clone();
+        items
+            .into_iter()
+            .map(|i| (i.name, i.sender, i.time))
+            .collect()
+    }
+
+    fn got(name: &str, sender: &str, time: Option<u64>) -> (String, Option<String>, Option<u64>) {
+        (name.into(), Some(sender.into()), time)
+    }
+
+    #[test]
+    fn only_items_that_arrive_while_connected_have_a_time() {
+        let replay = json!([connected(1), items(0, &[(13, 2)])]);
+        assert_eq!(
+            recent(std::slice::from_ref(&replay)),
+            [got("Potion", "Bob", None)]
+        );
+        assert_eq!(
+            recent(&[replay, json!([items(1, &[(20, 1)])])]),
+            [got("Badge", "Alice", Some(3)), got("Potion", "Bob", None)]
+        );
+        // The first item ever, on a connection that had none to replay.
+        assert_eq!(
+            recent(&[json!([connected(1)]), json!([items(0, &[(13, 9)])])]),
+            [got("Potion", "9", Some(3))]
+        );
+    }
+
+    #[test]
+    fn an_item_from_the_server_has_no_sender() {
+        let start = json!([connected(1), items(0, &[(13, 0)])]);
+        assert_eq!(recent(&[start]), [("Potion".into(), None, None)]);
+    }
+
+    #[test]
+    fn the_five_newest_items_are_kept_newest_first_with_their_flags() {
+        let mut last = items(6, &[(20, 1)]);
+        last["items"][0]["flags"] = json!(1);
+        let map = track(&[
+            json!([room_info(), data_package()]),
+            json!([connected(1), items(0, &[(13, 2); 6])]),
+            json!([last]),
+        ]);
+        let flags: Vec<_> = (map["Alice"].recent.iter())
+            .map(|i| (i.name.as_str(), i.flags))
+            .collect();
+        let potion = ("Potion", 0);
+        assert_eq!(flags, [("Badge", 1), potion, potion, potion, potion]);
+    }
+
+    #[test]
+    fn a_reconnection_keeps_the_known_times_and_makes_up_none() {
+        let first = json!([connected(1), items(0, &[(13, 2)])]);
+        let live = json!([items(1, &[(20, 1)])]);
+        // The last one was sent while Alice was away.
+        let again = json!([connected(1), items(0, &[(13, 2), (20, 1), (13, 2)])]);
+        let replayed = [
+            got("Potion", "Bob", None),
+            got("Badge", "Alice", Some(3)),
+            got("Potion", "Bob", None),
+        ];
+        let frames = [first.clone(), live.clone(), again.clone()];
+        assert_eq!(recent(&frames), replayed);
+        assert_eq!(recent(&[&frames[..], &[again]].concat()), replayed, "twice");
+        // Nothing to replay, then a server that went back to an older save.
+        assert_eq!(
+            recent(&[first.clone(), live.clone(), json!([connected(1)])]),
+            []
+        );
+        let other = json!([connected(1), items(0, &[(13, 2), (13, 1)])]);
+        assert_eq!(
+            recent(&[first, live, other]),
+            [got("Potion", "Alice", None), got("Potion", "Bob", None)],
+            "another item than the one received then"
+        );
     }
 }

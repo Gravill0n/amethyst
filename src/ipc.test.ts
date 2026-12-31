@@ -69,6 +69,7 @@ const row = {
 	total: 2,
 	goal_status: 30,
 	last_sent: 7,
+	last_item: { name: "Potion", sender: "P2", flags: 1, time: 8 },
 	logic: { kind: "Ready", detail: { in_logic: 4, goal: true } },
 	hint_points: 12,
 	hint_cost: 5,
@@ -89,6 +90,7 @@ test("schemas accept the Rust serde shapes", () => {
 	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
 	const o = Overview.parse({
 		room_id: "r",
+		room_name: "Weekly",
 		runner: 3,
 		seed_name: "s",
 		banner: "PasswordUnavailable",
@@ -99,10 +101,13 @@ test("schemas accept the Rust serde shapes", () => {
 	});
 	expect(o.slots[0]).toEqual(row);
 	expect(o.hints).toEqual([hint]);
-	// Others' rows: no points, no cost.
-	expect(
-		SlotRow.parse({ ...row, hint_points: null, hint_cost: null }).hint_cost,
-	).toBeNull();
+	expect(o.room_name).toBe("Weekly");
+	// Others' rows: no item, no points, no cost.
+	const other = { last_item: null, hint_points: null, hint_cost: null };
+	expect(SlotRow.parse({ ...row, ...other })).toMatchObject(other);
+	// From the server itself, before this connection.
+	const start = { name: "Potion", sender: null, flags: 0, time: null };
+	expect(SlotRow.parse({ ...row, last_item: start }).last_item).toEqual(start);
 	expect(HintRow.safeParse({ ...hint, found: undefined }).success).toBe(false);
 	// Same JSON as room.rs `hint_requests_go_on_the_requesting_slots_own_connection`.
 	expect(
@@ -448,6 +453,36 @@ test("mock chat covers every kind and parses", async () => {
 		expect(sender.last_sent).not.toBeNull();
 	}
 	expect(Overview.parse(mock.tick()).chat_slot).toBe("Gravi_Emerald");
+});
+
+test("mock names the room and gives your slots' newest item like Rust", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const read = () => Overview.parse(mock.overview());
+	const items = () =>
+		Object.fromEntries(read().slots.map((r) => [r.name, r.last_item]));
+	expect(read().room_name).toBe("Room 1");
+	expect(items()).toMatchObject({
+		Gravi_Emerald: { name: "Surf", sender: "Ash", time: null },
+		Gravi_Zelda: { name: "Bow", sender: "Gravi_Zelda", time: null },
+		Ash: null,
+	});
+
+	// The 12th send goes from the first slot to itself, the 13th from the second to the third.
+	for (let i = 0; i < 12; i++) mock.tick();
+	const got = items().Gravi_Emerald;
+	expect(got).toMatchObject({ name: "Rupee", sender: "Gravi_Emerald" });
+	expect(got?.time).toBeGreaterThan(0);
+	mock.tick();
+	expect(items()).toMatchObject({ Gravi_Emerald: got, Ash: null });
+
+	// A rename restarts the active room: the item is a replayed one then.
+	const { id: _, ...room } = RoomEdit.parse(
+		await mock.handle("get_room", { id: "room-1" }),
+	);
+	const input = { ...room, name: "Friday", password: { kind: "Keep" } };
+	await mock.handle("update_room", { id: "room-1", input });
+	expect(read().room_name).toBe("Friday");
+	expect(items().Gravi_Emerald).toEqual({ ...got, time: null });
 });
 
 test("mock send_chat echoes, answers commands and validates like Rust", async () => {

@@ -446,6 +446,7 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
     let room = file.rooms.iter().find(|r| r.id == id)?;
     Some(Overview {
         room_id: room.id.clone(),
+        room_name: room.name.clone(),
         runner: 0,
         seed_name: room.seed_name.clone(),
         banner: Some(RoomBanner::PasswordUnavailable),
@@ -1647,6 +1648,7 @@ mod tests {
             assert_eq!(o.room_id, "a");
             assert_eq!(o.banner, Some(RoomBanner::PasswordUnavailable));
             assert!(o.slots.is_empty());
+            assert_eq!(o.room_name, file.rooms[0].name);
         }
     }
 
@@ -2654,7 +2656,7 @@ mod tests {
         )
         .unwrap();
         let mut got = None;
-        activate(&dir, &mut file, &secrets, "a", |room, pw| {
+        let runner = activate(&dir, &mut file, &secrets, "a", |room, pw| {
             got = Some((room.server.clone(), pw.to_owned()));
             // Without slots nothing is spawned or dialled.
             let idle = Room {
@@ -2667,6 +2669,7 @@ mod tests {
         .unwrap()
         .unwrap();
         assert_eq!(got, Some(("otherhost:1".into(), "new".into())));
+        assert_eq!(runner.snapshot().room_name, "Edited");
     }
 
     const ROOM_STATUS: &str = "/api/room_status/FakeRoom";

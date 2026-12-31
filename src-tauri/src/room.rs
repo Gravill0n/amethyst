@@ -17,8 +17,8 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, HintRow, Outgoing, Shared, SlotConfig, SlotStatus, TextLink,
-    hint_cost, jittered, now_ms, spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, HintRow, Outgoing, ReceivedItem, Shared, SlotConfig,
+    SlotStatus, TextLink, hint_cost, jittered, now_ms, spawn_slot,
 };
 use crate::helper::{Helper, Report, Why, YamlAnswer};
 use crate::logic::{LogicHandle, LogicId, Source};
@@ -133,6 +133,8 @@ pub enum RoomNotice {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Overview {
     pub room_id: RoomId,
+    /// The saved name.
+    pub room_name: String,
     /// The runner's id, new on every (re)start, 0 with none. Chat ids restart per runner.
     pub runner: u64,
     pub seed_name: String,
@@ -160,6 +162,8 @@ pub struct SlotRow {
     pub goal_status: Option<i64>,
     /// Unix ms of the slot's last item send (self-finds included), null until seen.
     pub last_sent: Option<u64>,
+    /// The newest item your slot received; null before any, and for the others' slots.
+    pub last_item: Option<ReceivedItem>,
     /// Your slots' logic; null for the others'.
     pub logic: Option<SlotLogic>,
     /// Your slots' hint points and what one hint costs; null for the others'.
@@ -363,6 +367,8 @@ pub struct RoomRunner {
     /// Unique per runner in this process (see [`Overview::runner`]).
     id: u64,
     room_id: RoomId,
+    /// As of the start: a rename, like every edit of the active room, starts a new runner.
+    room_name: String,
     seed_name: String,
     /// See [`Source::config_dir`].
     config_dir: PathBuf,
@@ -511,6 +517,7 @@ impl RoomRunner {
         RoomRunner {
             id: next_runner_id(),
             room_id: room.id.clone(),
+            room_name: room.name.clone(),
             seed_name: room.seed_name.clone(),
             config_dir: logic.config_dir,
             server: room.server.clone(),
@@ -721,6 +728,7 @@ impl RoomRunner {
                     total: st.total,
                     goal_status: st.goal_status,
                     last_sent: st.last_sent,
+                    last_item: st.recent.first().filter(|_| *mine).cloned(),
                     logic,
                 }
             })
@@ -741,6 +749,7 @@ impl RoomRunner {
         };
         Overview {
             room_id: self.room_id.clone(),
+            room_name: self.room_name.clone(),
             runner: self.id,
             seed_name: self.seed_name.clone(),
             banner,
@@ -1337,6 +1346,7 @@ pub(crate) mod tests {
         let o = runner.snapshot();
         runner.stop();
         assert_eq!((o.room_id.as_str(), o.seed_name.as_str()), ("r1", "1"));
+        assert_eq!(o.room_name, "Weekly");
         assert_eq!(o.banner, Some(RoomBanner::PasswordRejected));
         let p1 = &o.slots[0];
         assert_eq!(
@@ -1344,9 +1354,17 @@ pub(crate) mod tests {
             ("P1", "Pokemon Emerald", true)
         );
         assert_eq!((p1.checked, p1.total, p1.goal_status), (2, 4, None));
+        let badge = ReceivedItem {
+            name: "Badge".into(),
+            sender: Some("P2".into()),
+            flags: 0,
+            time: None,
+        };
+        assert_eq!(p1.last_item, Some(badge));
         let p2 = &o.slots[1];
         assert!(!p2.mine);
         assert_eq!((p2.checked, p2.total), (2, 4));
+        assert_eq!(p2.last_item, None, "someone else's");
     }
 
     #[tokio::test]
@@ -2581,6 +2599,12 @@ pub(crate) mod tests {
             total: 2,
             goal_status: Some(30),
             last_sent: Some(7),
+            last_item: Some(ReceivedItem {
+                name: "Potion".into(),
+                sender: Some("P2".into()),
+                flags: 1,
+                time: Some(8),
+            }),
             logic: Some(SlotLogic::Ready {
                 in_logic: 4,
                 goal: true,
@@ -2591,6 +2615,7 @@ pub(crate) mod tests {
         };
         let o = Overview {
             room_id: "r".into(),
+            room_name: "Weekly".into(),
             runner: 3,
             seed_name: "s".into(),
             banner: Some(RoomBanner::PasswordUnavailable),
@@ -2607,12 +2632,13 @@ pub(crate) mod tests {
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"room_id": "r", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
+            json!({"room_id": "r", "room_name": "Weekly", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
                 "notice": {"kind": "PortChanged", "detail": {"server": "h:2"}},
                 "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
+                "last_item": {"name": "Potion", "sender": "P2", "flags": 1, "time": 8},
                 "logic": {"kind": "Ready", "detail": {"in_logic": 4, "goal": true}},
                 "hint_points": 12, "hint_cost": 5, "stuck": false}],
                 "hints": [{"receiving": "P1", "finding": "P2", "item": "Hookshot",
@@ -2689,15 +2715,27 @@ pub(crate) mod tests {
         );
         // Null, not omitted: a row of someone else's slot.
         let other = SlotRow {
+            last_item: None,
             logic: None,
             hint_points: None,
             hint_cost: None,
             ..o.slots[0].clone()
         };
         let v = serde_json::to_value(&other).unwrap();
-        for key in ["logic", "hint_points", "hint_cost"] {
+        for key in ["last_item", "logic", "hint_points", "hint_cost"] {
             assert_eq!(v[key], Value::Null, "{key}");
         }
+        // Null too: an item from the server itself, and one from before this connection.
+        let start = ReceivedItem {
+            name: "Potion".into(),
+            sender: None,
+            flags: 0,
+            time: None,
+        };
+        assert_eq!(
+            serde_json::to_value(start).unwrap(),
+            json!({"name": "Potion", "sender": null, "flags": 0, "time": null})
+        );
         assert_eq!(
             serde_json::to_value(ConnState::Reconnecting {
                 attempt: 1,

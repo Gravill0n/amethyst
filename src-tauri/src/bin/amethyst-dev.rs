@@ -572,6 +572,7 @@ mod tests {
             total: 10,
             goal_status: None,
             last_sent: None,
+            last_item: None,
             logic: None,
             hint_points: None,
             hint_cost: None,
@@ -582,6 +583,7 @@ mod tests {
     fn ov(slots: Vec<SlotRow>) -> Overview {
         Overview {
             room_id: "dev".into(),
+            room_name: "dev".into(),
             runner: 1,
             seed_name: "S".into(),
             banner: None,

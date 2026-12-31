@@ -143,6 +143,7 @@ const slotRow = (rest: Partial<SlotRow> = {}): SlotRow => ({
 	total: 10,
 	goal_status: null,
 	last_sent: null,
+	last_item: null,
 	logic: null,
 	hint_points: 12,
 	hint_cost: 5,
