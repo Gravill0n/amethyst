@@ -206,12 +206,16 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 			{ id: 3, name: "Cave", region: "Underground", in_logic: true },
 			{ id: 4, name: "Route", region: null, in_logic: null },
 		],
+		done: [{ id: 5, name: "Summit", region: "Mountain" }],
+		recent: [{ name: "Potion", sender: null, flags: 1, time: 8 }],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
 	const { goal_status: _g, ...noGoal } = detail;
 	const { options_from_yaml: _o, ...noOptions } = detail;
 	const { uses_yaml: _y, ...noYaml } = detail;
-	for (const wrong of [noGoal, noOptions, noYaml])
+	const { done: _d, ...noDone } = detail;
+	const { recent: _r, ...noRecent } = detail;
+	for (const wrong of [noGoal, noOptions, noYaml, noDone, noRecent])
 		expect(SlotDetail.safeParse(wrong).success).toBe(false);
 });
 
@@ -279,6 +283,65 @@ test("mock logic: your slots are Ready, the first one's grows with ticks, others
 	expect(await mock.handle("get_slot", { name: "Ash" })).toBeNull();
 	await mock.handle("disconnect_room", {});
 	expect(await mock.handle("get_slot", { name: "Gravi_Emerald" })).toBeNull();
+});
+
+test("mock: a check that gets done moves from missing to done, like the overview's count", async () => {
+	const { mock, slot } = await mockLogic("");
+	const read = async (name = "Gravi_Zelda") => {
+		const { missing, done } = await slot(name);
+		const o = Overview.parse(mock.overview());
+		expect(done).toHaveLength(
+			o.slots.find((r) => r.name === name)?.checked ?? -1,
+		);
+		const ids = [...missing, ...done].map((x) => x.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		const names = done.map((x) => x.name);
+		expect(names).toEqual([...names].sort());
+		return { missing, done };
+	};
+	expect((await read("Gravi_Emerald")).done).toEqual([]);
+	const before = await read();
+	expect(before.done).toHaveLength(7);
+	expect(before.done.every((x) => x.region)).toBe(true);
+	mock.tick();
+	const after = await read();
+	const { in_logic, ...moved } = before.missing[0];
+	expect(in_logic).toBe(true);
+	expect(after.missing.map((x) => x.id)).toEqual(
+		before.missing.slice(1).map((x) => x.id),
+	);
+	expect(after.done).toHaveLength(8);
+	expect(after.done).toContainEqual(moved);
+
+	// Some are never done.
+	for (let i = 0; i < 40; i++) mock.tick();
+	expect((await read()).missing).toHaveLength(6);
+
+	// Without a ready logic Rust knows no region.
+	const none = await mockLogic("mockLogic=stopped");
+	const { done } = await none.slot("Gravi_Zelda");
+	expect(done).toHaveLength(7);
+	expect(done.every((x) => x.region === null)).toBe(true);
+});
+
+test("mock: the 5 newest items, the first being the overview's, are among all of them", async () => {
+	const { mock, slot } = await mockLogic("");
+	const total = (items: SlotDetail["items"]) =>
+		items.reduce((n, x) => n + x.count, 0);
+	const before = await slot("Gravi_Emerald");
+	expect(before.recent).toHaveLength(5);
+	expect(before.recent.some((x) => x.sender === null)).toBe(true);
+	// The 11th send is the first to Gravi_Emerald.
+	for (let i = 0; i < 11; i++) mock.tick();
+	const { recent, items } = await slot("Gravi_Emerald");
+	expect(recent[0]).toMatchObject({ name: "Rupee", sender: "Lucas" });
+	expect(recent[0].time).toBeGreaterThan(0);
+	expect(recent.slice(1)).toEqual(before.recent.slice(0, 4));
+	expect(total(items)).toBe(total(before.items) + 1);
+	expect(Overview.parse(mock.overview()).slots[0].last_item).toEqual(recent[0]);
+	const names = items.map((x) => x.name);
+	expect(names).toEqual([...names].sort());
+	for (const x of recent) expect(names).toContain(x.name);
 });
 
 test("mockLogic=Loading or a reason: your first slot only, or all yours if the helper can't run", async () => {

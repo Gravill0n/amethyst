@@ -232,6 +232,17 @@ export const SlotDetail = z.object({
 			in_logic: z.boolean().nullable(),
 		}),
 	),
+	/** Checked locations sorted by name; none of them is in `missing`. */
+	done: z.array(
+		z.object({
+			id: z.int(),
+			name: z.string(),
+			/** See `missing`. */
+			region: z.string().nullable(),
+		}),
+	),
+	/** The 5 newest received items, newest first. */
+	recent: z.array(ReceivedItem),
 });
 export type SlotDetail = z.infer<typeof SlotDetail>;
 

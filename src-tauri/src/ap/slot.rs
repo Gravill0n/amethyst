@@ -76,6 +76,8 @@ pub struct SlotStatus {
     pub failures: u32,
     /// The slot's missing locations (full slots), as of the last `Connected` or `RoomUpdate`.
     pub missing: Arc<BTreeSet<i64>>,
+    /// Its checked ones, `checked` of them, always from the same moment as `missing`.
+    pub done: Arc<BTreeSet<i64>>,
     /// Received item ids in order (full slots), as of the current connection.
     pub items: Arc<Vec<i64>>,
     /// The last [`RECENT_ITEMS`] of `items`, newest first.
@@ -516,11 +518,12 @@ impl Tracker {
             }
             _ => {}
         }
-        // `s` may be ahead of `ev`. On one connection the set only shrinks.
-        if *ev == HandlerEvent::Clear || status.missing.len() != slot.missing.len() {
-            status.missing = Arc::new(slot.missing.clone());
-        }
+        // `s` may be ahead of `ev`. On one connection locations only go from missing to checked.
         let checked = slot.checked.len();
+        if *ev == HandlerEvent::Clear || status.done.len() != checked {
+            status.missing = Arc::new(slot.missing.clone());
+            status.done = Arc::new(slot.checked.clone());
+        }
         status.checked = checked;
         status.total = checked + slot.missing.len();
     }
@@ -1518,6 +1521,29 @@ pub(crate) mod tests {
         let alice = &map["Alice"];
         assert_eq!((alice.checked, alice.total), (2, 4));
         assert_eq!(alice.last_sent, None);
+    }
+
+    #[test]
+    fn a_checked_location_moves_from_missing_to_done() {
+        let after = |frames: &[Value]| {
+            let alice = track(frames).remove("Alice").unwrap();
+            let ids = |set: &BTreeSet<i64>| set.iter().copied().collect::<Vec<_>>();
+            assert_eq!(alice.checked, alice.done.len());
+            (ids(&alice.done), ids(&alice.missing))
+        };
+        let update = json!([{"cmd": "RoomUpdate", "checked_locations": [2, 3]}]);
+        let mut frames = vec![json!([data_package()]), json!([connected(1)])];
+        assert_eq!(after(&frames), (vec![1, 2], vec![3, 4]));
+        frames.push(update);
+        assert_eq!(after(&frames), (vec![1, 2, 3], vec![4]));
+        // The server went back to an older save.
+        frames.push(json!([connected(1)]));
+        assert_eq!(after(&frames), (vec![1, 2], vec![3, 4]));
+        // A server that lists a location as both.
+        let mut both = connected(1);
+        both["missing_locations"] = json!([2, 3, 4]);
+        frames.push(json!([both]));
+        assert_eq!(after(&frames), (vec![1, 2], vec![3, 4]));
     }
 
     /// Alice's newest items after `frames` (the first is frame 2): (name, sender, time).

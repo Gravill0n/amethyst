@@ -85,8 +85,8 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
-	/** Your slots' newest item by name; absent in state saved before it existed. */
-	lastItem?: Record<string, ReceivedItem>;
+	/** Every item each slot received, newest first; absent in state saved before it existed. */
+	received?: Record<string, ReceivedItem[]>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
 	/** `mockDetail`: what goes with the reason in `logic`. */
@@ -193,19 +193,6 @@ const manyMissing = (regions: number) =>
 			region,
 		}));
 	}).flat();
-const ITEMS: Record<string, SlotDetail["items"]> = {
-	"Pokemon Emerald": [
-		{ name: "Acro Bike", count: 1 },
-		{ name: "Potion", count: 4 },
-		{ name: "Stone Badge", count: 1 },
-		{ name: "Surf", count: 1 },
-	],
-	"A Link to the Past": [
-		{ name: "Bow", count: 1 },
-		{ name: "Progressive Sword", count: 2 },
-		{ name: "Rupees (20)", count: 3 },
-	],
-};
 /** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
 const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
 const HINT_POINTS: Record<string, number> = {
@@ -294,6 +281,10 @@ const SEED_HINTS: HintRow[] = [
 	}),
 ];
 
+/** Like Rust's order. */
+const byName = (a: { name: string }, b: { name: string }) =>
+	a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
 /** Like room.rs `is_stuck`. */
 const isStuck = (
 	logic: SlotLogic | null,
@@ -349,9 +340,29 @@ function itemSend(
 }
 
 /** Received before Amethyst connected, so without a time. */
-const SEED_LAST_ITEM: Record<string, ReceivedItem> = {
-	Gravi_Emerald: { name: "Surf", sender: "Ash", flags: 1, time: null },
-	Gravi_Zelda: { name: "Bow", sender: "Gravi_Zelda", flags: 2, time: null },
+const received = (
+	name: string,
+	sender: string | null,
+	flags: number,
+): ReceivedItem => ({ name, sender, flags, time: null });
+const SEED_ITEMS: Record<string, ReceivedItem[]> = {
+	Gravi_Emerald: [
+		received("Surf", "Ash", 1),
+		received("Potion", "Gravi_Emerald", 0),
+		received("Stone Badge", "Misty", 1),
+		received("Potion", null, 0),
+		received("Acro Bike", "Ash", 2),
+		received("Potion", null, 0),
+		received("Potion", null, 0),
+	],
+	Gravi_Zelda: [
+		received("Bow", "Gravi_Zelda", 2),
+		received("Progressive Sword", "Gravi_Emerald", 1),
+		received("Rupees (20)", "Samus", 0),
+		received("Progressive Sword", "Link", 1),
+		received("Rupees (20)", null, 0),
+		received("Rupees (20)", null, 0),
+	],
 };
 
 /** One line of every kind the chat panel renders. */
@@ -419,6 +430,8 @@ const SEED_CHAT: ChatLine[] = [
  * `ok`: your first slot uses it, and loads like after a retry if it had no logic; `cancel`; `gone`: the
  * room is no longer running; else the code of a refusal.
  * `mockRegions=<n>`: your slots' missing locations are in n regions, about 4 in each.
+ * Checks done: 0 for Gravi_Emerald, 7 and one more per tick for Gravi_Zelda. Yours at place n in the room
+ * (from 0) has 7n and n % 3 more per tick, taken from its missing locations until 6 are left.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
  * received by the slot; Location: found by the slot there) and takes the cost.
@@ -480,7 +493,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		lastItem: { ...SEED_LAST_ITEM },
+		received: { ...SEED_ITEMS },
 		logic,
 		detail: params.get("mockDetail"),
 		retryFails: params.get("mockRetry") === "fail",
@@ -521,8 +534,11 @@ export function createMock(
 	 * received so far without their times. */
 	function restart() {
 		s.runner++;
-		for (const [name, it] of Object.entries(s.lastItem ?? {}))
-			s.lastItem = { ...s.lastItem, [name]: { ...it, time: null } };
+		for (const [name, items] of Object.entries(s.received ?? {}))
+			s.received = {
+				...s.received,
+				[name]: items.map((it) => ({ ...it, time: null })),
+			};
 		s.chat = [];
 		s.chatNextId = 0;
 		emittedId = 0;
@@ -581,11 +597,22 @@ export function createMock(
 		const { game } = room.slots[i];
 		const first = name === room.my_slots[0];
 		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
-		const missing = s.regions ? manyMissing(s.regions) : MISSING;
-		// Some never come into logic.
-		const max = missing.length - 6;
+		const left = s.regions ? manyMissing(s.regions) : MISSING;
+		// Some never come into logic, and are never done.
+		const max = left.length - 6;
+		const moved = Math.min(max, s.ticks * (i % 3));
+		const missing = left.slice(moved);
+		const done = Array.from({ length: i * 7 }, (_, n) => {
+			const { region } = left[n % left.length];
+			const name = `${region ?? "Sky Pillar"} - Hidden Item ${n + 1}`;
+			return { id: 100_000 + n, name, region };
+		}).concat(left.slice(0, moved));
 		const inLogic =
-			special === "Stuck" ? 0 : first ? Math.min(max, 5 + s.ticks) : 3;
+			special === "Stuck"
+				? 0
+				: first
+					? Math.min(max, missing.length, 5 + s.ticks)
+					: 3;
 		const logic: SlotLogic =
 			special === "Loading" || (special !== null && s.retrying)
 				? { kind: "Loading" }
@@ -595,6 +622,9 @@ export function createMock(
 							kind: "Unavailable",
 							detail: { why: special, detail: s.detail || null },
 						};
+		const all = s.received?.[name] ?? [];
+		const counts = new Map<string, number>();
+		for (const it of all) counts.set(it.name, (counts.get(it.name) ?? 0) + 1);
 		return {
 			name,
 			game,
@@ -604,7 +634,7 @@ export function createMock(
 				first && logic.kind === "Ready" && s.yamlOptions === true,
 			uses_yaml: first && logic.kind !== "Loading" && s.yamlOptions === true,
 			muted: s.muted?.[name] ?? false,
-			items: ITEMS[game] ?? [],
+			items: [...counts].map(([name, count]) => ({ name, count })).sort(byName),
 			// Without a ready logic Rust knows no region.
 			missing: missing.map((x, j) => ({
 				...x,
@@ -612,6 +642,10 @@ export function createMock(
 					? { in_logic: j < inLogic }
 					: { in_logic: null, region: null }),
 			})),
+			done: done
+				.map((x) => (logic.kind === "Ready" ? x : { ...x, region: null }))
+				.sort(byName),
+			recent: all.slice(0, 5),
 		};
 	}
 
@@ -645,11 +679,11 @@ export function createMock(
 			slots: (unreadable ? [] : room.slots).map((slot, i): SlotRow => {
 				const mine = room.my_slots.includes(slot.name);
 				const total = 100 + i * 10;
-				const checked = Math.min(total, i * 7 + s.ticks * (i % 3));
+				const detail = slotDetail(room, slot.name);
+				const checked =
+					detail?.done.length ?? Math.min(total, i * 7 + s.ticks * (i % 3));
 				const goal_status = goalStatus(i);
-				const logic = mine
-					? (slotDetail(room, slot.name)?.logic ?? null)
-					: null;
+				const logic = detail?.logic ?? null;
 				return {
 					name: slot.name,
 					game: slot.game,
@@ -674,7 +708,7 @@ export function createMock(
 					total,
 					goal_status,
 					last_sent: s.lastSent[slot.name] ?? null,
-					last_item: mine ? (s.lastItem?.[slot.name] ?? null) : null,
+					last_item: detail?.recent[0] ?? null,
 					logic,
 					hint_points: mine ? (s.hintPoints?.[slot.name] ?? 0) : null,
 					hint_cost: mine ? (HINT_COST[slot.name] ?? 1) : null,
@@ -948,9 +982,12 @@ export function createMock(
 				addChat(itemSend(from, to, "Rupee", 0, `Check ${s.ticks}`));
 				const time = Date.now();
 				s.lastSent[from] = time;
-				s.lastItem = {
-					...s.lastItem,
-					[to]: { name: "Rupee", sender: from, flags: 0, time },
+				s.received = {
+					...s.received,
+					[to]: [
+						{ name: "Rupee", sender: from, flags: 0, time },
+						...(s.received?.[to] ?? []),
+					],
 				};
 			}
 			return overview();

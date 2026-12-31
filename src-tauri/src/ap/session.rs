@@ -284,13 +284,17 @@ impl Session {
                         .map(|&id| HandlerEvent::Location(id)),
                 );
                 ev.push(HandlerEvent::HintPoints(c.hint_points));
+                let checked: BTreeSet<i64> = c.checked_locations.iter().copied().collect();
                 self.slot = Some(SlotState {
                     team: c.team,
                     slot: c.slot,
                     game,
                     slot_data: c.slot_data.clone().unwrap_or(Value::Null),
-                    checked: c.checked_locations.iter().copied().collect(),
-                    missing: c.missing_locations.iter().copied().collect(),
+                    // Never both, whatever the server says.
+                    missing: (c.missing_locations.iter().copied())
+                        .filter(|id| !checked.contains(id))
+                        .collect(),
+                    checked,
                     slot_info: c.slot_info.clone(),
                     players: c.players.clone(),
                 });

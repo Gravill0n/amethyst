@@ -247,8 +247,10 @@ test("checks are grouped by region, with counts and rows only when open", async 
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	// Gravi_Zelda's 3 checks in logic never change.
-	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	// A tick gets one of Gravi_Zelda's checks done.
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockTicks=0",
+	);
 	const missing = missingSection(page);
 	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
 		"Granite Cave",
@@ -487,7 +489,7 @@ test("700 regions: closed ones have no rows, and long names fit, in French", asy
 	const errors = trackErrors(page);
 	await useLocale(page, "fr");
 	await page.goto(
-		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockRegions=700",
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
 	);
 	const missing = missingSection(page);
 	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(700);
@@ -508,7 +510,9 @@ test("700 regions: closed ones have no rows, and long names fit, in French", asy
 		"Aucun emplacement ni aucune région ne correspond à ce filtre",
 	);
 
-	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockTicks=0",
+	);
 	await expect(region(page, "Autres vérifications")).toContainText(
 		"0 dans la logique, 1 restant",
 	);
