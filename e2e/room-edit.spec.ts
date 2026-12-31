@@ -50,7 +50,7 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 	await expect(password).toHaveAttribute("placeholder", "Unchanged");
 	await expect(password).toHaveAttribute("type", "password");
 	await expect(page.getByLabel("Remove saved password")).toBeVisible();
-	await expect(page.getByLabel("Server (host:port)")).toHaveValue(
+	await expect(page.getByLabel("Server", { exact: true })).toHaveValue(
 		"archipelago.gg:38280",
 	);
 	await expect(
@@ -89,7 +89,7 @@ test("edit from the password banner: check server, Clear, then Set with no keyri
 
 	const save = page.getByRole("button", { name: "Save changes" });
 	const check = page.getByRole("button", { name: "Check server" });
-	const server = page.getByLabel("Server (host:port)");
+	const server = page.getByLabel("Server", { exact: true });
 	await page.getByRole("checkbox", { name: /Gravi_Zelda/ }).uncheck();
 	await page.getByRole("checkbox", { name: /^Ash/ }).check();
 	await server.fill("archipelago.gg:40000");
@@ -237,10 +237,10 @@ test("the room page URL replaces the saved server and sets the tracker", async (
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto("/room/room-1/edit?mockRooms=1");
-	const url = page.getByLabel("Room page URL");
+	const url = page.getByLabel("Room page link");
 	await url.fill("https://archipelago.gg/room/MOCKROOM");
 	await url.blur();
-	await expect(page.getByLabel("Server (host:port)")).toHaveValue(
+	await expect(page.getByLabel("Server", { exact: true })).toHaveValue(
 		"archipelago.gg:38282",
 	);
 	await expect(page.getByText("Filled from the room page.")).toBeVisible();
@@ -262,7 +262,7 @@ test("refresh the port from the room page, check, save", async ({ page }) => {
 		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockBanner=PasswordRejected",
 	);
 	await page.getByRole("link", { name: "Edit room" }).click();
-	const server = page.getByLabel("Server (host:port)");
+	const server = page.getByLabel("Server", { exact: true });
 	const save = page.getByRole("button", { name: "Save changes" });
 	await expect(server).toHaveValue("archipelago.gg:38280");
 	await page
@@ -302,7 +302,7 @@ test("refresh port: errors, no button without room_id, French", async ({
 		);
 		await refresh.click();
 		await expect(refresh).toHaveAccessibleDescription(new RegExp(text));
-		await expect(page.getByLabel("Server (host:port)")).toHaveValue(
+		await expect(page.getByLabel("Server", { exact: true })).toHaveValue(
 			"archipelago.gg:38280",
 		);
 	}

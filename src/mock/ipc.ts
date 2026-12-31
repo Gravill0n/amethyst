@@ -123,6 +123,8 @@ export type MockState = {
 	setup?: LogicSetup | null;
 	/** `mockSetup=error`: choose_archipelago and set_up_helper fail. */
 	setupError?: boolean;
+	/** What probe_room finds beside SLOTS. */
+	morePlayers: ProbeSlot[];
 };
 
 const READY_SETUP: LogicSetup = {
@@ -409,6 +411,7 @@ const SEED_CHAT: ChatLine[] = [
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
  * activate_room, save_room, and update_room on the active room, start the room like Rust: a new
  * `runner`, an empty chat, ids from 0.
+ * `mockPlayers=<n>`: probe_room finds n more players.
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
@@ -513,6 +516,14 @@ export function seedMock(params: URLSearchParams): MockState {
 				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
 			],
 		setupError: params.get("mockSetup") === "error",
+		morePlayers: Array.from(
+			{ length: Number(params.get("mockPlayers")) },
+			(_, i) => ({
+				slot: SLOTS.length + i + 1,
+				name: `Player_${i + 1}`,
+				game: GAMES[i % GAMES.length],
+			}),
+		),
 	};
 }
 
@@ -797,7 +808,7 @@ export function createMock(
 				const room = s.rooms.find((r) => r.id === a.room_id);
 				const seed_name =
 					a.slot === "othseed" ? "OTHER" : (room?.seed_name ?? PROBE.seed_name);
-				return { ...PROBE, seed_name };
+				return { ...PROBE, slots: [...SLOTS, ...s.morePlayers], seed_name };
 			}
 			case "get_room": {
 				const room = s.rooms.find((r) => r.id === a.id);

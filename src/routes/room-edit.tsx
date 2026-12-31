@@ -1,9 +1,4 @@
-import {
-	getRouteApi,
-	useCanGoBack,
-	useNavigate,
-	useRouter,
-} from "@tanstack/react-router";
+import { getRouteApi } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import {
@@ -18,16 +13,16 @@ import { m } from "../paraglide/messages.js";
 import {
 	Alert,
 	errorText,
+	Field,
 	FieldError,
-	input,
 	PAGE_ERROR,
-	PasswordField,
 	primary,
 	RoomUrlField,
 	ServerField,
 	SlotChecklist,
 	secondary,
 	serverError,
+	useBack,
 	useRoomPage,
 } from "./room-form.tsx";
 
@@ -39,9 +34,7 @@ export function RoomEditScreen() {
 }
 
 function EditForm({ room }: { room: RoomEdit }) {
-	const router = useRouter();
-	const canGoBack = useCanGoBack();
-	const navigate = useNavigate();
+	const back = useBack();
 	const [name, setName] = useState(room.name);
 	const [server, setServer] = useState(room.server);
 	const [password, setPassword] = useState("");
@@ -64,10 +57,6 @@ function EditForm({ room }: { room: RoomEdit }) {
 	const [refreshing, setRefreshing] = useState(false);
 	const [refreshErr, setRefreshErr] = useState<string | null>(null);
 	const page = useRoomPage(server, setServer, room.server);
-
-	/** To the page the form was opened from. */
-	const back = () =>
-		canGoBack ? router.history.back() : navigate({ to: "/" });
 
 	const current =
 		checked?.server === server.trim() && checked.password === password;
@@ -194,18 +183,13 @@ function EditForm({ room }: { room: RoomEdit }) {
 				{m.edit_heading({ name: room.name })}
 			</h2>
 			<form noValidate onSubmit={onSave} className="space-y-4">
-				<div>
-					<label htmlFor="name" className="block text-sm font-medium">
-						{m.setup_name()}
-					</label>
-					<input
-						id="name"
-						value={name}
-						onChange={(e) => setName(e.target.value)}
-						placeholder={room.seed_name}
-						className={input}
-					/>
-				</div>
+				<Field
+					id="name"
+					label={m.setup_name()}
+					value={name}
+					onChange={(e) => setName(e.target.value)}
+					placeholder={room.seed_name}
+				/>
 				<RoomUrlField room={page} />
 				<ServerField
 					value={server}
@@ -231,9 +215,13 @@ function EditForm({ room }: { room: RoomEdit }) {
 					</div>
 				)}
 				<div>
-					<PasswordField
+					<Field
+						id="password"
+						type="password"
+						autoComplete="off"
+						label={m.setup_password()}
 						value={password}
-						onChange={setPassword}
+						onChange={(e) => setPassword(e.target.value)}
 						placeholder={m.edit_password_unchanged()}
 						disabled={clearPassword}
 					/>

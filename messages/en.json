@@ -66,10 +66,15 @@
 	"rooms_load_failed": "Could not load the saved rooms.",
 	"rooms_back": "Back to rooms",
 	"setup_heading": "Add a room",
-	"setup_server": "Server (host:port)",
+	"setup_tagline": "Follow all your games of an Archipelago multiworld in one window.",
+	"setup_step_find": "Find the room",
+	"setup_step_pick": "Pick your games",
+	"setup_server": "Server",
 	"setup_password": "Password (optional)",
-	"setup_slot": "One slot name in the room",
-	"setup_probe": "Find slots",
+	"setup_password_hint": "Kept in your system keyring, never in a file.",
+	"setup_slot": "One of your slot names",
+	"setup_slot_hint": "The server only lists its players to someone who is in the room.",
+	"setup_probe": "Find players",
 	"setup_probing": "Connecting…",
 	"setup_required": "This field is required.",
 	"setup_server_invalid": "Enter host:port or ws(s)://host:port, for example archipelago.gg:38281.",
@@ -83,13 +88,37 @@
 	"setup_error_seed_changed": "This server hosts a different seed: add it as a new room.",
 	"setup_slots_legend": "Tick your slots",
 	"setup_slots_hint": "{count} player slots in seed {seed}.",
+	"setup_players_hint": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} player in this room. Tick the ones you play: they get full tracking, the others only show their progress.",
+				"countPlural=other": "{count} players in this room. Tick the ones you play: they get full tracking, the others only show their progress."
+			}
+		}
+	],
+	"setup_players": "Players in the room",
+	"setup_players_filter": "Filter players and games",
+	"setup_players_filter_empty": "No player or game matches this filter",
+	"setup_col_player": "Player",
 	"setup_name": "Room name (optional)",
-	"setup_save": "Save room",
+	"setup_save": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Add room with {count} game",
+				"countPlural=other": "Add room with {count} games"
+			}
+		}
+	],
+	"setup_save_none": "Add room",
 	"setup_saving": "Saving…",
 	"setup_back": "Back",
-	"setup_room_url": "Room page URL",
-	"setup_room_url_hint": "Optional. For archipelago.gg rooms: fills the server and reads other players from the web tracker.",
-	"setup_room_url_invalid": "Enter a room or tracker page URL, for example https://archipelago.gg/room/….",
+	"setup_room_url": "Room page link",
+	"setup_room_url_hint": "For rooms on archipelago.gg. It fills in the server for you. Leave it empty for a self-hosted room.",
+	"setup_room_url_invalid": "Enter the link of a room or tracker page, for example https://archipelago.gg/room/….",
 	"setup_room_url_not_found": "No room or tracker at this address.",
 	"setup_room_url_unreachable": "Could not reach the room page. Check your connection and try again.",
 	"setup_server_filled": "Filled from the room page.",

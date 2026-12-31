@@ -1,5 +1,6 @@
+import { useCanGoBack, useNavigate, useRouter } from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
-import { useRef, useState } from "react";
+import { type ComponentProps, useRef, useState } from "react";
 import { z } from "zod";
 import {
 	type ProbeError,
@@ -18,7 +19,16 @@ export const secondary = `${button} border border-line hover:bg-raised`;
 /** A small dialog. */
 export const modal =
 	"m-auto w-110 rounded-xl border border-line bg-panel px-6 pt-5 pb-6 leading-5.5 text-ink backdrop:bg-deep/75";
-export const input = "w-full rounded border border-line bg-deep px-2 py-1.5";
+export const input =
+	"h-11 w-full min-w-0 rounded-lg border border-line bg-deep px-3";
+
+/** Leaves a form for the page it was opened from. */
+export function useBack() {
+	const router = useRouter();
+	const canGoBack = useCanGoBack();
+	const navigate = useNavigate();
+	return () => (canGoBack ? router.history.back() : navigate({ to: "/" }));
+}
 
 // `host:port` or `ws(s)://host:port`; the host may be a bracketed IPv6 address.
 const SERVER_RE = /^(?:wss?:\/\/)?(?:[^\s/:[\]]+|\[[0-9a-fA-F:.]+\]):(\d+)\/?$/;
@@ -159,40 +169,69 @@ export function useRoomPage(
 
 export type RoomPageState = ReturnType<typeof useRoomPage>;
 
+/** A field with its label, a hint and an error, which describe it. */
+export function Field({
+	id,
+	label,
+	hint,
+	error,
+	live,
+	...rest
+}: {
+	id: string;
+	label: string;
+	hint?: string | false;
+	error?: string | null;
+	/** Announces an error that comes without a submit, which moves the focus here. */
+	live?: boolean;
+} & ComponentProps<"input">) {
+	return (
+		<div>
+			<label htmlFor={id} className="mb-1.5 block font-semibold">
+				{label}
+			</label>
+			<input
+				id={id}
+				aria-invalid={!!error}
+				aria-describedby={
+					[hint && `${id}-hint`, error && `${id}-error`]
+						.filter(Boolean)
+						.join(" ") || undefined
+				}
+				className={input}
+				{...rest}
+			/>
+			{hint && (
+				<p id={`${id}-hint`} className="mt-1.5 text-sm leading-4.75 text-dim">
+					{hint}
+				</p>
+			)}
+			<div aria-live={live ? "polite" : undefined}>
+				<FieldError id={`${id}-error`} text={error ?? null} />
+			</div>
+		</div>
+	);
+}
+
 export function RoomUrlField({ room }: { room: RoomPageState }) {
 	const { roomUrl, setRoomUrl, pageError, resolve } = room;
 	return (
-		<div>
-			<label htmlFor="room-url" className="block text-sm font-medium">
-				{m.setup_room_url()}
-			</label>
-			<input
-				id="room-url"
-				type="url"
-				value={roomUrl}
-				onChange={(e) => {
-					setRoomUrl(e.target.value);
-					if (!e.target.value.trim()) void resolve("");
-				}}
-				onPaste={(e) => void resolve(e.clipboardData.getData("text"))}
-				onBlur={(e) => void resolve(e.target.value)}
-				placeholder="https://archipelago.gg/room/…"
-				aria-invalid={!!pageError}
-				aria-describedby={
-					pageError ? "room-url-hint room-url-error" : "room-url-hint"
-				}
-				className={`${input} font-mono`}
-			/>
-			<p id="room-url-hint" className="mt-1 text-sm text-dim">
-				{m.setup_room_url_hint()}
-			</p>
-			<div aria-live="polite">
-				<FieldError
-					id="room-url-error"
-					text={pageError && PAGE_ERROR[pageError]()}
-				/>
-			</div>
-		</div>
+		<Field
+			id="room-url"
+			type="url"
+			label={m.setup_room_url()}
+			hint={m.setup_room_url_hint()}
+			error={pageError && PAGE_ERROR[pageError]()}
+			live
+			placeholder="https://archipelago.gg/room/…"
+			value={roomUrl}
+			onChange={(e) => {
+				setRoomUrl(e.target.value);
+				if (!e.target.value.trim()) void resolve("");
+			}}
+			onPaste={(e) => void resolve(e.clipboardData.getData("text"))}
+			onBlur={(e) => void resolve(e.target.value)}
+		/>
 	);
 }
 
@@ -208,87 +247,15 @@ export function ServerField({
 	autoFilled: boolean;
 }) {
 	return (
-		<div>
-			<label htmlFor="server" className="block text-sm font-medium">
-				{m.setup_server()}
-			</label>
-			<input
-				id="server"
-				value={value}
-				onChange={(e) => onChange(e.target.value)}
-				placeholder="archipelago.gg:38281"
-				aria-invalid={!!error}
-				aria-describedby={
-					[error && "server-error", autoFilled && "server-filled"]
-						.filter(Boolean)
-						.join(" ") || undefined
-				}
-				className={`${input} font-mono`}
-			/>
-			{autoFilled && (
-				<p id="server-filled" className="mt-1 text-sm text-dim">
-					{m.setup_server_filled()}
-				</p>
-			)}
-			<FieldError id="server-error" text={error} />
-		</div>
-	);
-}
-
-export function PasswordField({
-	value,
-	onChange,
-	placeholder,
-	disabled,
-}: {
-	value: string;
-	onChange: (v: string) => void;
-	placeholder?: string;
-	disabled?: boolean;
-}) {
-	return (
-		<div>
-			<label htmlFor="password" className="block text-sm font-medium">
-				{m.setup_password()}
-			</label>
-			<input
-				id="password"
-				type="password"
-				autoComplete="off"
-				value={value}
-				onChange={(e) => onChange(e.target.value)}
-				placeholder={placeholder}
-				disabled={disabled}
-				className={input}
-			/>
-		</div>
-	);
-}
-
-export function SlotField({
-	value,
-	onChange,
-	error,
-}: {
-	value: string;
-	onChange: (v: string) => void;
-	error: string | null;
-}) {
-	return (
-		<div>
-			<label htmlFor="slot" className="block text-sm font-medium">
-				{m.setup_slot()}
-			</label>
-			<input
-				id="slot"
-				value={value}
-				onChange={(e) => onChange(e.target.value)}
-				aria-invalid={!!error}
-				aria-describedby={error ? "slot-error" : undefined}
-				className={input}
-			/>
-			<FieldError id="slot-error" text={error} />
-		</div>
+		<Field
+			id="server"
+			label={m.setup_server()}
+			hint={autoFilled && m.setup_server_filled()}
+			error={error}
+			placeholder="archipelago.gg:38281"
+			value={value}
+			onChange={(e) => onChange(e.target.value)}
+		/>
 	);
 }
 

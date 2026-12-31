@@ -265,14 +265,12 @@ export function connection(o: Overview) {
 	return { connected, total, all, text };
 }
 
-function Crystal() {
+export function Crystal({ className = "h-7 w-6" }) {
 	return (
 		<svg
 			aria-hidden="true"
-			width="24"
-			height="28"
 			viewBox="0 0 24 28"
-			className="shrink-0"
+			className={`shrink-0 ${className}`}
 		>
 			<path d="M12 0L2 8v12l10 8z" className="fill-done" />
 			<path d="M12 0l10 8v12l-10 8z" className="fill-accent" />
