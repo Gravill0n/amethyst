@@ -13,7 +13,7 @@ import { followOverview, loadOverview } from "./live.ts";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
-import { RoomOverview } from "./routes/room.tsx";
+import { RoomOverview, validateRoomSearch } from "./routes/room.tsx";
 import { RoomEditScreen } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
@@ -56,6 +56,7 @@ const setupRoute = createRoute({
 const roomRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id",
+	validateSearch: validateRoomSearch,
 	loader: loadOverview,
 	component: RoomOverview,
 	errorComponent: () => (

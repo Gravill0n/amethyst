@@ -1,3 +1,4 @@
+import { useRouter } from "@tanstack/react-router";
 import { ChevronRight, Search } from "lucide-react";
 import {
 	memo,
@@ -16,14 +17,30 @@ import { Kbd, PressedGroup, ProgressBar } from "../ui.tsx";
 
 const VIEWS = ["in_logic", "left", "done"] as const;
 export type View = (typeof VIEWS)[number];
-export type SlotSearch = { view?: View };
+export type SlotSearch = {
+	view?: View;
+	/** What the checks are filtered by. */
+	filter?: string;
+	/** Every item received is listed. */
+	items?: "all";
+	/** An item: the hint form opens filled in with it. It leaves the address at once. */
+	hint?: string;
+};
 
-/** The game page's `?view=`: in the address, so that going back finds the same list, and the scroll
+const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
+
+/** What the game page shows: in the address, so that going back finds the same list, and the scroll
  * position in it. An unknown one is set to undefined: left out, the router would pass it on as it is. */
 export const validateSlotSearch = ({
 	view,
+	filter,
+	items,
+	hint,
 }: Record<string, unknown>): SlotSearch => ({
 	view: VIEWS.find((v) => v === view),
+	filter: text(filter),
+	items: items === "all" ? items : undefined,
+	hint: text(hint),
 });
 
 /** `in_logic` is null without a ready logic, and absent once done. */
@@ -311,6 +328,9 @@ export function SlotChecks(props: {
 	/** The view you chose. Until then, what is in logic as soon as that is known. */
 	chosen: View | undefined;
 	onChoose: (view: View) => void;
+	/** The address's filter; what you type gets there once you leave the field. */
+	filter: string;
+	onFilter: (filter: string) => void;
 	/** Asks for a hint about a check, by name. Always the same function: the list is drawn again for
 	 * another. */
 	onHint: (check: string) => void;
@@ -319,7 +339,16 @@ export function SlotChecks(props: {
 	const id = useId();
 	const section = useRef<HTMLElement>(null);
 	const input = useRef<HTMLInputElement>(null);
-	const [filter, setFilter] = useState("");
+	const { history } = useRouter();
+	const [path] = useState(history.location.pathname);
+	// What you type gets to the address when you leave the field, not at each letter: a change of
+	// address reads the slot again, and WebKit allows only so many of them.
+	const [filter, setFilter] = useState(props.filter);
+	const [saved, setSaved] = useState(props.filter);
+	if (saved !== props.filter) {
+		setSaved(props.filter);
+		setFilter(props.filter);
+	}
 	// One letter can open thousands of rows: the field shows it first, then the list follows.
 	const deferred = useDeferredValue(filter);
 	// Every update of the room brings new objects. By content, the list isn't drawn twice for one:
@@ -370,6 +399,11 @@ export function SlotChecks(props: {
 						className="min-w-0 flex-1 bg-transparent text-ink outline-none"
 						value={filter}
 						onChange={(e) => setFilter(e.target.value)}
+						onBlur={() => {
+							// Not when the focus goes because another page is opening.
+							if (filter !== saved && history.location.pathname === path)
+								props.onFilter(filter);
+						}}
 					/>
 					<Kbd id="filter" />
 				</label>

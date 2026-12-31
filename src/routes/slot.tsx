@@ -1,6 +1,12 @@
 import { getRouteApi, useRouter } from "@tanstack/react-router";
 import { Bell, BellOff, Lightbulb } from "lucide-react";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import {
+	type ReactNode,
+	useCallback,
+	useEffect,
+	useRef,
+	useState,
+} from "react";
 import {
 	type ConnState,
 	getSlot,
@@ -11,10 +17,10 @@ import {
 import { loadOverview, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader, ProgressBar } from "../ui.tsx";
-import { RequestHintDialog } from "./request-hint.tsx";
+import { ANYTHING, type Asked, RequestHintDialog } from "./request-hint.tsx";
 import { NotConnected, Trouble, useNow } from "./room.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
-import { SlotChecks } from "./slot-checks.tsx";
+import { SlotChecks, type SlotSearch } from "./slot-checks.tsx";
 import { Logic } from "./slot-logic.tsx";
 import { SlotHints, SlotItems } from "./slot-side.tsx";
 
@@ -130,8 +136,23 @@ function Progress({ slot }: { slot: SlotDetail }) {
 
 export function SlotPage() {
 	const { id, slot } = route.useParams();
-	const { view } = route.useSearch();
+	const { view, filter, items, hint } = route.useSearch();
 	const navigate = route.useNavigate();
+	/** Changes what the page shows, without an entry of its own in the history. */
+	const show = useCallback(
+		(changed: SlotSearch) =>
+			navigate({
+				search: ({ view, filter, items }) => ({
+					view,
+					filter,
+					items,
+					...changed,
+				}),
+				replace: true,
+				resetScroll: false,
+			}),
+		[navigate],
+	);
 	const overview = useOverview(id);
 	const connected = overview !== null;
 	const loaded = route.useLoaderData();
@@ -139,8 +160,18 @@ export function SlotPage() {
 	// What was read since the loader ran; newer loader data (or another slot's) replaces it.
 	const s = live.after === loaded ? live.detail : loaded;
 
-	/** The check to request a hint for, "" for none in particular; null while not asked. */
-	const [asked, setAsked] = useState<string | null>(null);
+	/** What to request a hint for; null while not asked. */
+	const [asked, setAsked] = useState<Asked | null>(null);
+	const askCheck = useCallback(
+		(name: string) => setAsked({ kind: "Location", name }),
+		[],
+	);
+	// Out of the address at once: closed, the form doesn't come back with a reload or a step back.
+	useEffect(() => {
+		if (!hint) return;
+		setAsked({ kind: "Item", name: hint });
+		show({});
+	}, [hint, show]);
 
 	const held = useRef(false);
 	const read = useRef(() => {});
@@ -206,7 +237,7 @@ export function SlotPage() {
 				<Mute key={s.name} slot={s}>
 					<button
 						type="button"
-						onClick={() => setAsked("")}
+						onClick={() => setAsked(ANYTHING)}
 						className={primary}
 					>
 						<Lightbulb aria-hidden size={18} className="shrink-0" />
@@ -226,17 +257,22 @@ export function SlotPage() {
 					slot={s}
 					hints={overview.hints}
 					chosen={view}
-					onChoose={(view) =>
-						navigate({ search: { view }, replace: true, resetScroll: false })
-					}
-					onHint={setAsked}
+					onChoose={(view) => show({ view })}
+					filter={filter ?? ""}
+					onFilter={(filter) => show({ filter: filter || undefined })}
+					onHint={askCheck}
 				/>
 				<div className="space-y-5.5">
-					<SlotItems key={s.name} slot={s} />
+					<SlotItems
+						key={s.name}
+						slot={s}
+						all={items === "all"}
+						onAll={(all) => show({ items: all ? "all" : undefined })}
+					/>
 					<SlotHints name={s.name} overview={overview} />
 				</div>
 			</div>
-			{row && <RequestHintDialog slot={row} check={asked} onAsk={setAsked} />}
+			{row && <RequestHintDialog slot={row} asked={asked} onAsk={setAsked} />}
 		</main>
 	);
 }

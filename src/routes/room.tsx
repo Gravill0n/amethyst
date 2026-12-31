@@ -1,4 +1,4 @@
-import { getRouteApi, Link } from "@tanstack/react-router";
+import { getRouteApi, Link, useRouterState } from "@tanstack/react-router";
 import { ArrowDown, ArrowUp, Flag, Info, TriangleAlert, X } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ConnState, Overview, ReceivedItem, SlotRow } from "../ipc.ts";
@@ -24,6 +24,13 @@ import { Part } from "./chat-panel.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id");
+
+/** The overview's `?player=`: another player, whose row gets the focus. */
+export const validateRoomSearch = ({
+	player,
+}: Record<string, unknown>): { player?: string } => ({
+	player: typeof player === "string" && player ? player : undefined,
+});
 
 /** Connects room `id`; `error` says why it isn't connected after all. */
 function useConnect(id: string) {
@@ -398,9 +405,25 @@ const STATUS_CLASS: Record<number, string> = {
 	[GOAL]: "font-semibold text-accent",
 };
 
-function OtherRow({ s, now }: { s: SlotRow; now: number }) {
+function OtherRow(props: {
+	s: SlotRow;
+	now: number;
+	/** The visit that asks for this row, if any: each one gives it the focus. */
+	visit: string | undefined;
+}) {
+	const { s, now, visit } = props;
+	const row = useRef<HTMLTableRowElement>(null);
+	useEffect(() => {
+		if (!visit) return;
+		row.current?.focus({ preventScroll: true });
+		row.current?.scrollIntoView({ block: "center" });
+	}, [visit]);
 	return (
-		<tr>
+		<tr
+			ref={row}
+			tabIndex={visit ? -1 : undefined}
+			className="-outline-offset-2"
+		>
 			<th scope="row" className={`${cell} text-left font-semibold text-other`}>
 				{s.name}
 			</th>
@@ -426,11 +449,19 @@ function OtherRow({ s, now }: { s: SlotRow; now: number }) {
 
 export function RoomOverview() {
 	const { id } = route.useParams();
+	const { player } = route.useSearch();
+	const navigate = route.useNavigate();
+	// Known once the page is shown and scrolled, and only then: leaving the page isn't a visit.
+	const visit = useRouterState({
+		select: (s) => s.resolvedLocation?.state.__TSR_key,
+	});
 	const o = useOverview(id);
 	const main = useRef<HTMLElement>(null);
 	const now = useNow();
 	const [sort, setSort] = useState(() => loadSort());
-	const [filter, setFilter] = useState(() => loadFilter());
+	const [chosen, setFilter] = useState(() => loadFilter());
+	// The other filters are about your games: they hide every other player.
+	const filter = player ? "all" : chosen;
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
 	const { pending, error, run } = useConnect(id);
@@ -478,6 +509,8 @@ export function RoomOverview() {
 						onChange={(f) => {
 							setFilter(f);
 							saveFilter(f);
+							if (player)
+								navigate({ search: {}, replace: true, resetScroll: false });
 						}}
 					/>
 				)}
@@ -627,7 +660,12 @@ export function RoomOverview() {
 					}
 				>
 					{others.map((s) => (
-						<OtherRow key={s.name} s={s} now={now} />
+						<OtherRow
+							key={s.name}
+							s={s}
+							now={now}
+							visit={s.name === player ? visit : undefined}
+						/>
 					))}
 				</Table>
 			)}

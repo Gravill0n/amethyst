@@ -4,6 +4,7 @@ import { m } from "./paraglide/messages.js";
 export type ShortcutId =
 	| "back"
 	| "forward"
+	| "jump"
 	| "overview"
 	| "hints"
 	| "settings"
@@ -33,6 +34,7 @@ const game = (n: number): Shortcut => ({ keys: `Alt ${n}`, group: "move" });
 export const SHORTCUTS: { readonly [id in ShortcutId]?: Shortcut } = {
 	back: { keys: "Alt ←", group: "move", label: m.nav_back },
 	forward: { keys: "Alt →", group: "move", label: m.nav_forward },
+	jump: { keys: "Ctrl K", group: "move", label: m.jump_label },
 	overview: { keys: "Alt 0", group: "move", label: m.sidebar_overview },
 	game1: {
 		...game(1),

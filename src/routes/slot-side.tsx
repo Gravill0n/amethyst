@@ -28,7 +28,12 @@ function Section(props: {
 }
 
 /** The slot's newest items, then all of them, counted, on demand. */
-export function SlotItems({ slot }: { slot: SlotDetail }) {
+export function SlotItems(props: {
+	slot: SlotDetail;
+	all: boolean;
+	onAll: (all: boolean) => void;
+}) {
+	const { slot, all } = props;
 	const now = useNow();
 	const total = slot.items.reduce((n, it) => n + it.count, 0);
 	return (
@@ -65,8 +70,15 @@ export function SlotItems({ slot }: { slot: SlotDetail }) {
 				))}
 			</ul>
 			{total > slot.recent.length && (
-				<details className="group mt-1">
-					<summary className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 rounded text-accent underline">
+				<details open={all} className="group mt-1">
+					{/* biome-ignore lint/a11y/noStaticElementInteractions: a summary is interactive, and Enter and Space click it */}
+					<summary
+						onClick={(e) => {
+							e.preventDefault();
+							props.onAll(!all);
+						}}
+						className="flex min-h-10 cursor-pointer list-none items-center gap-1.5 rounded text-accent underline"
+					>
 						<ChevronRight
 							aria-hidden
 							size={16}

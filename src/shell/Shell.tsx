@@ -1,9 +1,10 @@
 import { Outlet, useMatch, useRouter } from "@tanstack/react-router";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
 import { useShortcut } from "../shortcuts.ts";
+import { JumpDialog } from "./JumpDialog.tsx";
 import { openShortcuts, ShortcutsDialog } from "./ShortcutsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
@@ -31,6 +32,10 @@ export function Shell() {
 		[router],
 	);
 
+	/** Which opening of "Go to anything" it is, 0 while closed. */
+	const [jumping, setJumping] = useState(0);
+	const jump = () => setJumping((n) => n + 1);
+	useShortcut("jump", jump);
 	useShortcut("list", openShortcuts);
 	// Not only out of the field: Page Down and the arrows then scroll the page.
 	useShortcut("leave", () => page.current?.focus());
@@ -50,7 +55,7 @@ export function Shell() {
 			<div className="flex min-w-0 flex-1 flex-col">
 				{/* Hidden, not removed: its keys still work there. */}
 				<div hidden={!!adding}>
-					<TopBar />
+					<TopBar onJump={jump} />
 				</div>
 				{/* `relative`: else visually hidden text, positioned, would make the window scroll. */}
 				<div
@@ -68,6 +73,11 @@ export function Shell() {
 					<ChatPanel key={o.room_id} overview={o} />
 				</div>
 			)}
+			<JumpDialog
+				opening={jumping}
+				onClose={() => setJumping(0)}
+				onLeave={() => page.current?.focus()}
+			/>
 			<ShortcutsDialog />
 		</div>
 	);

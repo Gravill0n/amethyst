@@ -159,12 +159,20 @@ test("a check's hint: by its place in this slot's world, until the item is found
 	expect(needed.get("Cave - Item 1")?.item).toBe("from Ash");
 });
 
-test("the address keeps a known view only", () => {
+test("the address keeps only what the page knows", () => {
+	const all = { view: "done", filter: "Cave", items: "all", hint: "Surf" };
+	expect(validateSlotSearch(all)).toEqual(all);
+	expect(
+		validateSlotSearch({ filter: 3, items: "some", hint: ["Surf"] }),
+	).toStrictEqual({
+		view: undefined,
+		filter: undefined,
+		items: undefined,
+		hint: undefined,
+	});
 	expect(validateSlotSearch({ view: "done", slot: "x" })).toEqual({
 		view: "done",
 	});
 	// From when the page had tabs.
-	expect(validateSlotSearch({ view: "tracker" })).toStrictEqual({
-		view: undefined,
-	});
+	expect(validateSlotSearch({ view: "tracker" })).toEqual({});
 });

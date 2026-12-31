@@ -42,21 +42,21 @@ const label = "text-sm text-dim";
 const field =
 	"h-11 w-full min-w-0 rounded-lg border border-line bg-deep px-3 disabled:opacity-50";
 
+/** What the form starts filled in with; an empty name for nothing in particular. */
+export type Asked = { kind: HintKind; name: string };
+
 /** Asks the server for a hint on the slot's own connection (not the chat slot's). */
 export function RequestHint(props: {
 	/** Yours. In a dialog, the only one it is for. */
 	slots: SlotRow[];
-	/** `check`: what the form starts filled in with, or "". */
-	dialog?: { check: string; onClose: () => void };
+	dialog?: { asked: Asked; onClose: () => void };
 }) {
 	const { slots, dialog } = props;
 	const ids = useId();
 	const [slot, setSlot] = useState(dialog ? slots[0].name : "");
 	const [names, setNames] = useState<HintNames | null>(null);
-	const [kind, setKind] = useState<HintKind>(
-		dialog?.check ? "Location" : "Item",
-	);
-	const [target, setTarget] = useState(dialog?.check ?? "");
+	const [kind, setKind] = useState<HintKind>(dialog?.asked.kind ?? "Item");
+	const [target, setTarget] = useState(dialog?.asked.name ?? "");
 	// The backend's answer to the last request: an error, or "sent".
 	const [result, setResult] = useState<HintError | "sent" | null>(null);
 	const [sending, setSending] = useState(false);
@@ -229,25 +229,26 @@ export function RequestHint(props: {
 	);
 }
 
-/** The form in a dialog, for one game. It is open while `check` isn't null: "" starts it empty.
- * Alt+R opens it too. */
+export const ANYTHING: Asked = { kind: "Item", name: "" };
+
+/** The form in a dialog, for one game. It is open while `asked` isn't null. Alt+R opens it too. */
 export function RequestHintDialog(props: {
 	slot: SlotRow;
-	check: string | null;
-	onAsk: (check: string | null) => void;
+	asked: Asked | null;
+	onAsk: (asked: Asked | null) => void;
 }) {
-	const { slot, check, onAsk } = props;
+	const { slot, asked, onAsk } = props;
 	const dialog = useRef<HTMLDialogElement>(null);
 	const title = useRef<HTMLHeadingElement>(null);
-	useShortcut("request", () => onAsk(""));
+	useShortcut("request", () => onAsk(ANYTHING));
 
 	useEffect(() => {
-		if (check === null) return;
+		if (!asked) return;
 		dialog.current?.showModal();
 		// Filled in, not on a field: there the Enter that opened it, held or pressed twice, would send.
-		if (check) title.current?.focus();
+		if (asked.name) title.current?.focus();
 		else dialog.current?.querySelector("input")?.focus();
-	}, [check]);
+	}, [asked]);
 
 	return (
 		<dialog
@@ -264,10 +265,10 @@ export function RequestHintDialog(props: {
 			>
 				{m.hints_request_for({ name: slot.name })}
 			</h2>
-			{check !== null && (
+			{asked && (
 				<RequestHint
 					slots={[slot]}
-					dialog={{ check, onClose: () => dialog.current?.close() }}
+					dialog={{ asked, onClose: () => dialog.current?.close() }}
 				/>
 			)}
 		</dialog>

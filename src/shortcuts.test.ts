@@ -34,6 +34,8 @@ test("each key triggers its own shortcut only", () => {
 	expect(hit({ ...alt, key: "c", code: "KeyC" })).toEqual(["chat"]);
 	expect(hit({ ...alt, key: "r", code: "KeyR" })).toEqual(["request"]);
 	expect(hit({ ctrlKey: true, key: ",", code: "Comma" })).toEqual(["settings"]);
+	expect(hit({ ctrlKey: true, key: "k", code: "KeyK" })).toEqual(["jump"]);
+	expect(hit({ key: "k", code: "KeyK" })).toEqual([]);
 });
 
 test("AZERTY: digits by their place, letters and the comma by what they type", () => {
