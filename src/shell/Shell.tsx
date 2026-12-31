@@ -38,7 +38,11 @@ export function Shell() {
 	// Not `display: none`, which would lose the scroll positions.
 	const side = adding ? "invisible absolute inset-y-0 flex" : "flex shrink-0";
 	return (
-		<div data-scroll-restoration-id="shell" className="relative flex h-screen">
+		<div
+			data-scroll-restoration-id="shell"
+			className="relative flex h-screen [&:has(main_h1)>h1]:hidden"
+		>
+			{/* For the pages whose title isn't an h1 yet. */}
 			<h1 className="sr-only">{m.app_title()}</h1>
 			<div className={side}>
 				<Sidebar />

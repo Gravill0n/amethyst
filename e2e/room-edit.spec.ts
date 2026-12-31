@@ -41,7 +41,7 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 	).toBeVisible();
 	await expect(page.getByLabel("Remove saved password")).toHaveCount(0);
 	await page.getByRole("button", { name: "Cancel" }).click();
-	await expect(page).toHaveURL(/\/$/);
+	await expect(page).toHaveURL((u) => u.pathname === "/");
 
 	await page.getByRole("link", { name: "Edit Room 1" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/edit$/);
@@ -65,7 +65,7 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 	await page.getByRole("checkbox", { name: /^Ash/ }).check();
 	await page.getByRole("button", { name: "Save changes" }).click();
 
-	await expect(page).toHaveURL(/\/$/);
+	await expect(page).toHaveURL((u) => u.pathname === "/");
 	await expect(page.getByRole("listitem", { name: "Renamed" })).toBeVisible();
 	const [call] = await updateCalls(page);
 	expect(call.id).toBe("room-1");
@@ -78,14 +78,14 @@ test("edit from the list: rename and re-tick slots without a check", async ({
 	expect(errors).toEqual([]);
 });
 
-test("edit from the overview: check server, Clear, then Set with no keyring", async ({
+test("edit from the password banner: check server, Clear, then Set with no keyring", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordRejected");
 	await page.getByRole("link", { name: "Edit room" }).click();
-	await expect(page).toHaveURL(/\/room\/room-1\/edit\?from=room$/);
+	await expect(page).toHaveURL(/\/room\/room-1\/edit$/);
 
 	const save = page.getByRole("button", { name: "Save changes" });
 	const check = page.getByRole("button", { name: "Check server" });
@@ -185,7 +185,7 @@ test("clearing a password with no keyring warns after saving", async ({
 		"Changes saved, but the old password could not be removed from the system keyring.",
 	);
 	await page.getByRole("button", { name: "Continue" }).click();
-	await expect(page).toHaveURL(/\/$/);
+	await expect(page).toHaveURL((u) => u.pathname === "/");
 	await expect(
 		page
 			.getByRole("listitem", { name: "Room 1" })
@@ -196,7 +196,7 @@ test("clearing a password with no keyring warns after saving", async ({
 test("edit: French pass", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "fr");
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordRejected");
 	await page.getByRole("link", { name: "Modifier le salon" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Modifier Room 1" }),
@@ -259,8 +259,9 @@ test("refresh the port from the room page, check, save", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(
-		"/room/room-1/edit?from=room&mockRooms=1&mockActive=1&mockWebTracker=1",
+		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockBanner=PasswordRejected",
 	);
+	await page.getByRole("link", { name: "Edit room" }).click();
 	const server = page.getByLabel("Server (host:port)");
 	const save = page.getByRole("button", { name: "Save changes" });
 	await expect(server).toHaveValue("archipelago.gg:38280");

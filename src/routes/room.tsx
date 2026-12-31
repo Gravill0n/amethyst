@@ -1,16 +1,15 @@
-import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
+import { getRouteApi, Link } from "@tanstack/react-router";
 import {
 	ArrowDown,
 	ArrowUp,
 	Info,
 	OctagonPause,
 	TriangleAlert,
-	Unplug,
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { ConnState, Overview, SlotRow } from "../ipc.ts";
-import { connect, disconnect, useOverview } from "../live.ts";
+import { connect, useOverview } from "../live.ts";
 import {
 	FILTERS,
 	type Filter,
@@ -29,9 +28,6 @@ import { getLocale } from "../paraglide/runtime.js";
 import { Alert, primary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id");
-
-const button =
-	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium";
 
 /** What a page of room `id` shows while that room isn't the connected one: going back in the history
  * must not connect it by itself. */
@@ -213,9 +209,7 @@ const FILTER_LABEL: Record<Filter, () => string> = {
 export function RoomOverview() {
 	const { id } = route.useParams();
 	const o = useOverview(id);
-	const navigate = useNavigate();
 	const [now, setNow] = useState(Date.now);
-	const [error, setError] = useState<string | null>(null);
 	const [sort, setSort] = useState(() => loadSort());
 	const [filter, setFilter] = useState(() => loadFilter());
 	/** The notice server the user dismissed; a newer notice shows again. */
@@ -225,15 +219,6 @@ export function RoomOverview() {
 		const t = setInterval(() => setNow(Date.now()), 1000);
 		return () => clearInterval(t);
 	}, []);
-
-	async function onDisconnect() {
-		try {
-			await disconnect();
-			await navigate({ to: "/" });
-		} catch {
-			setError(m.overview_disconnect_failed());
-		}
-	}
 
 	function onSort(key: SortKey) {
 		const next: Sort = {
@@ -269,55 +254,28 @@ export function RoomOverview() {
 
 	return (
 		<main className="mx-auto max-w-screen-2xl p-4">
-			<div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-				<div>
-					<h2 className="text-xl font-semibold">
-						{m.overview_heading({ seed: o.seed_name })}
-					</h2>
-					<p className="text-sm text-dim">{summary}</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<Link to="/" className="text-sm underline">
-						{m.rooms_back()}
-					</Link>
-					<Link
-						to="/room/$id/hints"
-						params={{ id }}
-						className="text-sm underline"
-					>
-						{m.hints_link({ count: o.hints.filter((h) => !h.found).length })}
-					</Link>
-					<Link
-						to="/room/$id/edit"
-						params={{ id }}
-						search={{ from: "room" }}
-						className="text-sm underline"
-					>
-						{m.overview_edit()}
-					</Link>
-					<button
-						type="button"
-						onClick={onDisconnect}
-						className={`${button} border border-line hover:bg-raised`}
-					>
-						<Unplug aria-hidden size={16} />
-						{m.overview_disconnect()}
-					</button>
-				</div>
-			</div>
+			<h2 className="text-xl font-semibold">
+				{m.overview_heading({ seed: o.seed_name })}
+			</h2>
+			<p className="mb-4 text-sm text-dim">{summary}</p>
 
-			{[o.banner && BANNER[o.banner](), error].map(
-				(text) =>
-					text && (
-						<p
-							key={text}
-							role="alert"
-							className="mb-4 flex items-center gap-2 rounded border border-warn bg-panel p-3 text-sm"
+			{o.banner && (
+				<p
+					role="alert"
+					className="mb-4 flex items-center gap-2 rounded border border-warn bg-panel p-3 text-sm"
+				>
+					<TriangleAlert aria-hidden size={16} className="shrink-0" />
+					<span className="grow">{BANNER[o.banner]()}</span>{" "}
+					{o.banner === "PasswordRejected" && (
+						<Link
+							to="/room/$id/edit"
+							params={{ id }}
+							className="shrink-0 underline"
 						>
-							<TriangleAlert aria-hidden size={16} />
-							{text}
-						</p>
-					),
+							{m.overview_edit()}
+						</Link>
+					)}
+				</p>
 			)}
 
 			<div role="status" aria-live="polite">

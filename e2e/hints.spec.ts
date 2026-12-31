@@ -42,10 +42,10 @@ function hintRows(page: Page) {
 	return page.getByRole("row").filter({ has: page.getByRole("cell") });
 }
 
-/** The seeded hints, opened from the overview header link. */
+/** The seeded hints, opened from the sidebar. */
 async function openHints(page: Page, params = "") {
 	await page.goto(`/?mockRooms=1&mockActive=1${params}`);
-	await page.getByRole("link", { name: "Hints (5)" }).click();
+	await page.getByRole("link", { name: "Hints 5 to find" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/hints$/);
 	await expect(page.getByRole("heading", { name: "Hints" })).toBeVisible();
 }
@@ -155,7 +155,9 @@ test("hints page lists hints for and against your slots, live, in EN and FR", as
 
 	await page.getByRole("link", { name: "Retour au salon" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-	await expect(page.getByRole("link", { name: "Indices (5)" })).toBeVisible();
+	await expect(
+		page.getByRole("link", { name: "Indices 5 à trouver" }),
+	).toBeVisible();
 	expect(errors).toEqual([]);
 });
 
@@ -163,7 +165,7 @@ test("no hints shows an empty state", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await page.goto("/?mockRooms=1&mockActive=1&mockHints=0");
-	await page.getByRole("link", { name: "Hints (0)" }).click();
+	await page.getByRole("link", { name: "Hints 0 to find" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/hints$/);
 	await expect(page.getByText("No hints yet")).toBeVisible();
 	await expect(page.getByRole("table")).toHaveCount(0);

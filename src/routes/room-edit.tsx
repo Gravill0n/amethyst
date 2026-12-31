@@ -1,4 +1,9 @@
-import { getRouteApi, useNavigate } from "@tanstack/react-router";
+import {
+	getRouteApi,
+	useCanGoBack,
+	useNavigate,
+	useRouter,
+} from "@tanstack/react-router";
 import { TriangleAlert } from "lucide-react";
 import { type FormEvent, useState } from "react";
 import {
@@ -34,7 +39,8 @@ export function RoomEditScreen() {
 }
 
 function EditForm({ room }: { room: RoomEdit }) {
-	const { from } = route.useSearch();
+	const router = useRouter();
+	const canGoBack = useCanGoBack();
 	const navigate = useNavigate();
 	const [name, setName] = useState(room.name);
 	const [server, setServer] = useState(room.server);
@@ -59,10 +65,9 @@ function EditForm({ room }: { room: RoomEdit }) {
 	const [refreshErr, setRefreshErr] = useState<string | null>(null);
 	const page = useRoomPage(server, setServer, room.server);
 
+	/** To the page the form was opened from. */
 	const back = () =>
-		from === "room"
-			? navigate({ to: "/room/$id", params: { id: room.id } })
-			: navigate({ to: "/" });
+		canGoBack ? router.history.back() : navigate({ to: "/" });
 
 	const current =
 		checked?.server === server.trim() && checked.password === password;
@@ -288,11 +293,4 @@ function EditForm({ room }: { room: RoomEdit }) {
 			</form>
 		</main>
 	);
-}
-
-/** `from=room`: Save and Cancel return to the overview, else to the room list. */
-export function validateEditSearch(search: Record<string, unknown>): {
-	from?: "room";
-} {
-	return search.from === "room" ? { from: "room" } : {};
 }

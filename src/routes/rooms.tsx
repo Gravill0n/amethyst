@@ -5,199 +5,182 @@ import {
 	useRouter,
 } from "@tanstack/react-router";
 import { Lock, Plus, Trash2, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { deleteRoom, type RoomSummary } from "../ipc.ts";
-import { connect, loadOverview, useOverview } from "../live.ts";
+import { useRef, useState } from "react";
+import type { RoomSummary } from "../ipc.ts";
+import { connect, disconnect, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
+import { connection } from "../shell/Sidebar.tsx";
+import { PageHeader } from "../ui.tsx";
+import { DeleteRoom } from "./delete-room.tsx";
+import { primary, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/");
 
-const button =
-	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium";
-const primary = `${button} bg-accent text-deep hover:bg-accent/90`;
-const secondary = `${button} border border-line hover:bg-raised`;
-
 export function RoomList() {
 	const { rooms } = route.useLoaderData();
-	const active = useOverview()?.room_id;
+	const overview = useOverview();
+	const active = overview?.room_id;
+	const state = overview && connection(overview);
 	const router = useRouter();
 	const navigate = useNavigate();
-	const [connecting, setConnecting] = useState(false);
+	const main = useRef<HTMLElement>(null);
+	const [busy, setBusy] = useState(false);
 	const [toDelete, setToDelete] = useState<RoomSummary | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
-	const dialog = useRef<HTMLDialogElement>(null);
 
-	useEffect(() => {
-		if (toDelete) dialog.current?.showModal();
-		else dialog.current?.close();
-	}, [toDelete]);
-
-	async function onConnect(id: string) {
-		setConnecting(true);
+	async function run(action: () => Promise<void>, failed: string) {
+		if (busy) return;
+		setBusy(true);
 		setNotice(null);
 		try {
+			await action();
+		} catch {
+			setNotice(failed);
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	const onDisconnect = () => run(disconnect, m.rooms_disconnect_failed());
+	const onConnect = (id: string) =>
+		run(async () => {
 			await connect(id);
 			await navigate({ to: "/room/$id", params: { id } });
-		} catch {
-			setNotice(m.rooms_connect_failed());
-		} finally {
-			setConnecting(false);
-		}
+		}, m.rooms_connect_failed());
+
+	async function onDeleted(warning: string | null) {
+		setNotice(warning);
+		await router.invalidate();
+		// The button that had the focus went with its room.
+		main.current?.focus({ preventScroll: true });
 	}
 
-	async function confirmDelete() {
-		if (!toDelete) return;
-		setToDelete(null);
-		try {
-			const res = await deleteRoom(toDelete.id);
-			setNotice(
-				res.keyring_unavailable ? m.rooms_delete_keyring_warning() : null,
-			);
-		} catch {
-			setNotice(m.rooms_delete_failed());
-		}
-		// It may have been the connected one.
-		await loadOverview().catch(() => {});
-		await router.invalidate();
-	}
+	const add = (
+		<Link to="/rooms/new" className={primary}>
+			<Plus aria-hidden size={18} />
+			{m.rooms_add()}
+		</Link>
+	);
 
 	return (
-		<main className="mx-auto max-w-3xl p-4">
-			<div className="mb-4 flex items-center justify-between">
-				<h2 className="text-xl font-semibold">{m.rooms_heading()}</h2>
-				{rooms.length > 0 && (
-					<Link to="/rooms/new" className={primary}>
-						<Plus aria-hidden size={16} />
-						{m.rooms_add()}
-					</Link>
-				)}
-			</div>
+		<main
+			ref={main}
+			tabIndex={-1}
+			className="max-w-5xl space-y-4.5 p-4 leading-5.5 outline-none"
+		>
+			<PageHeader title={m.rooms_heading()} sub={m.rooms_one_connected()}>
+				{rooms.length > 0 && add}
+			</PageHeader>
 
 			{notice && (
 				<p
 					role="alert"
-					className="mb-4 flex items-center gap-2 rounded border border-warn bg-panel p-3 text-sm"
+					className="flex items-center gap-2 rounded border border-warn bg-panel p-3"
 				>
-					<TriangleAlert aria-hidden size={16} />
+					<TriangleAlert aria-hidden size={16} className="shrink-0" />
 					{notice}
 				</p>
 			)}
 
 			{rooms.length === 0 ? (
-				<section className="rounded border border-dashed border-line p-8 text-center">
-					<h3 className="font-medium">{m.rooms_empty_title()}</h3>
-					<p className="mt-1 mb-4 text-sm text-dim">{m.rooms_empty_body()}</p>
-					<Link to="/rooms/new" className={primary}>
-						<Plus aria-hidden size={16} />
-						{m.rooms_add()}
-					</Link>
+				<section className="rounded-lg border border-dashed border-line p-8 text-center">
+					<h2 className="text-lg">{m.rooms_empty_title()}</h2>
+					<p className="mt-1 mb-4 text-dim">{m.rooms_empty_body()}</p>
+					{add}
 				</section>
 			) : (
-				<ul className="divide-y divide-raised rounded border border-line">
-					{rooms.map((room) => (
-						<li
-							key={room.id}
-							aria-label={room.name}
-							className="flex flex-wrap items-center gap-3 p-3"
-						>
-							<div className="min-w-0 flex-1">
-								<h3 className="flex items-center gap-2 font-medium">
-									{room.name}
-									{room.has_password && (
-										<Lock
-											role="img"
-											aria-label={m.rooms_has_password()}
-											size={14}
-										/>
-									)}
-									{room.id === active && (
-										<span className="rounded bg-raised px-1.5 text-xs text-ok">
-											{m.rooms_active()}
-										</span>
-									)}
-								</h3>
-								<dl className="mt-1 flex flex-wrap gap-x-4 text-sm text-dim">
-									<div className="flex gap-1">
-										<dt>{m.rooms_server()}</dt>
-										<dd className="font-mono">{room.server}</dd>
-									</div>
-									<div className="flex gap-1">
-										<dt>{m.rooms_seed()}</dt>
-										<dd className="font-mono">{room.seed_name}</dd>
-									</div>
-								</dl>
-								<p className="text-sm text-dim">
-									{m.rooms_my_slots({ count: room.my_slots.length })}
-								</p>
-							</div>
-							{room.id === active ? (
-								<Link
-									to="/room/$id"
-									params={{ id: room.id }}
-									aria-label={m.rooms_open_room({ name: room.name })}
-									className={secondary}
-								>
-									{m.rooms_open()}
-								</Link>
-							) : (
-								<button
-									type="button"
-									aria-label={m.rooms_connect_room({ name: room.name })}
-									onClick={() => onConnect(room.id)}
-									disabled={connecting}
-									className={secondary}
-								>
-									{m.rooms_connect()}
-								</button>
-							)}
-							<Link
-								to="/room/$id/edit"
-								params={{ id: room.id }}
-								aria-label={m.rooms_edit_room({ name: room.name })}
-								className={secondary}
+				<ul className="border-t border-line">
+					{rooms.map((room) => {
+						const connected = room.id === active;
+						return (
+							<li
+								key={room.id}
+								aria-label={room.name}
+								className="flex flex-wrap items-center gap-3 border-b border-raised py-4.5"
 							>
-								{m.rooms_edit()}
-							</Link>
-							<button
-								type="button"
-								aria-label={m.rooms_delete_room({ name: room.name })}
-								onClick={() => setToDelete(room)}
-								className={`${button} text-danger hover:bg-raised`}
-							>
-								<Trash2 aria-hidden size={16} />
-							</button>
-						</li>
-					))}
+								<div className="min-w-0 flex-1 basis-70 tight:basis-full">
+									<h2 className="flex items-center gap-2.5 text-lg leading-6.5 wrap-anywhere">
+										{room.name}
+										{room.has_password && (
+											<Lock
+												role="img"
+												aria-label={m.rooms_has_password()}
+												size={15}
+												className="shrink-0 text-dim"
+											/>
+										)}
+									</h2>
+									<p className="mt-1 text-dim wrap-anywhere">{room.server}</p>
+									<p className="text-dim wrap-anywhere">
+										{m.rooms_games({
+											count: room.my_slots.length,
+											seed: room.seed_name,
+										})}
+									</p>
+								</div>
+								{connected && state && (
+									<span
+										className={`font-semibold ${state.all ? "text-ok" : "text-warn"}`}
+									>
+										{state.text}
+									</span>
+								)}
+								<div className="flex flex-wrap gap-2">
+									{/* One element for both, never `disabled`: it keeps the focus when the room
+									    connects, disconnects or fails to. */}
+									<button
+										type="button"
+										aria-label={
+											connected
+												? undefined
+												: m.rooms_connect_room({ name: room.name })
+										}
+										onClick={() =>
+											connected ? onDisconnect() : onConnect(room.id)
+										}
+										aria-disabled={busy}
+										className={`${secondary} aria-disabled:opacity-50`}
+									>
+										{connected ? m.rooms_disconnect() : m.rooms_connect()}
+									</button>
+									{connected && (
+										<Link
+											to="/room/$id"
+											params={{ id: room.id }}
+											aria-label={m.rooms_open_room({ name: room.name })}
+											className={primary}
+										>
+											{m.rooms_open()}
+										</Link>
+									)}
+									<Link
+										to="/room/$id/edit"
+										params={{ id: room.id }}
+										aria-label={m.rooms_edit_room({ name: room.name })}
+										className={secondary}
+									>
+										{m.rooms_edit()}
+									</Link>
+									<button
+										type="button"
+										aria-label={m.rooms_delete_room({ name: room.name })}
+										onClick={() => setToDelete(room)}
+										className="grid size-11 place-items-center rounded-lg text-danger hover:bg-raised"
+									>
+										<Trash2 aria-hidden size={18} />
+									</button>
+								</div>
+							</li>
+						);
+					})}
 				</ul>
 			)}
 
-			<dialog
-				ref={dialog}
-				aria-labelledby="delete-title"
+			<DeleteRoom
+				room={toDelete}
 				onClose={() => setToDelete(null)}
-				className="m-auto max-w-sm rounded border border-line bg-panel p-4 text-ink backdrop:bg-deep/75"
-			>
-				<h3 id="delete-title" className="font-semibold">
-					{toDelete && m.rooms_delete_title({ name: toDelete.name })}
-				</h3>
-				<p className="mt-2 text-sm text-dim">{m.rooms_delete_body()}</p>
-				<div className="mt-4 flex justify-end gap-2">
-					<button
-						type="button"
-						onClick={() => setToDelete(null)}
-						className={secondary}
-					>
-						{m.rooms_delete_cancel()}
-					</button>
-					<button
-						type="button"
-						onClick={confirmDelete}
-						className={`${button} bg-danger text-deep hover:bg-danger/90`}
-					>
-						{m.rooms_delete_confirm()}
-					</button>
-				</div>
-			</dialog>
+				onDeleted={onDeleted}
+			/>
 		</main>
 	);
 }

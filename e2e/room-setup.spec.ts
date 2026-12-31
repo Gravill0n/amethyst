@@ -127,10 +127,10 @@ test("setup: field errors, probe errors, then save three slots", async ({
 		},
 	});
 
-	await page.getByRole("link", { name: "Back to rooms" }).click();
+	await page.getByRole("link", { name: /switch room$/ }).click();
 	const row = page.getByRole("listitem", { name: "Sunday run" });
-	await expect(row).toContainText("Active");
-	await expect(row).toContainText("3 of your slots");
+	await expect(row).toContainText("2 of 3 connected");
+	await expect(row).toContainText("3 of your games");
 	await expect(
 		row.getByRole("img", { name: "Password protected" }),
 	).toBeVisible();
@@ -164,11 +164,11 @@ test("setup: no keyring saves nothing, then saving without a password works", as
 	await page.getByRole("button", { name: "Save room" }).click();
 	await expect(page).toHaveURL(/\/room\/room-\d+$/);
 
-	await page.getByRole("link", { name: "Back to rooms" }).click();
+	await page.getByRole("link", { name: /switch room$/ }).click();
 	// Only the passwordless save landed; its name defaults to the seed.
 	await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
 	const row = page.getByRole("listitem", { name: "MOCKSEED" });
-	await expect(row).toContainText("Active");
+	await expect(row).toContainText("Connected");
 	await expect(
 		row.getByRole("img", { name: "Password protected" }),
 	).toHaveCount(0);

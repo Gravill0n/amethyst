@@ -11,9 +11,9 @@ import {
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 
-const button =
-	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium disabled:opacity-50";
-export const primary = `${button} bg-accent text-deep hover:bg-accent/90`;
+export const button =
+	"inline-flex min-h-11 items-center gap-2 rounded-lg px-4 disabled:opacity-50";
+export const primary = `${button} bg-accent font-bold text-deep hover:bg-accent/90`;
 export const secondary = `${button} border border-line hover:bg-raised`;
 export const input = "w-full rounded border border-line bg-deep px-2 py-1.5";
 

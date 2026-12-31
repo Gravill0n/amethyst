@@ -115,16 +115,16 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	await expect(page.getByText("Connected 10/12")).toBeVisible();
 	await noHorizontalScroll(page);
 
+	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("button", { name: "Disconnect" }).click();
-	await expect(page).toHaveURL((u) => u.pathname === "/");
 	const room = page.getByRole("listitem", { name: "Room 1" });
 	await expect(room).toBeVisible();
-	await expect(room).not.toContainText("Active");
+	await expect(room).not.toContainText("Connected");
 
 	await page.reload();
 	await expect(page).toHaveURL((u) => u.pathname === "/");
 	await expect(room).toBeVisible();
-	await expect(room).not.toContainText("Active");
+	await expect(room).not.toContainText("Connected");
 
 	await page.getByRole("button", { name: "Connect to Room 1" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
@@ -138,7 +138,7 @@ test("password banners keep the table live, in EN and FR", async ({ page }) => {
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordRejected");
 	await expect(page.getByRole("alert")).toHaveText(
-		"Password rejected: remove this room and add it again.",
+		"Password rejected: edit the room to enter the right one. Edit room",
 	);
 	await expect(slotRows(page)).toHaveCount(12);
 	const before = await done(page, /^Gravi_Zelda/);
@@ -175,7 +175,6 @@ test("French overview", async ({ page }) => {
 		"Refusé : InvalidSlot",
 	);
 	await expect(page.getByText("Connectés 10/12")).toBeVisible();
-	await expect(page.getByRole("button", { name: "Déconnecter" })).toBeVisible();
 	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
 
 	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");

@@ -15,6 +15,18 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 	}, locale);
 }
 
+/** The ids of the rooms the app asked to connect, in order. */
+const connected = (page: Page) =>
+	page.evaluate(() =>
+		(
+			window as unknown as {
+				__mockIpcCalls: { cmd: string; args: { id: string } }[];
+			}
+		).__mockIpcCalls
+			.filter((c) => c.cmd === "activate_room")
+			.map((c) => c.args.id),
+	);
+
 test("empty state, then delete one room and open the other", async ({
 	page,
 }) => {
@@ -25,7 +37,7 @@ test("empty state, then delete one room and open the other", async ({
 	await expect(
 		page.getByRole("heading", { name: "No saved rooms yet" }),
 	).toBeVisible();
-	await expect(page.getByRole("link", { name: "Add room" })).toBeVisible();
+	await expect(page.getByRole("link", { name: "Add a room" })).toBeVisible();
 
 	await page.goto("/?mockRooms=2");
 	const rows = page.getByRole("listitem");
@@ -33,8 +45,7 @@ test("empty state, then delete one room and open the other", async ({
 	const room1 = page.getByRole("listitem", { name: "Room 1" });
 	const room2 = page.getByRole("listitem", { name: "Room 2" });
 	await expect(room1).toContainText("archipelago.gg:38280");
-	await expect(room1).toContainText("SEED1");
-	await expect(room1).toContainText("2 of your slots");
+	await expect(room1).toContainText("2 of your games, seed SEED1");
 	await expect(
 		room1.getByRole("img", { name: "Password protected" }),
 	).toBeVisible();
@@ -50,6 +61,8 @@ test("empty state, then delete one room and open the other", async ({
 	await dialog.getByRole("button", { name: "Delete" }).click();
 	await expect(room1).toHaveCount(0);
 	await expect(rows).toHaveCount(1);
+	// Its button is gone: the focus stays on the page.
+	await expect(page.getByRole("main")).toBeFocused();
 	const calls = await page.evaluate(
 		() =>
 			(window as unknown as { __mockIpcCalls: { cmd: string }[] })
@@ -88,17 +101,118 @@ test("an unavailable keyring shows a warning after delete", async ({
 	).toBeVisible();
 });
 
-/** The ids of the rooms the app asked to connect, in order. */
-const connected = (page: Page) =>
-	page.evaluate(() =>
-		(
-			window as unknown as {
-				__mockIpcCalls: { cmd: string; args: { id: string } }[];
-			}
-		).__mockIpcCalls
-			.filter((c) => c.cmd === "activate_room")
-			.map((c) => c.args.id),
+test("the connected room can be opened or disconnected, the others connected", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=3&mockActive=1&mockTicks=0");
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText("Rooms");
+
+	const main = page.getByRole("main");
+	const actions = (name: string) =>
+		main
+			.getByRole("listitem", { name })
+			.locator("a, button")
+			.evaluateAll((all) => all.map((e) => e.textContent || e.ariaLabel));
+	expect(await actions("Room 1")).toEqual([
+		"Disconnect",
+		"Open",
+		"Edit",
+		"Delete Room 1",
+	]);
+	expect(await actions("Room 2")).toEqual(["Connect", "Edit", "Delete Room 2"]);
+	const state = main.getByText("Connected", { exact: true });
+	await expect(state).toHaveCount(1);
+
+	await main.getByRole("link", { name: "Open Room 1" }).click();
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await page.goBack();
+
+	// The sidebar and the chat empty at once, and the same button connects again.
+	await page.getByRole("button", { name: "Disconnect" }).focus();
+	await page.keyboard.press("Enter");
+	const connect = page.getByRole("button", { name: "Connect to Room 1" });
+	await expect(connect).toBeFocused();
+	await expect(state).toHaveCount(0);
+	await expect(page.getByRole("log")).toHaveCount(0);
+	await expect(page.getByRole("navigation").getByRole("listitem")).toHaveCount(
+		0,
 	);
+	expect(await connected(page)).toEqual([]);
+	await page.keyboard.press("Enter");
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	expect(await connected(page)).toEqual(["room-1"]);
+	expect(errors).toEqual([]);
+});
+
+test("a failure to disconnect, connect or delete is announced, and keeps the focus", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=2&mockActive=1&mockTicks=0");
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	await page.evaluate(() => {
+		const tauri = (
+			window as unknown as {
+				__TAURI_INTERNALS__: {
+					invoke: (cmd: string, ...a: unknown[]) => unknown;
+				};
+			}
+		).__TAURI_INTERNALS__;
+		const { invoke } = tauri;
+		tauri.invoke = async (cmd, ...a) => {
+			if (/^(disconnect_room|activate_room|delete_room)$/.test(cmd)) throw "no";
+			return invoke(cmd, ...a);
+		};
+	});
+	const alert = page.getByRole("alert");
+	const disconnect = page.getByRole("button", { name: "Disconnect" });
+	await disconnect.click();
+	await expect(alert).toHaveText("Could not disconnect.");
+	await expect(disconnect).toBeFocused();
+	await expect(page.getByRole("log")).toBeVisible();
+
+	const connect = page.getByRole("button", { name: "Connect to Room 2" });
+	await connect.click();
+	await expect(alert).toHaveText("Could not connect to the room.");
+	await expect(connect).toBeFocused();
+
+	await page.getByRole("button", { name: "Delete Room 2" }).click();
+	const dialog = page.getByRole("dialog");
+	await dialog.getByRole("button", { name: "Delete" }).click();
+	await expect(dialog.getByRole("alert")).toHaveText(
+		"Could not delete the room.",
+	);
+	await page.keyboard.press("Escape");
+	await expect(dialog).toHaveCount(0);
+	await expect(page.getByRole("listitem", { name: "Room 2" })).toBeVisible();
+});
+
+test("in a tight column the buttons go under the room's details", async ({
+	page,
+}) => {
+	await useLocale(page, "fr");
+	await page.goto("/?mockRooms=2&mockActive=1&mockTicks=0");
+	await page.getByRole("link", { name: /changer de salon$/ }).click();
+	await page.evaluate(() => document.fonts.ready);
+	const tight = (page.viewportSize()?.width ?? 0) < 1080;
+	for (const name of ["Room 1", "Room 2"]) {
+		const row = page.getByRole("main").getByRole("listitem", { name });
+		const details = await row.getByText(/^archipelago\.gg/).boundingBox();
+		const edit = await row
+			.getByRole("link", { name: /^Modifier/ })
+			.boundingBox();
+		if (!details || !edit) throw new Error("not shown");
+		expect(edit.y > details.y + details.height).toBe(tight);
+	}
+	expect(
+		await page
+			.locator("[data-scroll-restoration-id=page]")
+			.evaluate((e) => e.scrollWidth - e.clientWidth),
+	).toBe(0);
+});
 
 test("going back to a disconnected room offers Connect and connects nothing", async ({
 	page,
@@ -111,13 +225,10 @@ test("going back to a disconnected room offers Connect and connects nothing", as
 		.getByRole("link", { name: "Gravi_Emerald" })
 		.click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
-	await page
-		.getByRole("main")
-		.getByRole("link", { name: /^Hints/ })
-		.click();
+	await page.getByRole("link", { name: /^Hints/ }).click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("button", { name: "Disconnect" }).click();
-	await expect(page.getByRole("heading", { name: "Rooms" })).toBeVisible();
 
 	const heading = page.getByRole("heading", {
 		name: "This room isn't connected",
@@ -157,7 +268,7 @@ test("going back to a replaced room keeps the new one connected", async ({
 		.getByRole("link", { name: "Gravi_Emerald" })
 		.click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
-	await page.getByRole("link", { name: "Back to rooms" }).click();
+	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("button", { name: "Connect to Room 2" }).click();
 	await expect(page).toHaveURL(/\/room\/room-2$/);
 	await expect(page.getByRole("heading", { name: /SEED2/ })).toBeVisible();
@@ -179,7 +290,7 @@ test("going back to a replaced room keeps the new one connected", async ({
 test("a room that can't be connected says so", async ({ page }) => {
 	await useLocale(page, "fr");
 	await page.goto("/?mockRooms=1&mockActive=1");
-	await page.getByRole("link", { name: "Retour aux salons" }).click();
+	await page.getByRole("link", { name: /changer de salon$/ }).click();
 	await page.getByRole("button", { name: "Supprimer Room 1" }).click();
 	await page
 		.getByRole("dialog")
@@ -203,12 +314,14 @@ test("a room that can't be connected says so", async ({ page }) => {
 
 const ENGLISH = [
 	"Rooms",
-	"Add room",
+	"Add a room",
+	"at a time",
 	"No saved rooms",
-	"Server",
-	"Seed",
-	"of your slots",
-	"Active",
+	"seed",
+	"of your games",
+	"Connected",
+	"Disconnect",
+	"Edit",
 	"Open",
 	"Delete",
 	"Cancel",
@@ -231,10 +344,10 @@ test("French pass shows no English", async ({ page }) => {
 
 	// The first load opens the active room; go back to the list.
 	await page.goto("/?mockRooms=2&mockActive=1");
-	await page.getByRole("link", { name: "Retour aux salons" }).click();
+	await page.getByRole("link", { name: /changer de salon$/ }).click();
 	const room1 = page.getByRole("listitem", { name: "Room 1" });
-	await expect(room1).toContainText("2 de vos emplacements");
-	await expect(room1).toContainText("Actif");
+	await expect(room1).toContainText("2 de vos jeux, graine SEED1");
+	await expect(room1).toContainText("Connecté");
 	await expect(
 		room1.getByRole("img", { name: "Protégé par mot de passe" }),
 	).toBeVisible();

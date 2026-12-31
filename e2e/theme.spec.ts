@@ -29,7 +29,7 @@ for (const path of ROUTES)
 		await expect(page.getByRole("main")).toBeVisible();
 		await expect(page.getByRole("alert")).toHaveCount(0);
 		if (path === "/") {
-			await page.getByRole("link", { name: "Back to rooms" }).click();
+			await page.getByRole("link", { name: /switch room$/ }).click();
 			await page.getByRole("button", { name: "Delete Room 1" }).click();
 			await expect(page.getByRole("dialog")).toBeVisible();
 		}

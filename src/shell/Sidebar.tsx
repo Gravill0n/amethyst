@@ -56,7 +56,7 @@ export function Sidebar() {
 					</span>
 					{c && (
 						<span className="block text-[13px] leading-4.25 text-dim">
-							{c.text}
+							{c.text}, {m.sidebar_switch()}
 						</span>
 					)}
 				</span>
@@ -251,13 +251,14 @@ export function shortNames(names: string[]): string[] {
 }
 
 /** About your games only: the other players' connections don't stop you from playing. */
-function connection(o: Overview) {
+/** How many of your games are connected, also shown on Rooms. */
+export function connection(o: Overview) {
 	const mine = o.slots.filter((s) => s.mine);
 	const total = mine.length;
 	const connected = mine.filter((s) => s.state.kind === "Connected").length;
 	const all = total > 0 && connected === total;
 	const text = all
-		? m.sidebar_connected()
+		? m.rooms_connected()
 		: total === 0
 			? m.sidebar_not_connected()
 			: m.sidebar_partly_connected({ connected, total });

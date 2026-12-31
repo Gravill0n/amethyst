@@ -108,6 +108,11 @@ test("a lost connection shows under the room's name", async ({ page }) => {
 	await inLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1&mockChatDown=1&mockTicks=0");
 	await expect(entry(page, /^Room 1/)).toContainText("1 of 2 connected");
+	// Rooms says the same, and not a green "Connected".
+	await entry(page, /^Room 1/).click();
+	await expect(
+		page.getByRole("main").getByText("1 of 2 connected", { exact: true }),
+	).toBeVisible();
 	await page.goto(
 		"/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable&mockTicks=0",
 	);
@@ -124,7 +129,7 @@ test("only Rooms and Settings without a connected room, and nothing on Add a roo
 		"Rooms",
 		"Settings Ctrl ,",
 	]);
-	await page.getByRole("link", { name: "Add room" }).click();
+	await page.getByRole("link", { name: "Add a room" }).click();
 	await expect(page).toHaveURL(/\/rooms\/new$/);
 	await expect(sidebar(page)).toHaveCount(0);
 	await page.goBack();
@@ -133,6 +138,7 @@ test("only Rooms and Settings without a connected room, and nothing on Add a roo
 	// Leaving the room takes its entries away at once.
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(entry(page, /^Hints/)).toBeVisible();
+	await entry(page, /^Room 1/).click();
 	await page.getByRole("button", { name: "Disconnect" }).click();
 	await expect(sidebar(page).getByRole("link")).toHaveText([
 		"Rooms",

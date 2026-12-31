@@ -312,10 +312,11 @@ test("chat stays in order after the active room restarts", async ({ page }) => {
 	await newestLast(page);
 
 	// Saving the active room restarts it: chat ids start over at 0.
-	await page.getByRole("link", { name: "Edit room" }).click();
+	await entry(page, /^Room 1/).click();
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
 	await page.getByLabel("Room name (optional)").fill("Renamed");
 	await page.getByRole("button", { name: "Save changes" }).click();
-	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(page).toHaveURL(/\/$/);
 	await newestLast(page);
 
 	// A restart while the panel is open (like the automatic port refresh): with two lines shown,
@@ -387,7 +388,7 @@ test("the chat keeps its lines, position and draft on every page", async ({
 
 	// Hidden on "Add a room", where lines still arrive.
 	const count = await lines(page).count();
-	await page.getByRole("link", { name: "Add room" }).click();
+	await page.getByRole("link", { name: "Add a room" }).click();
 	await expect(page).toHaveURL(/\/rooms\/new$/);
 	await expect(log(page)).toHaveCount(0);
 	await expect(input).toHaveCount(0);
@@ -409,7 +410,7 @@ test("the chat keeps its lines, position and draft on every page", async ({
 	// At the bottom it goes on following, also while hidden.
 	await scrollLog(page, "bottom");
 	await entry(page, /^Room 1/).click();
-	await page.getByRole("link", { name: "Add room" }).click();
+	await page.getByRole("link", { name: "Add a room" }).click();
 	await expect(log(page)).toHaveCount(0);
 	await tick(page);
 	await page.goBack();
@@ -440,7 +441,7 @@ test("another room starts with an empty chat and no draft", async ({
 	await expect(lines(page)).toHaveCount(1);
 
 	// No room, no chat.
-	await entry(page, /^Room overview/).click();
+	await entry(page, /^Room 2/).click();
 	await page.getByRole("button", { name: "Disconnect" }).click();
 	await expect(entry(page, /^Rooms/)).toBeVisible();
 	await expect(log(page)).toHaveCount(0);

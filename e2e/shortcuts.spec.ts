@@ -171,7 +171,7 @@ test("Alt+C writes in the chat from every page, and Esc leaves it with its text 
 	await expect(title(page, "Rooms")).toBeVisible();
 	await page.keyboard.press("Alt+c");
 	await expect(chat(page)).toBeFocused();
-	await page.getByRole("link", { name: "Add room" }).click();
+	await page.getByRole("link", { name: "Add a room" }).click();
 	await expect(page).toHaveURL(/\/rooms\/new$/);
 	await page.keyboard.press("Alt+c");
 	await expect(chat(page)).not.toBeFocused();

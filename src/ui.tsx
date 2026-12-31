@@ -1,5 +1,23 @@
+import type { ReactNode } from "react";
 import { m } from "./paraglide/messages.js";
 import { SHORTCUTS, type ShortcutId } from "./shortcuts.ts";
+
+/** The top of a page: its title (the only h1), a line under it, and its actions on the right. */
+export function PageHeader(props: {
+	title: string;
+	sub?: string;
+	children?: ReactNode;
+}) {
+	return (
+		<div className="flex flex-wrap items-end justify-between gap-3">
+			<div className="min-w-0">
+				<h1 className="text-[28px] leading-9 wrap-anywhere">{props.title}</h1>
+				{props.sub && <p className="mt-0.5 text-dim">{props.sub}</p>}
+			</div>
+			{props.children}
+		</div>
+	);
+}
 
 /** The keys of a shortcut, or nothing if it has none. */
 export function Kbd(props: { id: ShortcutId; inList?: boolean }) {

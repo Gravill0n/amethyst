@@ -14,7 +14,7 @@ import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
 import { RoomOverview } from "./routes/room.tsx";
-import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
+import { RoomEditScreen } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 import { SettingsPage } from "./routes/settings.tsx";
@@ -24,7 +24,7 @@ import { Shell } from "./shell/Shell.tsx";
 // Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
 const rootRoute = createRootRoute({ component: Shell });
 
-// Only a launch at `/` jumps to the active room, so "Back to rooms" still shows the list.
+// Only a launch at `/` jumps to the active room, so the sidebar's room entry still shows the list.
 let launchAtRoot = location.pathname === "/";
 
 const roomsRoute = createRoute({
@@ -67,7 +67,6 @@ const roomRoute = createRoute({
 const editRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id/edit",
-	validateSearch: validateEditSearch,
 	loader: ({ params }) => getRoom(params.id),
 	// Never prefill the form from a cached copy of a room that was edited since.
 	gcTime: 0,
