@@ -41,14 +41,14 @@ export const progressText = ({ done, inLogic, total }: Checks) =>
 		: m.progress_label({ done, in_logic: inLogic, total });
 
 /** The slanted bar of a game's checks: done, then in logic (null when unknown), then the rest. */
-export function ProgressBar(props: Checks) {
+export function ProgressBar(props: Checks & { tall?: boolean }) {
 	const { done, inLogic, total } = props;
 	const width = (n: number) => `${(100 * n) / (total || 1)}%`;
 	return (
 		<span
 			role="img"
 			aria-label={progressText(props)}
-			className="flex h-1 w-full -skew-x-24 gap-0.5"
+			className={`flex w-full -skew-x-24 gap-0.5 ${props.tall ? "h-1.5" : "h-1"}`}
 		>
 			{done > 0 && <span className="bg-done" style={{ width: width(done) }} />}
 			{!!inLogic && (

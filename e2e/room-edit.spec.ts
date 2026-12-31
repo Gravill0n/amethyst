@@ -276,7 +276,9 @@ test("refresh the port from the room page, check, save", async ({ page }) => {
 	await save.click();
 
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-	await expect(page.getByRole("heading", { name: /SEED1/ })).toBeVisible();
+	await expect(
+		page.getByRole("heading", { name: "Room overview" }),
+	).toBeVisible();
 	const [call] = await updateCalls(page);
 	expect(call.input.server).toBe("archipelago.gg:38282");
 	expect(errors).toEqual([]);

@@ -393,6 +393,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockMine=<n>`: the first n slots are yours, up to 12 (by default 2).
  * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
  * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
+ * With `mockBanner=PasswordUnavailable`, activate_room can read the password again, unless
+ * `mockNoKeyring=1`.
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
  * activate_room, save_room, and update_room on the active room, start the room like Rust: a new
  * `runner`, an empty chat, ids from 0.
@@ -828,6 +830,7 @@ export function createMock(
 			case "activate_room":
 				if (!s.rooms.some((r) => r.id === a.id)) throw `unknown room ${a.id}`; // a plain string, like Rust's
 				s.active = a.id as string;
+				if (!s.noKeyring && s.banner === "PasswordUnavailable") s.banner = null;
 				restart();
 				return null;
 			case "disconnect_room":

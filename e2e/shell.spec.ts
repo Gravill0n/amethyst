@@ -350,7 +350,7 @@ test("the list of games keeps its own position when going back", async ({
 	await expect(page).toHaveURL(/\/hints$/);
 	await scrollTo(30);
 	await page.goBack();
-	await expect(page.getByRole("table")).toBeVisible();
+	await expect(page.getByRole("table").first()).toBeVisible();
 	expect(await list.evaluate((el) => el.scrollTop)).toBe(30);
 });
 

@@ -234,10 +234,10 @@ test("setup: room page URL errors, auto-fill and web tracker save", async ({
 			},
 		},
 	});
-	const state = (player: RegExp) =>
-		page.getByRole("row", { name: player }).getByRole("cell").nth(1);
-	await expect(state(/^Ash/)).toHaveText(/^Web tracker · /);
-	await expect(state(/^Gravi_Emerald/)).not.toHaveText(/^Web tracker/);
+	// All but your own.
+	await expect(
+		page.getByText(/ 11 other players via the web tracker /),
+	).toBeVisible();
 
 	// 4. New run: a typed server is never overwritten; a tracker page fills nothing.
 	await page.goto("/rooms/new?mockRooms=0");

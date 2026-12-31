@@ -1,25 +1,33 @@
-import type { LogicWhy, SlotLogic, SlotRow } from "./ipc.ts";
+import type { HintRow, LogicWhy, SlotLogic, SlotRow } from "./ipc.ts";
 import { m } from "./paraglide/messages.js";
 
 export type SortKey =
 	| "player"
 	| "game"
-	| "done"
 	| "percent"
 	| "goal"
 	| "activity"
-	| "logic";
+	| "logic"
+	| "hints";
 export type SortDir = "asc" | "desc";
 export type Sort = { key: SortKey; dir: SortDir };
 
-const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
+/** The hints not found yet that `game`, one of yours, receives or holds. */
+export const openHints = (hints: HintRow[], game: string) =>
+	hints.filter((h) => !h.found && (h.receiving === game || h.finding === game))
+		.length;
+
+const VALUE: Record<
+	SortKey,
+	(r: SlotRow, hints: HintRow[]) => string | number | null
+> = {
 	player: (r) => r.name,
 	game: (r) => r.game,
-	done: (r) => r.checked,
 	percent: (r) => (r.total > 0 ? r.checked / r.total : null),
 	goal: (r) => r.goal_status,
 	activity: (r) => r.last_sent,
 	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
+	hints: (r, hints) => (r.mine ? openHints(hints, r.name) : null),
 };
 
 /** Short, without a full stop. */
@@ -65,12 +73,17 @@ function compare(a: string | number, b: string | number): number {
 }
 
 /** Your slots first, then `key` in `dir` with nulls last, ties by player. */
-export function sortRows(rows: SlotRow[], key: SortKey, dir: SortDir) {
+export function sortRows(
+	rows: SlotRow[],
+	key: SortKey,
+	dir: SortDir,
+	hints: HintRow[] = [],
+) {
 	const value = VALUE[key];
 	const sign = dir === "asc" ? 1 : -1;
 	return rows.toSorted((a, b) => {
-		const va = value(a);
-		const vb = value(b);
+		const va = value(a, hints);
+		const vb = value(b, hints);
 		return (
 			Number(b.mine) - Number(a.mine) ||
 			(va === null ? 1 : 0) - (vb === null ? 1 : 0) ||
@@ -87,7 +100,14 @@ type Store = Pick<Storage, "getItem" | "setItem">;
 export function loadSort(store: Store = localStorage): Sort {
 	try {
 		const s = JSON.parse(store.getItem(STORAGE_KEY) ?? "null");
-		if (s && s.key in VALUE && (s.dir === "asc" || s.dir === "desc")) return s;
+		// From when checks could also be sorted by their number.
+		if (s?.key === "done") s.key = "percent";
+		if (
+			s &&
+			Object.hasOwn(VALUE, s.key) &&
+			(s.dir === "asc" || s.dir === "desc")
+		)
+			return s;
 	} catch {}
 	return DEFAULT;
 }

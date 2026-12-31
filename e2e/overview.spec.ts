@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
@@ -26,19 +26,27 @@ async function tick(page: Page) {
 }
 
 /** Body rows: the ones with a player row header. */
-function slotRows(page: Page) {
-	return page.getByRole("row").filter({ has: page.getByRole("rowheader") });
+function slotRows(within: Page | Locator) {
+	const page = "page" in within ? within.page() : within;
+	return within.getByRole("row").filter({ has: page.getByRole("rowheader") });
 }
 
-/** The `done` part of a row's "done/total" checks cell. */
+/** The number of checks done in the row of one of your games. */
 async function done(page: Page, player: RegExp) {
-	const text = await page
-		.getByRole("row", { name: player })
-		.getByRole("cell")
-		.nth(2)
-		.textContent();
-	return Number(text?.split("/")[0]);
+	return Number.parseInt((await cell(page, player, 0).textContent()) ?? "", 10);
 }
+
+/** Your games: checks done, in logic, open hints, last item. Others: game, checks done, status. */
+const cell = (page: Page, player: RegExp, i: number) =>
+	page.getByRole("row", { name: player }).getByRole("cell").nth(i);
+
+const mine = (page: Page) =>
+	page.getByRole("table", { name: /^(Your games|Vos jeux)$/ });
+const others = (page: Page) =>
+	page.getByRole("table", { name: /^(Other players|Autres joueurs)$/ });
+/** A column's header in either table; the last is the other players'. */
+const header = (table: Locator, name: string) =>
+	table.getByRole("columnheader", { name });
 
 async function noHorizontalScroll(page: Page) {
 	expect(
@@ -61,58 +69,47 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await expect(slotRows(page)).toHaveCount(12);
-	for (const col of [
-		"Player",
-		"Game",
-		"Connection",
-		"Checks",
-		"In logic",
-		"Status",
-		"Last item sent",
-	])
-		await expect(
-			page.getByRole("columnheader", { name: col, exact: true }),
-		).toBeVisible();
-	await expect(page.getByRole("columnheader")).toHaveCount(7 + 2);
-	await expect(
-		page
-			.getByRole("columnheader", { name: "Last item sent" })
-			.getByRole("button"),
-	).toHaveAttribute("title", /last sent an item/);
-	// Gravi_Zelda sends on the first tick.
-	const zeldaSent = page
-		.getByRole("row", { name: /^Gravi_Zelda/ })
-		.getByRole("cell")
-		.nth(5);
-	await expect(zeldaSent).toHaveText("—");
-	await expect(page.getByRole("row", { name: /^Ash/ })).toContainText(
-		"Super Metroid",
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Room overview",
 	);
+	await expect(mine(page).getByRole("columnheader")).toHaveText([
+		"Your games",
+		"Checks done",
+		"In logic",
+		"Open hints",
+		"Last item received",
+	]);
+	await expect(others(page).getByRole("columnheader")).toHaveText([
+		"Other players",
+		"Game",
+		"Checks done",
+		"StatusLast sent",
+	]);
+	await expect(slotRows(mine(page))).toHaveText([
+		/^Gravi_Emerald.*Pokemon Emerald/,
+		/^Gravi_Zelda.*A Link to the Past/,
+	]);
+	await expect(cell(page, /^Gravi_Emerald/, 2)).toHaveText("3");
+	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText("Surf");
+	// Received before Amethyst connected: no time.
+	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText(/from Ash$/);
+	await expect(cell(page, /^Ash/, 0)).toHaveText("Super Metroid");
+	await expect(cell(page, /^Ash/, 1)).toHaveText("14 of 120");
+	await expect(cell(page, /^Ash/, 2)).toHaveText("Playing");
 
 	const before = await done(page, /^Gravi_Zelda/);
 	await tick(page);
 	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
 	const ticked = await done(page, /^Gravi_Zelda/);
+	// Ash sends on the second tick, to Misty.
 	await tick(page);
 	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(ticked);
+	await expect(cell(page, /^Ash/, 2)).toHaveText("PlayingLast sent: now");
 
-	await expect(page.getByRole("row", { name: /^Misty/ })).toContainText(
-		/Reconnecting in \d+s/,
-	);
-	await expect(page.getByRole("row", { name: /^Zelda/ })).toContainText(
-		"Refused: InvalidSlot",
-	);
-	await expect(
-		page.getByRole("row", { name: /^Gary/ }).getByRole("cell").nth(4),
-	).toHaveText("Goal");
-	await expect(
-		page
-			.getByRole("row", { name: /^Gravi_Emerald/ })
-			.getByRole("cell")
-			.nth(5),
-	).toHaveText("—");
-	await expect(zeldaSent).toHaveText(/ ago$|^now$/);
-	await expect(page.getByText("Connected 10/12")).toBeVisible();
+	// Any player's connection shows when something is wrong with it.
+	await expect(cell(page, /^Misty/, 2)).toContainText(/Reconnecting in \d+s/);
+	await expect(cell(page, /^Zelda/, 2)).toContainText("Refused: InvalidSlot");
+	await expect(cell(page, /^Gary/, 2)).toHaveText("Goal reached");
 	await noHorizontalScroll(page);
 
 	await page.getByRole("link", { name: /switch room$/ }).click();
@@ -147,7 +144,61 @@ test("password banners keep the table live, in EN and FR", async ({ page }) => {
 
 	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
 	await expect(page.getByRole("alert")).toContainText("Password unavailable");
-	await expect(slotRows(page)).toHaveCount(0);
+	await expect(page.getByRole("table")).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+test("a password that can't be read: trying again says so, or connects", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockTicks=0&mockBanner=PasswordUnavailable&mockNoKeyring=1",
+	);
+	const again = page.getByRole("button", { name: "Try again" });
+	await again.click();
+	await expect(
+		page.getByRole("alert").filter({ hasText: "still can't be read" }),
+	).toBeVisible();
+	await expect(again).toBeFocused();
+	await noHorizontalScroll(page);
+
+	// The keyring is unlocked.
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockTicks=0&mockBanner=PasswordUnavailable",
+	);
+	await again.focus();
+	await page.keyboard.press("Enter");
+	await expect(slotRows(page)).toHaveCount(12);
+	await expect(page.getByRole("alert")).toHaveCount(0);
+	await expect(page.getByRole("main")).toBeFocused();
+	expect(errors).toEqual([]);
+});
+
+test("your games: the connection only when it is wrong, a flag once the goal is reached", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockTicks=0&mockMine=12&mockGoalDone=1",
+	);
+	await expect(slotRows(mine(page))).toHaveCount(12);
+	await expect(others(page)).toHaveCount(0);
+	const game = (name: RegExp) =>
+		page.getByRole("row", { name }).getByRole("rowheader");
+	await expect(game(/^Gravi_Emerald/)).toHaveText(
+		"Gravi_Emerald Goal reachedPokemon Emerald",
+	);
+	await expect(game(/^Gravi_Zelda/)).toHaveText(
+		"Gravi_Zelda A Link to the Past",
+	);
+	await expect(game(/^Misty/)).toHaveText(/^Misty Reconnecting in \d+s$/);
+	await expect(game(/^Zelda/)).toHaveText("Zelda Refused: InvalidSlot");
+	await expect(cell(page, /^Kirby/, 2)).toHaveText("0");
+	await expect(cell(page, /^Kirby/, 3)).toHaveText("—");
+	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
 
@@ -156,26 +207,23 @@ test("French overview", async ({ page }) => {
 	await useLocale(page, "fr");
 	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordRejected");
 	await expect(page.getByRole("alert")).toContainText("Mot de passe refusé");
-	for (const col of [
-		"Joueur",
-		"Jeu",
-		"Connexion",
-		"Vérifications",
+	await expect(mine(page).getByRole("columnheader")).toHaveText([
+		"Vos jeux",
+		"Vérifications faites",
 		"En logique",
-		"Statut",
-		"Dernier objet envoyé",
-	])
-		await expect(
-			page.getByRole("columnheader", { name: col, exact: true }),
-		).toBeVisible();
-	await expect(page.getByRole("row", { name: /^Misty/ })).toContainText(
-		/Reconnexion dans \d+ s/,
-	);
-	await expect(page.getByRole("row", { name: /^Zelda/ })).toContainText(
-		"Refusé : InvalidSlot",
-	);
-	await expect(page.getByText("Connectés 10/12")).toBeVisible();
-	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+		"Indices à trouver",
+		"Dernier objet reçu",
+	]);
+	await expect(others(page).getByRole("columnheader")).toHaveText([
+		"Autres joueurs",
+		"Jeu",
+		"Vérifications faites",
+		"StatutDernier envoi",
+	]);
+	await expect(cell(page, /^Misty/, 2)).toContainText(/Reconnexion dans \d+ s/);
+	await expect(cell(page, /^Zelda/, 2)).toContainText("Refusé : InvalidSlot");
+	await expect(cell(page, /^Gary/, 2)).toContainText("Objectif atteint");
+	await expect(page.getByRole("main")).not.toContainText(ENGLISH);
 
 	await page.goto("/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable");
 	await expect(page.getByRole("alert")).toContainText(
@@ -184,13 +232,13 @@ test("French overview", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
-/** Overview words that must not leak into the French table and summary. */
+/** Overview words that must not leak into the French page. */
 const ENGLISH =
-	/\b(Player|Game|Connection|Checks|Status|Last|Your slots|Others|Connected|Connecting|Reconnecting|Refused|Unknown|Ready|Playing|Goal|Web tracker|ago|now|In logic|No logic|Loading)\b/;
+	/\b(Room|Your games|Other players|Game|Checks|Open|Last|Status|All|Stuck|from|of|Connecting|Reconnecting|Refused|Unknown|Offline|Ready|Playing|Goal|ago|now|In logic|No logic|Loading)\b/;
 
-/** One atomic read of every slot row's cells: [player, game, state, checks, in logic, status, last sent]. */
-async function table(page: Page) {
-	return slotRows(page).evaluateAll((rows) =>
+/** One atomic read of a table's rows, as the texts of their cells, the row header first. */
+async function read(table: Locator) {
+	return slotRows(table).evaluateAll((rows) =>
 		rows.map((r) =>
 			[...r.querySelectorAll("th, td")].map((c) => c.textContent ?? ""),
 		),
@@ -198,97 +246,112 @@ async function table(page: Page) {
 }
 
 function percent(checks: string) {
-	const [done, total] = checks.split("/").map(Number);
-	return total > 0 ? done / total : -1;
+	const [done, total] = checks.split(" of ").map(Number);
+	return done / total;
 }
 
-/** The mock room has 2 of yours (Gravi_Emerald, Gravi_Zelda). */
-const MINE = 2;
-
-/** Yours first, then each group in `ok(prev, next)` order. */
 async function expectOrder(
-	page: Page,
+	table: Locator,
 	ok: (a: string[], b: string[]) => boolean,
 ) {
-	const rows = await table(page);
-	const mine = rows.filter((r) => r[0].startsWith("Gravi_"));
-	expect(mine).toHaveLength(MINE);
-	expect(rows.slice(0, MINE)).toEqual(mine);
-	for (const group of [rows.slice(0, MINE), rows.slice(MINE)])
-		for (let i = 1; i < group.length; i++)
-			expect(ok(group[i - 1], group[i]), `${group[i - 1]} → ${group[i]}`).toBe(
-				true,
-			);
+	const rows = await read(table);
+	expect(rows.length).toBeGreaterThan(1);
+	for (let i = 1; i < rows.length; i++)
+		expect(ok(rows[i - 1], rows[i]), `${rows[i - 1]} → ${rows[i]}`).toBe(true);
 }
 
-/** Rows with a last item sent never follow one without. */
-const sentFirst = (a: string[], b: string[]) => !(a[6] === "—" && b[6] !== "—");
-
-test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
+test("one sort for both tables, by any header, kept on reload, EN then FR", async ({
+	page,
+}) => {
 	const errors = trackErrors(page);
 	// Only the first load: the FR switch below must survive its reload.
 	await page.addInitScript(() => {
 		localStorage.getItem("PARAGLIDE_LOCALE") ??
 			localStorage.setItem("PARAGLIDE_LOCALE", "en");
 	});
-	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
-	await expect(slotRows(page)).toHaveCount(12);
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0&mockMine=5");
+	await expect(slotRows(mine(page))).toHaveCount(5);
+	await expect(slotRows(others(page))).toHaveCount(7);
+	const both = [mine(page), others(page)];
+	const sort = (table: Locator, name: string) =>
+		header(table, name).getByRole("button", { name }).click();
 
-	const header = (name: string) =>
-		page.getByRole("columnheader", { name, exact: true });
-	await expect(header("Your slots")).toBeVisible();
-	await expect(header("Others")).toBeVisible();
-	await expect(header("Player")).toHaveAttribute("aria-sort", "ascending");
-	await expect(header("Connection")).not.toHaveAttribute("aria-sort");
-	await expectOrder(page, (a, b) => a[0].localeCompare(b[0]) <= 0);
+	for (const [table, name] of [
+		[mine(page), "Your games"],
+		[others(page), "Other players"],
+	] as const) {
+		await expect(header(table, name)).toHaveAttribute("aria-sort", "ascending");
+		await expectOrder(table, (a, b) => a[0].localeCompare(b[0]) <= 0);
+	}
 
-	await header("Checks").getByRole("button").click();
-	await expect(header("Checks")).toHaveAttribute("aria-sort", "ascending");
-	await expect(header("Player")).toHaveAttribute("aria-sort", "none");
-	await expectOrder(page, (a, b) => percent(a[3]) <= percent(b[3]));
-	await header("Checks").getByRole("button").click();
-	await expect(header("Checks")).toHaveAttribute("aria-sort", "descending");
-	await expectOrder(page, (a, b) => percent(a[3]) >= percent(b[3]));
-
-	await header("Game").getByRole("button").focus();
-	await page.keyboard.press("Enter");
-	await expect(header("Game")).toHaveAttribute("aria-sort", "ascending");
-	await expect(header("Checks")).toHaveAttribute("aria-sort", "none");
-	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
-
-	// Ticks give a few slots a last item sent; nulls sort last both ways.
-	await expect
-		.poll(async () => {
-			await tick(page);
-			return (await table(page)).filter((r) => r[6] !== "—").length;
-		})
-		.toBeGreaterThan(1);
-	await header("Last item sent").getByRole("button").click();
-	await expect(header("Last item sent")).toHaveAttribute(
+	// From either table, for both. The checks are cell 1 of yours, 2 of the others'.
+	const checks = (table: Locator) => (table === both[0] ? 1 : 2);
+	await sort(others(page), "Checks done");
+	for (const table of both) {
+		await expect(header(table, "Checks done")).toHaveAttribute(
+			"aria-sort",
+			"ascending",
+		);
+		const i = checks(table);
+		await expectOrder(table, (a, b) => percent(a[i]) <= percent(b[i]));
+	}
+	await expect(header(mine(page), "Your games")).toHaveAttribute(
 		"aria-sort",
-		"ascending",
+		"none",
 	);
-	await expectOrder(page, sentFirst);
-	await header("Last item sent").getByRole("button").click();
-	await expect(header("Last item sent")).toHaveAttribute(
+	await sort(mine(page), "Checks done");
+	for (const table of both) {
+		await expect(header(table, "Checks done")).toHaveAttribute(
+			"aria-sort",
+			"descending",
+		);
+		const i = checks(table);
+		await expectOrder(table, (a, b) => percent(a[i]) >= percent(b[i]));
+	}
+
+	await sort(mine(page), "Open hints");
+	await expectOrder(mine(page), (a, b) => Number(a[3]) <= Number(b[3]));
+	await sort(mine(page), "Open hints");
+	await expect(header(mine(page), "Open hints")).toHaveAttribute(
 		"aria-sort",
 		"descending",
 	);
-	await expectOrder(page, sentFirst);
+	await expectOrder(mine(page), (a, b) => Number(a[3]) >= Number(b[3]));
 
-	await header("Game").getByRole("button").click();
+	// The last header has two sorts. Ticks give some players a last item sent; the rest stay last.
+	const last = header(others(page), "Status");
+	await sort(others(page), "Status");
+	await expect(last).toHaveAttribute("aria-sort", "ascending");
+	await expect(slotRows(others(page)).last()).toContainText("Unknown");
+	for (let i = 0; i < 9; i++) await tick(page);
+	const lastSent = last.getByRole("button", { name: "Last sent" });
+	await expect(lastSent).toHaveAttribute("title", /last sent an item/);
+	await expect(lastSent).not.toHaveAttribute("aria-current");
+	for (const dir of ["ascending", "descending"]) {
+		await lastSent.click();
+		await expect(last).toHaveAttribute("aria-sort", dir);
+		await expect(lastSent).toHaveAttribute("aria-current", "true");
+		const sent = (r: string[]) => r[3].includes("Last sent");
+		await expectOrder(others(page), (a, b) => sent(a) || !sent(b));
+	}
+
+	await header(others(page), "Game").getByRole("button").focus();
+	await page.keyboard.press("Enter");
+	await expectOrder(others(page), (a, b) => a[1].localeCompare(b[1]) <= 0);
 	await page.reload();
 	await expect(slotRows(page)).toHaveCount(12);
-	await expect(header("Game")).toHaveAttribute("aria-sort", "ascending");
-	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
+	await expect(header(others(page), "Game")).toHaveAttribute(
+		"aria-sort",
+		"ascending",
+	);
+	await expectOrder(others(page), (a, b) => a[1].localeCompare(b[1]) <= 0);
 	await noHorizontalScroll(page);
 
 	await switchLocale(page, "fr");
-	await expect(header("Vos emplacements")).toBeVisible();
-	await expect(header("Autres joueurs")).toBeVisible();
-	await expect(header("Dernier objet envoyé")).toBeVisible();
-	await expect(header("Jeu")).toHaveAttribute("aria-sort", "ascending");
-	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await expect(header(others(page), "Jeu")).toHaveAttribute(
+		"aria-sort",
+		"ascending",
+	);
 	await noHorizontalScroll(page);
 
 	expect(errors).toEqual([]);
@@ -304,21 +367,21 @@ test("hosted room: web tracker rows, summary and banner, EN and FR", async ({
 	});
 	await page.goto("/?mockRooms=1&mockActive=1&mockWebTracker=1");
 	await expect(slotRows(page)).toHaveCount(12);
-	const state = (player: RegExp) =>
-		page.getByRole("row", { name: player }).getByRole("cell").nth(1);
-	await expect(state(/^Ash/)).toHaveText(/^Web tracker · \d+ seconds ago$/);
-	await expect(state(/^Gravi_Zelda/)).toHaveText("Connected");
+	await expect(cell(page, /^Ash/, 2)).toHaveText(/^Playing/);
 	await expect(
-		page.getByText("Connected 2/2 · 10 via web tracker"),
+		page.getByText(
+			/across your 2 games\. 10 other players via the web tracker \(now\)\.$/,
+		),
 	).toBeVisible();
 	await noHorizontalScroll(page);
 
 	await switchLocale(page, "fr");
-	await expect(state(/^Ash/)).toHaveText(/^Suivi web · il y a \d+ secondes$/);
 	await expect(
-		page.getByText("Connectés 2/2 · 10 via le suivi web"),
+		page.getByText(
+			/dans vos 2 jeux\. 10 autres joueurs via le suivi web \(maintenant\)\.$/,
+		),
 	).toBeVisible();
-	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await expect(page.getByRole("main")).not.toContainText(ENGLISH);
 	await noHorizontalScroll(page);
 
 	await page.goto(
@@ -371,10 +434,8 @@ test("hosted room: port changed notice, EN and FR, dismissible", async ({
 	expect(errors).toEqual([]);
 });
 
-/** A slot row's "In logic" cell. */
-function logic(page: Page, player: RegExp) {
-	return page.getByRole("row", { name: player }).getByRole("cell").nth(3);
-}
+/** The "In logic" cell of one of your games. */
+const logic = (page: Page, player: RegExp) => cell(page, player, 1);
 
 test("in logic column: count, labels, sort, reasons, EN then FR", async ({
 	page,
@@ -384,15 +445,16 @@ test("in logic column: count, labels, sort, reasons, EN then FR", async ({
 		localStorage.getItem("PARAGLIDE_LOCALE") ??
 			localStorage.setItem("PARAGLIDE_LOCALE", "en");
 	});
-	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(slotRows(page)).toHaveCount(12);
 
 	const emerald = logic(page, /^Gravi_Emerald/);
 	await expect(emerald).toHaveText(/^\d+$/);
 	const zelda = logic(page, /^Gravi_Zelda/);
 	await expect(zelda).toHaveText("3");
-	const others = (await table(page)).filter((r) => !r[0].startsWith("Gravi_"));
-	expect(others.map((r) => r[4])).toEqual(others.map(() => "—"));
+	await expect(
+		page.getByText("8 checks in logic across your 2 games."),
+	).toBeVisible();
 
 	const before = Number(await emerald.textContent());
 	await tick(page);
@@ -400,27 +462,23 @@ test("in logic column: count, labels, sort, reasons, EN then FR", async ({
 		.poll(async () => Number(await emerald.textContent()))
 		.toBeGreaterThan(before);
 
-	const header = page.getByRole("columnheader", {
-		name: "In logic",
-		exact: true,
-	});
-	await expect(header.getByRole("button")).toHaveAttribute(
+	const column = header(mine(page), "In logic");
+	await expect(column.getByRole("button")).toHaveAttribute(
 		"title",
 		/reach now/,
 	);
-	for (const [dir, mine] of [
+	for (const [dir, names] of [
 		["ascending", ["Gravi_Zelda", "Gravi_Emerald"]],
 		["descending", ["Gravi_Emerald", "Gravi_Zelda"]],
 	] as const) {
-		await header.getByRole("button").click();
-		await expect(header).toHaveAttribute("aria-sort", dir);
-		const rows = await table(page);
-		expect(rows.slice(0, 2).map((r) => r[0])).toEqual(mine);
+		await column.getByRole("button").click();
+		await expect(column).toHaveAttribute("aria-sort", dir);
+		await expect(mine(page).getByRole("link")).toHaveText([...names]);
 	}
 	await noHorizontalScroll(page);
 
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
-	await expect(emerald).toHaveText("Loading…");
+	await expect(emerald.getByText("Loading…")).toBeAttached();
 	await expect(zelda).toHaveText("3");
 
 	// One slot's reason: on hover, and in the cell's text for screen readers.
@@ -428,33 +486,35 @@ test("in logic column: count, labels, sort, reasons, EN then FR", async ({
 	await expect(emerald.getByTitle("This slot's YAML is needed")).toBeVisible();
 	await expect(emerald).toHaveText("No logic (This slot's YAML is needed)");
 	await expect(zelda).toHaveText("3");
-	await expect(page.getByText(/· 1 stuck$/)).toHaveCount(0);
+	await expect(
+		page.getByText("3 checks in logic across 1 of your 2 games."),
+	).toBeVisible();
 	await noHorizontalScroll(page);
 
 	// The room's.
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=no_archipelago");
 	for (const cell of [emerald, zelda])
 		await expect(cell).toHaveText("No logic (Archipelago wasn't found)");
+	// Nothing to count.
+	await expect(page.getByText("2 of your games, seed SEED1")).toBeVisible();
 
 	await switchLocale(page, "fr");
-	await expect(
-		page.getByRole("columnheader", { name: "En logique", exact: true }),
-	).toBeVisible();
+	await expect(header(mine(page), "En logique")).toBeVisible();
 	for (const cell of [emerald, zelda]) {
 		await expect(cell).toHaveText(
 			"Aucune logique (Archipelago est introuvable)",
 		);
 		await expect(cell.getByTitle("Archipelago est introuvable")).toBeVisible();
 	}
-	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await expect(page.getByRole("main")).not.toContainText(ENGLISH);
 	await noHorizontalScroll(page);
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
-	await expect(emerald).toHaveText("Chargement…");
+	await expect(emerald.getByText("Chargement…")).toBeAttached();
 
 	expect(errors).toEqual([]);
 });
 
-test("stuck slot: badge next to its 0, counted in the summary, EN then FR", async ({
+test("stuck game: said in place of its 0, and in the summary, EN then FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -472,19 +532,23 @@ test("stuck slot: badge next to its 0, counted in the summary, EN then FR", asyn
 		"title",
 		/0 checks in logic, goal not done/,
 	);
-	await expect(emerald).toContainText(/^0/);
+	await expect(emerald).toHaveText("Stuck");
 	await expect(page.getByRole("table").getByText("Stuck")).toHaveCount(1);
-	await expect(page.getByText(/· 1 stuck$/)).toBeVisible();
+	await expect(
+		page.getByText(
+			"3 checks in logic across your 2 games. Gravi_Emerald is stuck.",
+		),
+	).toBeVisible();
 	await noHorizontalScroll(page);
 
 	await switchLocale(page, "fr");
 	await expect(emerald.getByText("Bloqué", { exact: true })).toBeVisible();
-	await expect(page.getByText(/· 1 bloqué$/)).toBeVisible();
+	await expect(page.getByText(/ Gravi_Emerald est bloqué\.$/)).toBeVisible();
 
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(slotRows(page)).toHaveCount(12);
 	await expect(page.getByRole("table").getByText("Bloqué")).toHaveCount(0);
-	await expect(page.getByText(/bloqué/)).toHaveCount(0);
+	await expect(page.getByText(/est bloqué/)).toHaveCount(0);
 	await noHorizontalScroll(page);
 
 	expect(errors).toEqual([]);
@@ -502,56 +566,54 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Loading");
 	await expect(slotRows(page)).toHaveCount(12);
 
-	const show = page.getByLabel("Show", { exact: true });
-	await expect(show).toHaveValue("all");
-	await show.focus();
-	await expect(show).toBeFocused();
-	await show.selectOption({ label: "With checks in logic" });
+	const filter = (name: string) =>
+		page
+			.getByRole("group", { name: /^(Filter games|Filtrer les jeux)$/ })
+			.getByRole("button", { name, exact: true });
+	await expect(filter("All")).toHaveAttribute("aria-pressed", "true");
+	await filter("In logic").focus();
+	await page.keyboard.press("Enter");
+	await expect(filter("In logic")).toHaveAttribute("aria-pressed", "true");
+	await expect(filter("All")).toHaveAttribute("aria-pressed", "false");
 	await expect(slotRows(page)).toHaveCount(1);
 	await expect(slotRows(page)).toHaveText([/^Gravi_Zelda/]);
-	await expect(
-		page.getByRole("columnheader", { name: "Others", exact: true }),
-	).toHaveCount(0);
+	await expect(others(page)).toHaveCount(0);
 
-	const header = page.getByRole("columnheader", {
-		name: "In logic",
-		exact: true,
-	});
+	const column = header(mine(page), "In logic");
 	for (const dir of ["ascending", "descending"]) {
-		await header.getByRole("button").click();
-		await expect(header).toHaveAttribute("aria-sort", dir);
+		await column.getByRole("button").click();
+		await expect(column).toHaveAttribute("aria-sort", dir);
 		await expect(slotRows(page)).toHaveText([/^Gravi_Zelda/]);
 	}
 
 	await page.reload();
-	await expect(show).toHaveValue("in_logic");
+	await expect(filter("In logic")).toHaveAttribute("aria-pressed", "true");
 	await expect(slotRows(page)).toHaveCount(1);
-	await expect(header).toHaveAttribute("aria-sort", "descending");
+	await expect(column).toHaveAttribute("aria-sort", "descending");
 
-	await show.selectOption({ label: "Stuck" });
+	await filter("Stuck").click();
 	await expect(page.getByRole("table")).toHaveCount(0);
-	await expect(page.getByText("No slot matches this filter")).toBeVisible();
+	await expect(page.getByText("No game matches this filter")).toBeVisible();
 	await noHorizontalScroll(page);
 
 	await page.goto("/?mockRooms=1&mockActive=1&mockLogic=Stuck");
-	await expect(show).toHaveValue("stuck");
+	await expect(filter("Stuck")).toHaveAttribute("aria-pressed", "true");
 	await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
 
 	await switchLocale(page, "fr");
-	const afficher = page.getByLabel("Afficher", { exact: true });
-	await expect(afficher.locator("option:checked")).toHaveText("Bloqués");
+	await expect(filter("Bloqués")).toHaveAttribute("aria-pressed", "true");
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(
-		page.getByText("Aucun emplacement ne correspond à ce filtre"),
+		page.getByText("Aucun jeu ne correspond à ce filtre"),
 	).toBeVisible();
-	await afficher.selectOption({ label: "Tous les emplacements" });
+	await filter("Tous").click();
 	await expect(slotRows(page)).toHaveCount(12);
-	await expect(page.getByRole("table")).not.toContainText(ENGLISH);
+	await expect(page.getByRole("main")).not.toContainText(ENGLISH);
 
 	// An invalid stored value falls back to all.
 	await page.evaluate(() => localStorage.setItem("overview_filter", "bogus"));
 	await page.reload();
-	await expect(afficher).toHaveValue("all");
+	await expect(filter("Tous")).toHaveAttribute("aria-pressed", "true");
 	await expect(slotRows(page)).toHaveCount(12);
 
 	expect(errors).toEqual([]);

@@ -404,7 +404,7 @@ test("the chat keeps its lines, position and draft on every page", async ({
 		await page.goBack();
 		await expect(page).toHaveURL(url);
 	}
-	await expect(page.getByRole("table")).toBeVisible();
+	await expect(page.getByRole("table").first()).toBeVisible();
 	expect(await scrollTop()).toBe(120);
 
 	// At the bottom it goes on following, also while hidden.

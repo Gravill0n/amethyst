@@ -271,7 +271,7 @@ test("going back to a replaced room keeps the new one connected", async ({
 	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("button", { name: "Connect to Room 2" }).click();
 	await expect(page).toHaveURL(/\/room\/room-2$/);
-	await expect(page.getByRole("heading", { name: /SEED2/ })).toBeVisible();
+	await expect(page.getByRole("link", { name: /^Room 2 / })).toBeVisible();
 
 	// Room 2 has a slot of the same name: it must not show as Room 1's.
 	await page.goBack();

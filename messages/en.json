@@ -80,24 +80,75 @@
 	"setup_server_filled": "Filled from the room page.",
 	"setup_others_web_tracker": "Other players: via web tracker.",
 	"setup_others_connections": "Other players: one connection each.",
-	"overview_heading": "Seed {seed}",
-	"overview_summary": "Connected {connected}/{total}",
-	"overview_summary_web_tracker": "{count} via web tracker",
+	"overview_summary": [
+		{
+			"declarations": [
+				"input checks",
+				"input games",
+				"local checksPlural = checks: plural",
+				"local gamesPlural = games: plural"
+			],
+			"selectors": ["checksPlural", "gamesPlural"],
+			"match": {
+				"checksPlural=one, gamesPlural=one": "{checks} check in logic in your game.",
+				"checksPlural=one, gamesPlural=other": "{checks} check in logic across your {games} games.",
+				"checksPlural=other, gamesPlural=one": "{checks} checks in logic in your game.",
+				"checksPlural=other, gamesPlural=other": "{checks} checks in logic across your {games} games."
+			}
+		}
+	],
+	"overview_summary_partial": [
+		{
+			"declarations": [
+				"input checks",
+				"input ready",
+				"input total",
+				"local checksPlural = checks: plural"
+			],
+			"selectors": ["checksPlural"],
+			"match": {
+				"checksPlural=one": "{checks} check in logic across {ready} of your {total} games.",
+				"checksPlural=other": "{checks} checks in logic across {ready} of your {total} games."
+			}
+		}
+	],
+	"overview_summary_stuck_one": "{name} is stuck.",
+	"overview_summary_web_tracker": [
+		{
+			"declarations": [
+				"input count",
+				"input ago",
+				"local countPlural = count: plural"
+			],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} other player via the web tracker ({ago}).",
+				"countPlural=other": "{count} other players via the web tracker ({ago})."
+			}
+		}
+	],
 	"overview_load_failed": "Could not open the room.",
 	"overview_banner_password_rejected": "Password rejected: edit the room to enter the right one.",
 	"overview_banner_web_tracker_unavailable": "The web tracker can't be reached. Other players' rows show their last known values.",
 	"overview_notice_port_changed": "Port changed: now {server}",
 	"overview_notice_dismiss": "Dismiss",
-	"overview_banner_password_unavailable": "Password unavailable: the system keyring could not be read, so nothing is connected. Unlock the keyring, then open the room again.",
-	"overview_col_player": "Player",
+	"overview_banner_password_unavailable": "Password unavailable: the system keyring could not be read, so nothing is connected. Unlock the keyring, then try again.",
+	"overview_try_again": "Try again",
+	"overview_password_still": "The password still can't be read. If the keyring is unlocked, edit the room to enter it again.",
 	"overview_col_game": "Game",
-	"overview_col_state": "Connection",
-	"overview_col_checks": "Checks",
+	"overview_col_checks": "Checks done",
 	"overview_col_status": "Status",
-	"overview_col_last_sent": "Last item sent",
+	"overview_col_last_sent": "Last sent",
 	"overview_col_last_sent_title": "Time this player last sent an item, including items found for themselves",
 	"overview_col_logic": "In logic",
 	"overview_col_logic_title": "Missing locations you can reach now",
+	"overview_col_hints": "Open hints",
+	"overview_col_hints_title": "Hints not found yet: items this game needs, or holds for others",
+	"overview_col_last_item": "Last item received",
+	"overview_of_total": "of {total}",
+	"overview_item_from": "from {name}",
+	"overview_item_from_server": "from the server",
+	"overview_last_sent": "Last sent: {ago}",
 	"overview_logic_none": "No logic",
 	"overview_logic_loading": "Loading…",
 	"logic_why_no_archipelago": "Archipelago wasn't found",
@@ -114,24 +165,22 @@
 	"logic_why_crash": "The logic failed on this slot",
 	"overview_logic_stuck": "Stuck",
 	"overview_logic_stuck_title": "0 checks in logic, goal not done: nothing you can reach right now",
-	"overview_summary_stuck": "{count} stuck",
+	"overview_summary_stuck": "{count} games are stuck.",
 	"overview_state_connecting": "Connecting",
-	"overview_state_connected": "Connected",
 	"overview_state_reconnecting": "Reconnecting in {seconds}s",
 	"overview_state_refused": "Refused: {reason}",
-	"overview_state_web_tracker": "Web tracker · {ago}",
 	"overview_goal_unknown": "Unknown",
+	"overview_goal_offline": "Offline",
 	"overview_goal_connected": "Connected",
 	"overview_goal_ready": "Ready",
 	"overview_goal_playing": "Playing",
-	"overview_goal_goal": "Goal",
-	"overview_group_mine": "Your slots",
-	"overview_group_others": "Others",
-	"overview_filter_label": "Show",
-	"overview_filter_all": "All slots",
-	"overview_filter_in_logic": "With checks in logic",
+	"overview_goal_goal": "Goal reached",
+	"overview_group_others": "Other players",
+	"overview_filter_label": "Filter games",
+	"overview_filter_all": "All",
+	"overview_filter_in_logic": "In logic",
 	"overview_filter_stuck": "Stuck",
-	"overview_filter_empty": "No slot matches this filter",
+	"overview_filter_empty": "No game matches this filter",
 	"slot_back": "Back to the room",
 	"slot_not_found": "This slot isn't one of yours.",
 	"slot_goal_in_logic": "The goal is in logic",

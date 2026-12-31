@@ -117,7 +117,7 @@ test("in a low window the list scrolls inside, by keyboard too", async ({
 	await page.setViewportSize({ width: 900, height: 300 });
 	await inLocale(page, "en");
 	await page.goto(overview);
-	await expect(title(page, "Seed")).toBeVisible();
+	await expect(title(page, "Room overview")).toBeVisible();
 	await page.keyboard.press("?");
 	await expect(list(page)).toBeInViewport({ ratio: 1 });
 	await page.keyboard.press("End");

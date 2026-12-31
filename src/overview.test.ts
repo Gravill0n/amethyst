@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
-import type { SlotRow } from "./ipc.ts";
+import type { HintRow, SlotRow } from "./ipc.ts";
 import {
 	filterRows,
 	loadFilter,
 	loadSort,
 	logicCell,
+	openHints,
 	type SortKey,
 	saveFilter,
 	saveSort,
@@ -48,11 +49,11 @@ const names = (r: SlotRow[]) => r.map((s) => s.name);
 const KEYS: SortKey[] = [
 	"player",
 	"game",
-	"done",
 	"percent",
 	"goal",
 	"activity",
 	"logic",
+	"hints",
 ];
 
 test("your slots stay first for every key and direction", () => {
@@ -98,17 +99,6 @@ test("ties break by player ascending, whatever the direction", () => {
 		"Cleo",
 		"Ash",
 		"Gary",
-	]);
-});
-
-test("done sorts by checked count", () => {
-	expect(names(sortRows(rows, "done", "desc"))).toEqual([
-		"Ada",
-		"Misty",
-		"Gary",
-		"Brock",
-		"Cleo",
-		"Ash",
 	]);
 });
 
@@ -180,6 +170,59 @@ test("sort is saved and restored, defaulting to player ascending", () => {
 	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
 	map.set("overview_sort", "not json");
 	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+	map.set("overview_sort", '{"key":"toString","dir":"asc"}');
+	expect(loadSort(store)).toEqual({ key: "player", dir: "asc" });
+});
+
+test("a sort saved by an earlier version still loads", () => {
+	const saved = (key: string) => ({
+		getItem: () => `{"key":"${key}","dir":"desc"}`,
+		setItem: () => {},
+	});
+	for (const key of ["player", "game", "percent", "goal", "activity", "logic"])
+		expect(loadSort(saved(key))).toEqual({ key, dir: "desc" });
+	// By number of checks done: that column now sorts by the part done.
+	expect(loadSort(saved("done"))).toEqual({ key: "percent", dir: "desc" });
+});
+
+test("open hints: those not found that a game receives or holds, also as a sort", () => {
+	const hint = (
+		receiving: string,
+		finding: string,
+		found = false,
+	): HintRow => ({
+		receiving,
+		finding,
+		item: "Bow",
+		location: "Well",
+		entrance: "",
+		found,
+		status: 0,
+		item_flags: 1,
+	});
+	const hints = [
+		hint("Ada", "Ash"),
+		hint("Ash", "Ada"),
+		hint("Ada", "Ada"),
+		hint("Ada", "Misty"),
+		hint("Misty", "Ash", true),
+	];
+	expect(openHints(hints, "Ada")).toBe(4);
+	expect(openHints(hints, "Misty")).toBe(1);
+	// Ash's are only those with your games: not a count of his own.
+	expect(names(sortRows(rows, "hints", "asc", hints))).toEqual([
+		"Misty",
+		"Ada",
+		"Ash",
+		"Brock",
+		"Cleo",
+		"Gary",
+	]);
+	expect(names(sortRows(rows, "hints", "desc", hints)).slice(0, 3)).toEqual([
+		"Ada",
+		"Misty",
+		"Ash",
+	]);
 });
 
 const noLogic = {

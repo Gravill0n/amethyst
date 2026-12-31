@@ -86,7 +86,7 @@ export function Alert({ text }: { text: string | null }) {
 			role="alert"
 			className="flex items-center gap-2 rounded border border-danger bg-panel p-3 text-sm"
 		>
-			<TriangleAlert aria-hidden size={16} />
+			<TriangleAlert aria-hidden size={16} className="shrink-0" />
 			{text}
 		</p>
 	) : null;
