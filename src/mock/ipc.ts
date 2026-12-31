@@ -390,6 +390,7 @@ const SEED_CHAT: ChatLine[] = [
 
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
+ * `mockMine=<n>`: the first n slots are yours, up to 12 (by default 2).
  * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
  * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
@@ -447,7 +448,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			has_password: i % 2 === 0,
 			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
-			my_slots: MY_SLOTS,
+			my_slots: NAMES.slice(0, Number(params.get("mockMine")) || 2),
 			slots: SLOTS,
 			web_tracker: webTracker ? tracker : null,
 			team: 0,

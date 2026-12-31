@@ -106,9 +106,15 @@ test("going back to a disconnected room offers Connect and connects nothing", as
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=2&mockActive=1");
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
-	await page.getByRole("link", { name: /^Hints/ }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: /^Hints/ })
+		.click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
 	await page.getByRole("button", { name: "Disconnect" }).click();
 	await expect(page.getByRole("heading", { name: "Rooms" })).toBeVisible();
@@ -146,7 +152,10 @@ test("going back to a replaced room keeps the new one connected", async ({
 }) => {
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=2&mockActive=1");
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
 	await page.getByRole("link", { name: "Back to rooms" }).click();
 	await page.getByRole("button", { name: "Connect to Room 2" }).click();

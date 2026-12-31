@@ -37,7 +37,11 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -84,16 +88,19 @@ async function endSave(page: Page, n: number, ok: boolean) {
 	);
 }
 
-const header = (page: Page) => page.getByRole("banner");
+const main = (page: Page) => page.getByRole("main");
+/** The types are in Settings, a click away on every page. */
+const openSettings = (page: Page) =>
+	page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
 const summary = (page: Page) =>
-	header(page).locator("summary", { hasText: "Notifications" });
-const boxes = (page: Page) => header(page).getByRole("checkbox");
+	main(page).locator("summary", { hasText: "Notifications" });
+const boxes = (page: Page) => main(page).getByRole("checkbox");
 const box = (page: Page, name: string) =>
-	header(page).getByRole("checkbox", { name, exact: true });
+	main(page).getByRole("checkbox", { name, exact: true });
 
 /** The panel is inside the window, over the page: the element at its centre belongs to it. */
 async function onTop(page: Page) {
-	const panel = header(page).getByRole("group", {
+	const panel = main(page).getByRole("group", {
 		name: /^(Show a notification for|Afficher une notification pour)/,
 	});
 	const at = await panel.evaluate((el) => {
@@ -118,11 +125,12 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-	const main = page.getByRole("main");
-	await expect(main).toBeVisible();
+	await openSettings(page);
+	const logic = page.getByRole("region", { name: "Logic" });
+	await expect(logic).toBeVisible();
 	// A font that arrives later changes the height of the text.
 	await page.evaluate(() => document.fonts.ready.then(() => {}));
-	const before = await main.boundingBox();
+	const before = await logic.boundingBox();
 	await expect(boxes(page)).toHaveCount(0);
 
 	await summary(page).focus();
@@ -137,9 +145,9 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	])
 		await expect(box(page, name)).toBeChecked();
 	await expect(
-		header(page).getByText("To silence a single slot, open its page."),
+		main(page).getByText("To silence a single slot, open its page."),
 	).toBeVisible();
-	expect(await main.boundingBox()).toEqual(before);
+	expect(await logic.boundingBox()).toEqual(before);
 	await onTop(page);
 	await noHorizontalScroll(page);
 
@@ -155,15 +163,16 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	await summary(page).focus();
 	await page.keyboard.press("Space");
 	await expect(box(page, "New hints")).not.toBeChecked();
-	await expect(
-		header(page).getByRole("checkbox", { checked: true }),
-	).toHaveCount(4);
+	await expect(main(page).getByRole("checkbox", { checked: true })).toHaveCount(
+		4,
+	);
 
-	// On a slot's page too.
+	// From a slot's page too.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(
 		page.getByRole("heading", { name: "Received items" }),
 	).toBeVisible();
+	await openSettings(page);
 	await summary(page).click();
 	await expect(box(page, "New hints")).not.toBeChecked();
 	await onTop(page);
@@ -181,7 +190,7 @@ test("the types are on by default; a change is saved at once, survives a reload 
 		await expect(box(page, name)).toBeChecked();
 	await expect(box(page, "Nouveaux indices")).not.toBeChecked();
 	await expect(
-		header(page).getByText(
+		main(page).getByText(
 			"Pour mettre un seul emplacement en sourdine, ouvrez sa page.",
 		),
 	).toBeVisible();
@@ -193,7 +202,7 @@ test("the types are on by default; a change is saved at once, survives a reload 
 test("works with no room configured", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/");
+	await page.goto("/settings");
 	await summary(page).click();
 	await box(page, "Goal in logic").click();
 	await expect(box(page, "Goal in logic")).not.toBeChecked();
@@ -207,7 +216,7 @@ test("Escape closes the panel and focuses the summary; a click outside closes it
 	page,
 }) => {
 	await useLocale(page, "en");
-	await page.goto("/");
+	await page.goto("/settings");
 	await summary(page).click();
 	await box(page, "New hints").focus();
 	await page.keyboard.press("Escape");
@@ -215,9 +224,9 @@ test("Escape closes the panel and focuses the summary; a click outside closes it
 	await expect(summary(page)).toBeFocused();
 
 	await page.keyboard.press("Enter");
-	await header(page).getByText("To silence a single slot").click();
+	await main(page).getByText("To silence a single slot").click();
 	await expect(boxes(page)).toHaveCount(5);
-	await page.getByRole("heading", { level: 1 }).click();
+	await page.getByRole("heading", { name: "Settings" }).click();
 	await expect(boxes(page)).toHaveCount(0);
 });
 
@@ -226,10 +235,10 @@ test("a failed save shows an alert and restores the checkbox, EN and FR", async 
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockSetPrefsError=1");
+	await page.goto("/settings?mockRooms=1&mockSetPrefsError=1");
 	await summary(page).click();
 	await box(page, "New hints").click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(main(page).getByRole("alert")).toHaveText(
 		"Could not save the notification settings: mock: set_notify_types failed",
 	);
 	await expect(box(page, "New hints")).toBeChecked();
@@ -239,7 +248,7 @@ test("a failed save shows an alert and restores the checkbox, EN and FR", async 
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
 	await summary(page).click();
 	await box(page, "Nouveaux indices").click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(main(page).getByRole("alert")).toHaveText(
 		"Impossible d'enregistrer les réglages des notifications : mock: set_notify_types failed",
 	);
 	await expect(box(page, "Nouveaux indices")).toBeChecked();
@@ -251,7 +260,7 @@ test("a failed save shows an alert and restores the checkbox, EN and FR", async 
 test("two quick changes are both saved", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/");
+	await page.goto("/settings");
 	await summary(page).click();
 	await expect(boxes(page)).toHaveCount(5);
 	await holdSaves(page);
@@ -277,7 +286,7 @@ test("two quick changes are both saved", async ({ page }) => {
 test("a failed change isn't saved by the next one", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/");
+	await page.goto("/settings");
 	await summary(page).click();
 	await expect(boxes(page)).toHaveCount(5);
 	await holdSaves(page);
@@ -291,7 +300,7 @@ test("a failed change isn't saved by the next one", async ({ page }) => {
 	});
 	await expect(box(page, "New hints")).toBeChecked();
 	await expect(box(page, "Goal in logic")).not.toBeChecked();
-	await expect(header(page).getByRole("alert")).toContainText("disk full");
+	await expect(main(page).getByRole("alert")).toContainText("disk full");
 
 	// One box clicked three times, the first save failing: it ends on the last click.
 	const hints = box(page, "New hints");
@@ -313,9 +322,9 @@ test("a failed load shows an alert and no checkbox; reopening tries again", asyn
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockGetPrefsError=1");
+	await page.goto("/settings?mockGetPrefsError=1");
 	await summary(page).click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(main(page).getByRole("alert")).toHaveText(
 		"Could not load the notification settings: mock: get_notify_types failed",
 	);
 	await expect(boxes(page)).toHaveCount(0);
@@ -323,7 +332,7 @@ test("a failed load shows an alert and no checkbox; reopening tries again", asyn
 	await page.getByRole("button", { name: "FR" }).click();
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
 	await summary(page).click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(main(page).getByRole("alert")).toHaveText(
 		"Impossible de charger les réglages des notifications : mock: get_notify_types failed",
 	);
 	await noHorizontalScroll(page);
@@ -337,6 +346,6 @@ test("a failed load shows an alert and no checkbox; reopening tries again", asyn
 	await summary(page).click();
 	await summary(page).click();
 	await expect(boxes(page)).toHaveCount(5);
-	await expect(header(page).getByRole("alert")).toHaveCount(0);
+	await expect(main(page).getByRole("alert")).toHaveCount(0);
 	expect(errors).toEqual([]);
 });

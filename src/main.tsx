@@ -2,8 +2,6 @@ import {
 	createRootRoute,
 	createRoute,
 	createRouter,
-	Link,
-	Outlet,
 	RouterProvider,
 	redirect,
 } from "@tanstack/react-router";
@@ -11,9 +9,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import "./index.css";
 import { getLogicSetup, getRoom, listRooms, setLocale } from "./ipc.ts";
-import { LanguageSwitch } from "./LanguageSwitch.tsx";
 import { followOverview, loadOverview } from "./live.ts";
-import { NotifySwitches } from "./NotifySwitches.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
@@ -23,28 +19,10 @@ import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 import { SettingsPage } from "./routes/settings.tsx";
 import { loadSlot, SlotPage } from "./routes/slot.tsx";
+import { Shell } from "./shell/Shell.tsx";
 
 // Code-based routes: https://tanstack.com/router/latest/docs/framework/react/routing/code-based-routing
-const rootRoute = createRootRoute({
-	component: () => (
-		<>
-			<header className="flex items-center justify-between p-4">
-				<h1 className="text-2xl font-semibold">{m.app_title()}</h1>
-				<div className="flex items-center gap-4">
-					<Link
-						to="/settings"
-						className="rounded px-2 py-1 text-sm font-medium aria-[current=page]:underline"
-					>
-						{m.settings_heading()}
-					</Link>
-					<NotifySwitches />
-					<LanguageSwitch />
-				</div>
-			</header>
-			<Outlet />
-		</>
-	),
-});
+const rootRoute = createRootRoute({ component: Shell });
 
 // Only a launch at `/` jumps to the active room, so "Back to rooms" still shows the list.
 let launchAtRoot = location.pathname === "/";
@@ -150,6 +128,9 @@ const router = createRouter({
 		hintsRoute,
 		settingsRoute,
 	]),
+	// The page column scrolls, not the window: see Shell.
+	scrollRestoration: true,
+	scrollToTopSelectors: ['[data-scroll-restoration-id="page"]'],
 });
 
 declare module "@tanstack/react-router" {

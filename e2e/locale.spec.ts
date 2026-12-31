@@ -12,7 +12,7 @@ const sentLocales = (page: Page) =>
 			.map((c) => c.args.locale),
 	);
 
-test("language switch moves the header to French and survives a reload", async ({
+test("language switch moves the app to French and survives a reload", async ({
 	page,
 }) => {
 	const errors: string[] = [];
@@ -26,7 +26,7 @@ test("language switch moves the header to French and survives a reload", async (
 		Object.defineProperty(navigator, "languages", { get: () => ["en-US"] });
 	});
 
-	await page.goto("/");
+	await page.goto("/settings");
 	await expect(page.getByRole("group", { name: "Language" })).toBeVisible();
 	await expect(page.locator("html")).toHaveAttribute("lang", "en");
 	expect(await sentLocales(page)).toEqual(["en"]);

@@ -1,0 +1,202 @@
+import { expect, type Page, test } from "@playwright/test";
+
+function trackErrors(page: Page) {
+	const errors: string[] = [];
+	page.on("console", (msg) => {
+		if (msg.type() === "error") errors.push(msg.text());
+	});
+	page.on("pageerror", (err) => errors.push(err.message));
+	return errors;
+}
+
+const inLocale = (page: Page, locale: "en" | "fr") =>
+	page.addInitScript(
+		(l) => localStorage.setItem("PARAGLIDE_LOCALE", l),
+		locale,
+	);
+
+const sidebar = (page: Page) =>
+	page.getByRole("navigation", { name: /^(Main|Principale)$/ });
+const entry = (page: Page, name: RegExp) =>
+	sidebar(page).getByRole("link", { name });
+const current = (page: Page) => sidebar(page).locator("[aria-current=page]");
+const column = (page: Page) =>
+	page.locator("[data-scroll-restoration-id=page]");
+
+/** Nothing is wider than its place, and the window itself scrolls in no direction. */
+async function fits(page: Page) {
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	const cut = await page.evaluate(() =>
+		[
+			document.documentElement,
+			document.querySelector("nav"),
+			document.querySelector("nav ul"),
+			document.querySelector("[data-scroll-restoration-id=page]"),
+		]
+			.filter((el) => el && el.scrollWidth > el.clientWidth)
+			.map((el) => el?.outerHTML.slice(0, 100)),
+	);
+	expect(cut).toEqual([]);
+	expect(
+		await page.evaluate(
+			() => document.documentElement.scrollHeight <= innerHeight,
+		),
+	).toBe(true);
+}
+
+test("shows the room, its pages and your games, and marks the current page", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	const links = sidebar(page).getByRole("link");
+	await expect(links).toHaveCount(6);
+	const names = [
+		/^Room 1 Connected, switch room$/,
+		/^Room overview$/,
+		/^Hints 5 to find$/,
+		/^Gravi_Emerald 5 0 done, 5 in logic, 100 in total$/,
+		/^Gravi_Zelda 3 7 done, 3 in logic, 110 in total$/,
+		/^Settings$/,
+	];
+	for (const [i, name] of names.entries())
+		await expect(links.nth(i)).toHaveAccessibleName(name);
+	await fits(page);
+
+	for (const [name, url] of [
+		[/^Settings/, /\/settings$/],
+		[/^Gravi_Zelda/, /\/slot\/Gravi_Zelda$/],
+		[/^Hints/, /\/hints$/],
+		[/^Room overview/, /\/room\/room-1$/],
+		[/^Room 1/, /\/$/],
+	] as const) {
+		await entry(page, name).click();
+		await expect(page).toHaveURL(url);
+		await expect(current(page)).toHaveCount(1);
+		await expect(current(page)).toHaveAccessibleName(name);
+	}
+	expect(errors).toEqual([]);
+});
+
+for (const [logic, en, fr] of [
+	["Stuck", "Stuck", "Bloqué"],
+	["needs_yaml", "No logic", "Aucune logique"],
+	["Loading", "Loading…", "Chargement…"],
+])
+	test(`a game says when it is ${logic}, EN and FR`, async ({ page }) => {
+		for (const [locale, text] of [
+			["en", en],
+			["fr", fr],
+		] as const) {
+			await inLocale(page, locale);
+			await page.goto(
+				`/?mockRooms=1&mockActive=1&mockTicks=0&mockLogic=${logic}`,
+			);
+			await expect(entry(page, /^Gravi_Emerald/)).toContainText(text);
+			await expect(entry(page, /^Gravi_Zelda/)).toContainText("3");
+			await fits(page);
+		}
+	});
+
+test("a lost connection shows under the room's name", async ({ page }) => {
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockChatDown=1&mockTicks=0");
+	await expect(entry(page, /^Room 1/)).toContainText("1 of 2 connected");
+	await page.goto(
+		"/?mockRooms=1&mockActive=1&mockBanner=PasswordUnavailable&mockTicks=0",
+	);
+	await expect(entry(page, /^Room 1/)).toContainText("Not connected");
+	await expect(sidebar(page).getByRole("listitem")).toHaveCount(0);
+});
+
+test("only Rooms and Settings without a connected room, and nothing on Add a room", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=0");
+	await expect(sidebar(page).getByRole("link")).toHaveText([
+		"Rooms",
+		"Settings",
+	]);
+	await page.getByRole("link", { name: "Add room" }).click();
+	await expect(page).toHaveURL(/\/rooms\/new$/);
+	await expect(sidebar(page)).toHaveCount(0);
+	await page.goBack();
+	await expect(sidebar(page)).toBeVisible();
+
+	// Leaving the room takes its entries away at once.
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await expect(entry(page, /^Hints/)).toBeVisible();
+	await page.getByRole("button", { name: "Disconnect" }).click();
+	await expect(sidebar(page).getByRole("link")).toHaveText([
+		"Rooms",
+		"Settings",
+	]);
+});
+
+test("with 12 games the list scrolls and Settings stays in view", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "fr");
+	await page.goto("/?mockRooms=1&mockActive=1&mockMine=12&mockTicks=0");
+	const games = sidebar(page).getByRole("listitem");
+	await expect(games).toHaveCount(12);
+	// In room order, whatever the overview's sort.
+	await expect(games.nth(2)).toContainText("Ash");
+	await expect(entry(page, /^Room 1/)).toContainText("10 sur 12 connectés");
+	await fits(page);
+	for (const name of [/^Room 1/, /^Réglages$/])
+		await expect(entry(page, name)).toBeInViewport({ ratio: 1 });
+	await entry(page, /^Lucas/).click();
+	await expect(current(page)).toHaveAccessibleName(/^Lucas/);
+	await expect(current(page)).toBeInViewport({ ratio: 1 });
+	await expect(entry(page, /^Réglages$/)).toBeInViewport({ ratio: 1 });
+	expect(errors).toEqual([]);
+});
+
+test("a new page starts at its top, and going back finds the old position", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
+	);
+	const top = () => column(page).evaluate((el) => el.scrollTop);
+	await expect(page.getByRole("heading", { name: "Region 300" })).toBeVisible();
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	await column(page).evaluate((el) => {
+		el.scrollTop = 5000;
+	});
+	expect(await top()).toBe(5000);
+
+	await entry(page, /^Gravi_Zelda/).click();
+	await expect(
+		page.getByRole("main").getByRole("heading", { name: "Gravi_Zelda" }),
+	).toBeVisible();
+	expect(await top()).toBe(0);
+	await entry(page, /^Hints/).click();
+	await expect(page.getByRole("heading", { name: "Hints" })).toBeVisible();
+
+	await page.goBack();
+	await page.goBack();
+	await expect(
+		page.getByRole("main").getByRole("heading", { name: "Gravi_Emerald" }),
+	).toBeVisible();
+	await expect.poll(top).toBe(5000);
+	expect(errors).toEqual([]);
+});
+
+test("renaming the connected room renames it in the sidebar", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	await entry(page, /^Room 1/).click();
+	await page.getByRole("link", { name: "Edit Room 1" }).click();
+	await page.getByLabel("Room name").fill("Friday multiworld");
+	await page.getByRole("button", { name: "Save changes" }).click();
+	await expect(entry(page, /^Friday multiworld/)).toBeVisible();
+});

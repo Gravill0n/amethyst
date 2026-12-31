@@ -166,7 +166,7 @@ test("setup: no keyring saves nothing, then saving without a password works", as
 
 	await page.getByRole("link", { name: "Back to rooms" }).click();
 	// Only the passwordless save landed; its name defaults to the seed.
-	await expect(page.getByRole("listitem")).toHaveCount(1);
+	await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(1);
 	const row = page.getByRole("listitem", { name: "MOCKSEED" });
 	await expect(row).toContainText("Active");
 	await expect(

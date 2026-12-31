@@ -8,6 +8,7 @@ import {
 	resolveRoomPage,
 	updateRoom,
 } from "../ipc.ts";
+import { loadOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import {
 	Alert,
@@ -151,8 +152,13 @@ function EditForm({ room }: { room: RoomEdit }) {
 				web_tracker: page.page?.web_tracker ?? room.web_tracker,
 				team,
 			});
-			if (!res.ok) setError(errorText(res.error));
-			else if (res.value.keyring_unavailable) setSaved(true);
+			if (!res.ok) {
+				setError(errorText(res.error));
+				return;
+			}
+			// The sidebar shows the room's name and games, and no event may come.
+			await loadOverview().catch(() => {});
+			if (res.value.keyring_unavailable) setSaved(true);
 			else await back();
 		} catch {
 			setError(m.setup_error_unexpected());

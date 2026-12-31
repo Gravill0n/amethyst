@@ -18,7 +18,11 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -39,7 +43,10 @@ test("your slots open their page, and others' get an alert", async ({
 		page.getByRole("link", { name: "Ash", exact: true }),
 	).toHaveCount(0);
 
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Emerald" }),
@@ -60,7 +67,10 @@ test("your slots open their page, and others' get an alert", async ({
 	await page.getByRole("link", { name: "Back to the room" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 
-	await page.getByRole("link", { name: "Gravi_Zelda" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Zelda" })
+		.click();
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Zelda" }),
 	).toBeVisible();
@@ -79,7 +89,10 @@ test("slot page in French", async ({ page }) => {
 	await useLocale(page, "fr");
 	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await expect(
 		page.getByText("L'objectif n'est pas encore en logique"),
 	).toBeVisible();
@@ -358,7 +371,9 @@ test("what changes while the page opens is shown without another event", async (
 }) => {
 	await useLocale(page, "en");
 	await page.goto("/room/room-1?mockRooms=1&mockActive=1&mockTicks=0");
-	const link = page.getByRole("link", { name: "Gravi_Emerald" });
+	const link = page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" });
 	await expect(link).toBeVisible();
 	const letGo = await holdNext(page, "get_slot");
 	await link.click();
@@ -434,11 +449,16 @@ test("an update keeps the scroll position", async ({ page }) => {
 	await useLocale(page, "en");
 	await page.goto(`${EMERALD}&mockRegions=700`);
 	await region(page, "Region 300").getByRole("heading").click();
-	const top = await page.evaluate(() => window.scrollY);
+	const scrollTop = () =>
+		page.evaluate(
+			() =>
+				document.querySelector("[data-scroll-restoration-id=page]")?.scrollTop,
+		);
+	const top = await scrollTop();
 	expect(top).toBeGreaterThan(1000);
 	await tickAndReload(page);
 	await tickAndReload(page);
-	expect(await page.evaluate(() => window.scrollY)).toBe(top);
+	expect(await scrollTop()).toBe(top);
 	await expect(region(page, "Region 300").locator("li")).toHaveCount(4);
 });
 
@@ -513,7 +533,10 @@ test("silence a slot: kept after leaving the page and after a reload, EN then FR
 	]);
 
 	await page.getByRole("link", { name: "Back to the room" }).click();
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await expect(silence).toBeChecked();
 
 	await page.addInitScript(() =>

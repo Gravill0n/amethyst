@@ -236,7 +236,7 @@ export function ChatPanel({
 	return (
 		<section
 			aria-labelledby="chat-heading"
-			className="flex h-96 min-w-0 flex-col rounded border border-line bg-panel min-[1100px]:sticky min-[1100px]:top-4 min-[1100px]:h-[calc(100vh-10rem)] min-[1100px]:min-h-80"
+			className="flex h-96 min-w-0 flex-col rounded border border-line bg-panel min-[1348px]:sticky min-[1348px]:top-4 min-[1348px]:h-[calc(100vh-10rem)] min-[1348px]:min-h-80"
 		>
 			<div className="border-b border-line px-3 py-2">
 				<h3 id="chat-heading" className="font-semibold">

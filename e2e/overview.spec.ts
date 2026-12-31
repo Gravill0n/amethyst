@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -42,7 +43,11 @@ async function done(page: Page, player: RegExp) {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -279,7 +284,7 @@ test("sorts by header, pins your slots, EN then FR", async ({ page }) => {
 	await expectOrder(page, (a, b) => a[1].localeCompare(b[1]) <= 0);
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(header("Vos emplacements")).toBeVisible();
 	await expect(header("Autres joueurs")).toBeVisible();
 	await expect(header("Dernier objet envoyé")).toBeVisible();
@@ -309,7 +314,7 @@ test("hosted room: web tracker rows, summary and banner, EN and FR", async ({
 	).toBeVisible();
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(state(/^Ash/)).toHaveText(/^Suivi web · il y a \d+ secondes$/);
 	await expect(
 		page.getByText("Connectés 2/2 · 10 via le suivi web"),
@@ -326,7 +331,7 @@ test("hosted room: web tracker rows, summary and banner, EN and FR", async ({
 	await expect(slotRows(page)).toHaveCount(12);
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "EN", exact: true }).click();
+	await switchLocale(page, "en");
 	await expect(page.getByRole("alert")).toHaveText(
 		"The web tracker can't be reached. Other players' rows show their last known values.",
 	);
@@ -354,7 +359,7 @@ test("hosted room: port changed notice, EN and FR, dismissible", async ({
 	await expect(notice).toBeVisible();
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(notice).toHaveText(
 		"Port modifié : désormais archipelago.gg:38282",
 	);
@@ -432,7 +437,7 @@ test("in logic column: count, labels, sort, reasons, EN then FR", async ({
 	for (const cell of [emerald, zelda])
 		await expect(cell).toHaveText("No logic (Archipelago wasn't found)");
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(
 		page.getByRole("columnheader", { name: "En logique", exact: true }),
 	).toBeVisible();
@@ -473,7 +478,7 @@ test("stuck slot: badge next to its 0, counted in the summary, EN then FR", asyn
 	await expect(page.getByText(/· 1 stuck$/)).toBeVisible();
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(emerald.getByText("Bloqué", { exact: true })).toBeVisible();
 	await expect(page.getByText(/· 1 bloqué$/)).toBeVisible();
 
@@ -533,7 +538,7 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 	await expect(show).toHaveValue("stuck");
 	await expect(slotRows(page)).toHaveText([/^Gravi_Emerald/]);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	const afficher = page.getByLabel("Afficher", { exact: true });
 	await expect(afficher.locator("option:checked")).toHaveText("Bloqués");
 	await page.goto("/?mockRooms=1&mockActive=1");

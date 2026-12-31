@@ -342,7 +342,7 @@ export function RoomOverview() {
 				)}
 			</div>
 
-			<div className="grid gap-4 min-[1100px]:grid-cols-[minmax(0,1fr)_24rem] min-[1100px]:items-start">
+			<div className="grid gap-4 min-[1348px]:grid-cols-[minmax(0,1fr)_24rem] min-[1348px]:items-start">
 				<div className="min-w-0 overflow-x-auto">
 					<div className="mb-2 flex items-center gap-2 text-sm">
 						<label htmlFor="overview-filter">{m.overview_filter_label()}</label>

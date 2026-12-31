@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -27,7 +28,11 @@ async function tick(page: Page) {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -124,7 +129,7 @@ test("hints page lists hints for and against your slots, live, in EN and FR", as
 	await tick(page);
 	await expect(hintRows(page)).toHaveCount(7);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(page.getByRole("heading", { name: "Indices" })).toBeVisible();
 	for (const col of ["Joueur qui reçoit", "Joueur qui trouve", "Lieu", "État"])
 		await expect(
@@ -290,7 +295,7 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	await item.fill("Hookshot");
 	await expect(send).toBeDisabled();
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(
 		page.getByRole("heading", { name: "Demander un indice" }),
 	).toBeVisible();
@@ -399,7 +404,7 @@ test("requests a location hint on the slot's own connection", async ({
 	await expect(send).toBeDisabled();
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
 	await page.getByRole("radio", { name: "Lieu", exact: true }).check();
 	await expect(nameInput(page, "Lieu")).toBeVisible();
@@ -455,7 +460,7 @@ test("a backend error shows its reason in FR", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page, "&mockHintError=NotEnoughPoints");
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
 	await expect.poll(() => suggestions(page, "Objet")).toContain("Surf");
 	await nameInput(page, "Objet").fill("Surf");

@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -18,7 +19,11 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -267,7 +272,7 @@ test("chat slot down: input disabled with its reason, EN and FR", async ({
 		"Sending is unavailable until Gravi_Emerald is connected.",
 	);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	const fr = page.getByRole("textbox", {
 		name: "Message en tant que Gravi_Emerald",
 	});

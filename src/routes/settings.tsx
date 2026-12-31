@@ -14,6 +14,8 @@ import {
 	retryLogic,
 	setUpHelper,
 } from "../ipc.ts";
+import { LanguageSwitch } from "../LanguageSwitch.tsx";
+import { NotifySwitches } from "../NotifySwitches.tsx";
 import { m } from "../paraglide/messages.js";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
@@ -62,6 +64,10 @@ export function SettingsPage() {
 				>
 					{m.setup_back()}
 				</button>
+			</div>
+			<div className="flex flex-wrap items-center justify-end gap-4">
+				<NotifySwitches />
+				<LanguageSwitch />
 			</div>
 			<LogicSettings />
 		</main>

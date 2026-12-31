@@ -32,7 +32,7 @@ async function open(page: Page, setup: string, locale: "en" | "fr" = "en") {
 	}, locale);
 	await page.goto(`/?mockSetup=${setup}`);
 	await page
-		.getByRole("banner")
+		.getByRole("navigation")
 		.getByRole("link", { name: locale === "en" ? "Settings" : "Réglages" })
 		.click();
 	await expect(page.getByRole("heading", { level: 2 })).toHaveText(
@@ -78,7 +78,11 @@ const end = (page: Page, reply: Reply) =>
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
