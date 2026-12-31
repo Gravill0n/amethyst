@@ -17,20 +17,22 @@ import {
 	type SlotLogic,
 	setSlotMuted,
 } from "../ipc.ts";
+import { loadOverview, useOverview } from "../live.ts";
 import { WHY_TEXT } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
-import { loadOverview } from "./room.tsx";
+import { NotConnected } from "./room.tsx";
 import { Alert, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
-/** Opens room `id` (activating it if needed), then reads its slot; null if not one of yours. */
+/** Reads a slot of room `id`: null if not one of yours, undefined while that room isn't connected
+ * (another one can have a slot of the same name). */
 export async function loadSlot(
 	id: string,
 	slot: string,
-): Promise<SlotDetail | null> {
-	await loadOverview(id);
-	return getSlot(slot);
+): Promise<SlotDetail | null | undefined> {
+	const o = await loadOverview();
+	return o?.room_id === id ? getSlot(slot) : undefined;
 }
 
 type Check = SlotDetail["missing"][number];
@@ -472,6 +474,7 @@ function MissingChecks({ missing }: { missing: Check[] }) {
 
 export function SlotPage() {
 	const { id, slot } = route.useParams();
+	const connected = useOverview(id) !== null;
 	const loaded = route.useLoaderData();
 	const [live, setLive] = useState({ after: loaded, detail: loaded });
 	// What was read since the loader ran; newer loader data (or another slot's) replaces it.
@@ -483,6 +486,7 @@ export function SlotPage() {
 	// Items, locations and logic change with the room: read the slot again on every overview event.
 	// Not with `router.invalidate`, which scrolls to the top. A failed read keeps what is shown.
 	useEffect(() => {
+		if (!connected) return;
 		let active = true;
 		// Only the last read counts: answers can come in another order.
 		let last = 0;
@@ -505,7 +509,7 @@ export function SlotPage() {
 			active = false;
 			unlisten.then((f) => f());
 		};
-	}, [id, slot, loaded]);
+	}, [id, slot, loaded, connected]);
 
 	function hold(on: boolean) {
 		held.current = on;
@@ -518,6 +522,9 @@ export function SlotPage() {
 		</Link>
 	);
 
+	if (!connected) return <NotConnected id={id} />;
+	// Just connected from this page: the first read is on its way.
+	if (s === undefined) return null;
 	if (!s)
 		return (
 			<main className="mx-auto max-w-screen-lg space-y-4 p-4">

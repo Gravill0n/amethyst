@@ -57,7 +57,7 @@ test("empty state, then delete one room and open the other", async ({
 	);
 	expect(calls).toContainEqual({ cmd: "delete_room", args: { id: "room-1" } });
 
-	await page.getByRole("link", { name: "Open Room 2" }).click();
+	await page.getByRole("button", { name: "Connect to Room 2" }).click();
 	await expect(page).toHaveURL(/\/room\/room-2$/);
 
 	expect(errors).toEqual([]);
@@ -86,6 +86,110 @@ test("an unavailable keyring shows a warning after delete", async ({
 	await expect(
 		page.getByRole("heading", { name: "No saved rooms yet" }),
 	).toBeVisible();
+});
+
+/** The ids of the rooms the app asked to connect, in order. */
+const connected = (page: Page) =>
+	page.evaluate(() =>
+		(
+			window as unknown as {
+				__mockIpcCalls: { cmd: string; args: { id: string } }[];
+			}
+		).__mockIpcCalls
+			.filter((c) => c.cmd === "activate_room")
+			.map((c) => c.args.id),
+	);
+
+test("going back to a disconnected room offers Connect and connects nothing", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=2&mockActive=1");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: /^Hints/ }).click();
+	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("button", { name: "Disconnect" }).click();
+	await expect(page.getByRole("heading", { name: "Rooms" })).toBeVisible();
+
+	const heading = page.getByRole("heading", {
+		name: "This room isn't connected",
+	});
+	for (const url of [
+		/\/room\/room-1$/,
+		/\/room-1\/hints$/,
+		/\/room-1$/,
+		/\/slot\/Gravi_Emerald$/,
+	]) {
+		await page.goBack();
+		await expect(page).toHaveURL(url);
+		await expect(heading).toBeVisible();
+		await expect(page.getByRole("main")).toHaveCount(1);
+		await expect(page.getByRole("table")).toHaveCount(0);
+	}
+	expect(await connected(page)).toEqual([]);
+
+	// Connecting stays on the page, and brings its data back.
+	await page.getByRole("button", { name: "Connect" }).click();
+	await expect(
+		page.getByRole("heading", { name: "Gravi_Emerald" }),
+	).toBeVisible();
+	await expect(page.getByText("Acro Bike")).toBeVisible();
+	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald$/);
+	expect(await connected(page)).toEqual(["room-1"]);
+	expect(errors).toEqual([]);
+});
+
+test("going back to a replaced room keeps the new one connected", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=2&mockActive=1");
+	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: "Back to rooms" }).click();
+	await page.getByRole("button", { name: "Connect to Room 2" }).click();
+	await expect(page).toHaveURL(/\/room\/room-2$/);
+	await expect(page.getByRole("heading", { name: /SEED2/ })).toBeVisible();
+
+	// Room 2 has a slot of the same name: it must not show as Room 1's.
+	await page.goBack();
+	await page.goBack();
+	await page.goBack();
+	await expect(page).toHaveURL(/\/room-1\/slot\/Gravi_Emerald$/);
+	await expect(
+		page.getByRole("heading", { name: "This room isn't connected" }),
+	).toBeVisible();
+	await expect(
+		page.getByRole("heading", { name: "Gravi_Emerald" }),
+	).toHaveCount(0);
+	expect(await connected(page)).toEqual(["room-2"]);
+});
+
+test("a room that can't be connected says so", async ({ page }) => {
+	await useLocale(page, "fr");
+	await page.goto("/?mockRooms=1&mockActive=1");
+	await page.getByRole("link", { name: "Retour aux salons" }).click();
+	await page.getByRole("button", { name: "Supprimer Room 1" }).click();
+	await page
+		.getByRole("dialog")
+		.getByRole("button", { name: "Supprimer" })
+		.click();
+	await expect(
+		page.getByRole("heading", { name: "Aucun salon enregistré" }),
+	).toBeVisible();
+
+	// The page of the room just deleted.
+	await page.goBack();
+	await expect(
+		page.getByRole("heading", { name: "Ce salon n'est pas connecté" }),
+	).toBeVisible();
+	await page.getByRole("button", { name: "Connecter" }).click();
+	await expect(page.getByRole("alert")).toHaveText(
+		"Impossible de se connecter au salon.",
+	);
+	await expect(page.getByRole("button", { name: "Connecter" })).toBeEnabled();
 });
 
 const ENGLISH = [

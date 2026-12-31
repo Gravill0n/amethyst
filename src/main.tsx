@@ -12,11 +12,12 @@ import { createRoot } from "react-dom/client";
 import "./index.css";
 import { getLogicSetup, getRoom, listRooms, setLocale } from "./ipc.ts";
 import { LanguageSwitch } from "./LanguageSwitch.tsx";
+import { followOverview, loadOverview } from "./live.ts";
 import { NotifySwitches } from "./NotifySwitches.tsx";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
-import { loadOverview, RoomOverview } from "./routes/room.tsx";
+import { RoomOverview } from "./routes/room.tsx";
 import { RoomEditScreen, validateEditSearch } from "./routes/room-edit.tsx";
 import { RoomSetup } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
@@ -76,7 +77,7 @@ const setupRoute = createRoute({
 const roomRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id",
-	loader: ({ params }) => loadOverview(params.id),
+	loader: loadOverview,
 	component: RoomOverview,
 	errorComponent: () => (
 		<p role="alert" className="p-4">
@@ -116,7 +117,7 @@ const hintsRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/room/$id/hints",
 	validateSearch: validateHintsSearch,
-	loader: ({ params }) => loadOverview(params.id),
+	loader: loadOverview,
 	component: HintsPage,
 	errorComponent: () => (
 		<p role="alert" className="p-4">
@@ -169,6 +170,8 @@ if (import.meta.env.VITE_MOCK_IPC === "1") {
 
 // Not awaited: rendering never depends on it. A language switch reloads the page and sends it again.
 setLocale(getLocale()).catch((e) => console.warn("set_locale failed", e));
+// Neither: a page that needs the room loads it itself, and shows why it can't.
+followOverview().catch((e) => console.warn("overview failed", e));
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root not found");

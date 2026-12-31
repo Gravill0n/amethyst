@@ -1,7 +1,13 @@
-import { getRouteApi, Link, useRouter } from "@tanstack/react-router";
+import {
+	getRouteApi,
+	Link,
+	useNavigate,
+	useRouter,
+} from "@tanstack/react-router";
 import { Lock, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { deleteRoom, type RoomSummary } from "../ipc.ts";
+import { connect, loadOverview, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 
 const route = getRouteApi("/");
@@ -12,8 +18,11 @@ const primary = `${button} bg-accent text-deep hover:bg-accent/90`;
 const secondary = `${button} border border-line hover:bg-raised`;
 
 export function RoomList() {
-	const { rooms, active } = route.useLoaderData();
+	const { rooms } = route.useLoaderData();
+	const active = useOverview()?.room_id;
 	const router = useRouter();
+	const navigate = useNavigate();
+	const [connecting, setConnecting] = useState(false);
 	const [toDelete, setToDelete] = useState<RoomSummary | null>(null);
 	const [notice, setNotice] = useState<string | null>(null);
 	const dialog = useRef<HTMLDialogElement>(null);
@@ -22,6 +31,19 @@ export function RoomList() {
 		if (toDelete) dialog.current?.showModal();
 		else dialog.current?.close();
 	}, [toDelete]);
+
+	async function onConnect(id: string) {
+		setConnecting(true);
+		setNotice(null);
+		try {
+			await connect(id);
+			await navigate({ to: "/room/$id", params: { id } });
+		} catch {
+			setNotice(m.rooms_connect_failed());
+		} finally {
+			setConnecting(false);
+		}
+	}
 
 	async function confirmDelete() {
 		if (!toDelete) return;
@@ -34,6 +56,8 @@ export function RoomList() {
 		} catch {
 			setNotice(m.rooms_delete_failed());
 		}
+		// It may have been the connected one.
+		await loadOverview().catch(() => {});
 		await router.invalidate();
 	}
 
@@ -106,14 +130,26 @@ export function RoomList() {
 									{m.rooms_my_slots({ count: room.my_slots.length })}
 								</p>
 							</div>
-							<Link
-								to="/room/$id"
-								params={{ id: room.id }}
-								aria-label={m.rooms_open_room({ name: room.name })}
-								className={secondary}
-							>
-								{m.rooms_open()}
-							</Link>
+							{room.id === active ? (
+								<Link
+									to="/room/$id"
+									params={{ id: room.id }}
+									aria-label={m.rooms_open_room({ name: room.name })}
+									className={secondary}
+								>
+									{m.rooms_open()}
+								</Link>
+							) : (
+								<button
+									type="button"
+									aria-label={m.rooms_connect_room({ name: room.name })}
+									onClick={() => onConnect(room.id)}
+									disabled={connecting}
+									className={secondary}
+								>
+									{m.rooms_connect()}
+								</button>
+							)}
 							<Link
 								to="/room/$id/edit"
 								params={{ id: room.id }}

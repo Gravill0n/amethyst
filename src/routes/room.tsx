@@ -9,15 +9,8 @@ import {
 	X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
-import {
-	activateRoom,
-	type ConnState,
-	disconnectRoom,
-	getOverview,
-	type Overview,
-	onOverview,
-	type SlotRow,
-} from "../ipc.ts";
+import type { ConnState, Overview, SlotRow } from "../ipc.ts";
+import { connect, disconnect, useOverview } from "../live.ts";
 import {
 	FILTERS,
 	type Filter,
@@ -34,20 +27,52 @@ import {
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
 import { ChatPanel } from "./chat-panel.tsx";
+import { Alert, primary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id");
 
 const button =
 	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium";
 
-/** Opens room `id`: shows it if it's the live one, else activates it first. */
-export async function loadOverview(id: string): Promise<Overview> {
-	const live = await getOverview();
-	if (live?.room_id === id) return live;
-	await activateRoom(id);
-	const o = await getOverview();
-	if (!o) throw new Error(`room ${id} did not activate`);
-	return o;
+/** What a page of room `id` shows while that room isn't the connected one: going back in the history
+ * must not connect it by itself. */
+export function NotConnected({ id }: { id: string }) {
+	const [pending, setPending] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	async function onConnect() {
+		setPending(true);
+		setError(null);
+		try {
+			await connect(id);
+		} catch {
+			setError(m.rooms_connect_failed());
+		} finally {
+			setPending(false);
+		}
+	}
+
+	return (
+		<main className="mx-auto max-w-3xl space-y-4 p-4">
+			<h2 className="text-xl font-semibold">{m.not_connected_heading()}</h2>
+			<p className="text-dim">{m.not_connected_body()}</p>
+			<Alert text={error} />
+			<div className="flex items-center gap-4">
+				<button
+					type="button"
+					onClick={onConnect}
+					disabled={pending}
+					aria-busy={pending}
+					className={primary}
+				>
+					{m.rooms_connect()}
+				</button>
+				<Link to="/" className="text-sm underline">
+					{m.rooms_back()}
+				</Link>
+			</div>
+		</main>
+	);
 }
 
 /** `ClientStatus` 0/5/10/20/30; null or anything else is Unknown. */
@@ -188,33 +213,23 @@ const FILTER_LABEL: Record<Filter, () => string> = {
 
 export function RoomOverview() {
 	const { id } = route.useParams();
-	const loaded = route.useLoaderData();
+	const o = useOverview(id);
 	const navigate = useNavigate();
-	const [live, setLive] = useState<Overview | null>(null);
 	const [now, setNow] = useState(Date.now);
 	const [error, setError] = useState<string | null>(null);
 	const [sort, setSort] = useState(() => loadSort());
 	const [filter, setFilter] = useState(() => loadFilter());
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
-	// Events are newer than the loader's snapshot; ignore another room's.
-	const o = live?.room_id === id ? live : loaded;
-
-	useEffect(() => {
-		const unlisten = onOverview(setLive);
-		return () => {
-			unlisten.then((f) => f());
-		};
-	}, []);
 
 	useEffect(() => {
 		const t = setInterval(() => setNow(Date.now()), 1000);
 		return () => clearInterval(t);
 	}, []);
 
-	async function disconnect() {
+	async function onDisconnect() {
 		try {
-			await disconnectRoom();
+			await disconnect();
 			await navigate({ to: "/" });
 		} catch {
 			setError(m.overview_disconnect_failed());
@@ -229,6 +244,8 @@ export function RoomOverview() {
 		setSort(next);
 		saveSort(next);
 	}
+
+	if (!o) return <NotConnected id={id} />;
 
 	const locale = getLocale();
 	const notice =
@@ -281,7 +298,7 @@ export function RoomOverview() {
 					</Link>
 					<button
 						type="button"
-						onClick={disconnect}
+						onClick={onDisconnect}
 						className={`${button} border border-line hover:bg-raised`}
 					>
 						<Unplug aria-hidden size={16} />

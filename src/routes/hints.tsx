@@ -6,13 +6,13 @@ import {
 	type HintKind,
 	type HintNames,
 	type HintRow,
-	type Overview,
-	onOverview,
 	requestHint,
 	type SlotRow,
 } from "../ipc.ts";
+import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { Part } from "./chat-panel.tsx";
+import { NotConnected } from "./room.tsx";
 
 const route = getRouteApi("/room/$id/hints");
 
@@ -294,20 +294,12 @@ function Player({ name, mine }: { name: string; mine: boolean }) {
 
 export function HintsPage() {
 	const { id } = route.useParams();
-	const loaded = route.useLoaderData();
+	const o = useOverview(id);
 	const search = route.useSearch();
 	const navigate = route.useNavigate();
 	const ids = useId();
-	const [live, setLive] = useState<Overview | null>(null);
-	// Events are newer than the loader's snapshot; ignore another room's.
-	const o = live?.room_id === id ? live : loaded;
 
-	useEffect(() => {
-		const unlisten = onOverview(setLive);
-		return () => {
-			unlisten.then((f) => f());
-		};
-	}, []);
+	if (!o) return <NotConnected id={id} />;
 
 	const mySlots = o.slots.filter((s) => s.mine).map((s) => s.name);
 	const mine = new Set(mySlots);

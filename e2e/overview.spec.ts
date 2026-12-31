@@ -121,7 +121,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 	await expect(room).toBeVisible();
 	await expect(room).not.toContainText("Active");
 
-	await page.getByRole("link", { name: "Open Room 1" }).click();
+	await page.getByRole("button", { name: "Connect to Room 1" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	await expect(slotRows(page)).toHaveCount(12);
 

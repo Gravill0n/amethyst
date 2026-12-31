@@ -986,7 +986,9 @@ export function installMockIpc() {
 			try {
 				const res = await mock.handle(cmd, args);
 				if (cmd === "send_chat") void mock.emitChat();
-				if (LOADS_LOGIC.includes(cmd)) void emit("overview", mock.overview());
+				// Like Rust: no event without a room.
+				const o = LOADS_LOGIC.includes(cmd) && mock.overview();
+				if (o) void emit("overview", o);
 				return res;
 			} finally {
 				try {
