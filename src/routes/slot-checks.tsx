@@ -9,6 +9,7 @@ import {
 	useState,
 } from "react";
 import type { HintRow, SlotDetail } from "../ipc.ts";
+import { fold } from "../jump.ts";
 import { m } from "../paraglide/messages.js";
 import { useShortcut } from "../shortcuts.ts";
 import { Kbd, PressedGroup, ProgressBar } from "../ui.tsx";
@@ -40,9 +41,6 @@ type Group = {
 };
 
 const byName = new Intl.Collator(undefined, { numeric: true });
-/** For comparing without case and accents. */
-const fold = (s: string) =>
-	s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** The checks by region, sorted by region with the checks without one last. `filter` keeps those
  * with it in their name or their region's. Every region is in the result, also with no check kept. */
