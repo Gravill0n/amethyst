@@ -16,6 +16,7 @@
 	"shortcuts_close": "Fermer",
 	"shortcuts_move": "Se déplacer",
 	"shortcuts_any": "Sur tous les écrans",
+	"shortcuts_game": "Sur un jeu",
 	"shortcuts_games": "Vos jeux, de haut en bas",
 	"shortcuts_games_keys": "Alt 1 à 8",
 	"shortcuts_chat": "Écrire dans la discussion",
@@ -238,28 +239,20 @@
 	"slot_help_crash": "L'apworld du jeu ou Universal Tracker a rencontré une erreur. Réessayez pour relancer le calcul.",
 	"slot_items_heading": "Objets reçus",
 	"slot_items_empty": "Aucun objet pour l'instant",
-	"slot_missing_heading": "Emplacements manquants",
-	"slot_missing_empty": "Aucun emplacement manquant",
-	"slot_in_logic": "Dans la logique",
+	"slot_checks_heading": "Vérifications",
+	"slot_view_label": "Vérifications affichées",
+	"slot_view_left": "Restantes",
+	"slot_view_done": "Faites",
+	"slot_empty_in_logic": "Rien n'est en logique pour le moment",
+	"slot_empty_left": "Toutes les vérifications sont faites",
+	"slot_empty_done": "Aucune vérification n'est encore faite",
+	"slot_hinted": "Indice : {item} est ici, pour {player}",
+	"slot_in_logic": "En logique",
 	"slot_out_of_logic": "Hors logique",
-	"slot_filter_label": "Filtrer par emplacement ou région",
+	"slot_filter_label": "Filtrer les vérifications",
 	"slot_filter_count": "Résultats : {shown} sur {total}",
-	"slot_filter_empty": "Aucun emplacement ni aucune région ne correspond à ce filtre",
+	"slot_filter_empty": "Aucune vérification de cette vue ne correspond au filtre",
 	"slot_region_none": "Autres vérifications",
-	"slot_region_counts": [
-		{
-			"declarations": [
-				"input in_logic",
-				"input left",
-				"local leftPlural = left: plural"
-			],
-			"selectors": ["leftPlural"],
-			"match": {
-				"leftPlural=one": "{in_logic} dans la logique, {left} restant",
-				"leftPlural=other": "{in_logic} dans la logique, {left} restants"
-			}
-		}
-	],
 	"slot_notify_heading": "Notifications",
 	"slot_mute": "Couper les notifications",
 	"slot_mute_failed": "Impossible d'enregistrer la mise en sourdine : {error}",

@@ -11,6 +11,7 @@ export const openShortcuts = () => dialog.current?.showModal();
 const GROUPS = [
 	["move", m.shortcuts_move],
 	["any", m.shortcuts_any],
+	["game", m.shortcuts_game],
 ] as const;
 
 /** The list of shortcuts. Rendered once, by the shell. */
@@ -37,7 +38,7 @@ export function ShortcutsDialog() {
 			</div>
 			<div className="columns-2 gap-10">
 				{GROUPS.map(([group, heading]) => (
-					<section key={group} className="break-inside-avoid">
+					<section key={group} className="mb-3.5 break-inside-avoid last:mb-0">
 						<h3 className="mb-1.5 font-sans text-sm font-normal text-dim">
 							{heading()}
 						</h3>

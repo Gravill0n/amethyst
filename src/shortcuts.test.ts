@@ -56,6 +56,12 @@ test("? with or without Shift, and Esc", () => {
 	expect(hit({ key: "Escape", isComposing: true })).toEqual([]);
 });
 
+test("/ with or without Shift, as AZERTY types it", () => {
+	expect(hit({ key: "/", code: "Slash" })).toEqual(["filter"]);
+	expect(hit({ key: "/", code: "Period", shiftKey: true })).toEqual(["filter"]);
+	expect(hit({ key: "/", ctrlKey: true })).toEqual([]);
+});
+
 test("Caps Lock changes nothing", () => {
 	expect(hit({ altKey: true, key: "H", code: "KeyH" })).toEqual(["hints"]);
 });

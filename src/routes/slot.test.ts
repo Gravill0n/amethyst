@@ -1,6 +1,11 @@
 import { expect, test } from "vitest";
-import type { SlotDetail } from "../ipc.ts";
-import { groupChecks } from "./slot.tsx";
+import type { HintRow, SlotDetail } from "../ipc.ts";
+import {
+	groupChecks,
+	neededHere,
+	type View,
+	validateSlotSearch,
+} from "./slot-checks.tsx";
 
 type Check = SlotDetail["missing"][number];
 let id = 0;
@@ -10,9 +15,9 @@ const check = (
 	in_logic: boolean | null = false,
 ): Check => ({ id: ++id, name, region, in_logic });
 
-/** Each group as [region, in logic, left, names of the checks the filter keeps]. */
-const summary = (missing: Check[], filter = "") =>
-	groupChecks(missing, filter).map((g) => [
+/** Each group as [region, in logic, left, names of the checks that the view and the filter keep]. */
+const summary = (missing: Check[], filter = "", view: View = "left") =>
+	groupChecks({ missing, done: [] }, view, filter).map((g) => [
 		g.region,
 		g.inLogic,
 		g.left,
@@ -41,7 +46,7 @@ test("counts add up to the slot's totals", () => {
 	const missing = Array.from({ length: 50 }, (_, i) =>
 		check(`Item ${i}`, i % 7 ? `Region ${i % 7}` : null, i % 3 === 0),
 	);
-	const groups = groupChecks(missing, "");
+	const groups = groupChecks({ missing, done: [] }, "left", "");
 	expect(groups.reduce((n, g) => n + g.left, 0)).toBe(50);
 	expect(groups.reduce((n, g) => n + g.inLogic, 0)).toBe(
 		missing.filter((c) => c.in_logic).length,
@@ -90,8 +95,76 @@ test("a filter that matches a region keeps all of its checks", () => {
 
 test("a filter that matches nothing keeps no check", () => {
 	expect(
-		groupChecks([check("Ball", "Cave"), check("Coin", null)], "zzz").flatMap(
-			(g) => g.checks,
+		summary([check("Ball", "Cave"), check("Coin", null)], "zzz").flatMap(
+			([, , , names]) => names,
 		),
 	).toEqual([]);
+});
+
+test("each view keeps its own checks, and every count stays the whole region's", () => {
+	const slot = {
+		missing: [
+			check("Ball", "Cave", true),
+			check("Coin", "Cave"),
+			check("Gem", "Lake"),
+		],
+		done: [check("Orb", "Cave"), check("Shell", "Beach")],
+	};
+	const names = (view: View, filter = "") =>
+		groupChecks(slot, view, filter).map((g) => [
+			g.region,
+			g.done,
+			g.inLogic,
+			g.left,
+			g.checks.map((c) => c.name),
+		]);
+	expect(names("in_logic")).toEqual([
+		["Beach", 1, 0, 0, []],
+		["Cave", 1, 1, 2, ["Ball"]],
+		["Lake", 0, 0, 1, []],
+	]);
+	expect(names("left")).toEqual([
+		["Beach", 1, 0, 0, []],
+		["Cave", 1, 1, 2, ["Ball", "Coin"]],
+		["Lake", 0, 0, 1, ["Gem"]],
+	]);
+	expect(names("done", "cave")).toEqual([
+		["Beach", 1, 0, 0, []],
+		["Cave", 1, 1, 2, ["Orb"]],
+		["Lake", 0, 0, 1, []],
+	]);
+});
+
+test("a check's hint: by its place in this slot's world, until the item is found", () => {
+	const hint = (finding: string, location: string, found = false): HintRow => ({
+		receiving: "Misty",
+		finding,
+		item: `from ${finding}`,
+		location,
+		entrance: "",
+		found,
+		status: found ? 40 : 0,
+		item_flags: 1,
+	});
+	const needed = neededHere(
+		[
+			hint("Ash", "Cave - Item 1"),
+			hint("Gary", "Cave - Item 1"),
+			hint("Ash", "Cave - Item 2", true),
+			hint("Gary", "Cave - Item 3"),
+		],
+		"Ash",
+	);
+	expect([...needed.keys()]).toEqual(["Cave - Item 1"]);
+	expect(needed.get("Cave - Item 1")?.item).toBe("from Ash");
+});
+
+test("the address keeps a known view only", () => {
+	expect(validateSlotSearch({ view: "done", slot: "x" })).toEqual({
+		view: "done",
+	});
+	// From when the page had tabs.
+	expect(validateSlotSearch({ view: "tracker" })).toStrictEqual({
+		view: undefined,
+	});
 });

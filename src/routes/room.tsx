@@ -19,7 +19,7 @@ import {
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
-import { PageHeader, ProgressBar } from "../ui.tsx";
+import { PageHeader, PressedGroup, ProgressBar } from "../ui.tsx";
 import { Part } from "./chat-panel.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
@@ -471,27 +471,15 @@ export function RoomOverview() {
 				sub={o.slots.length > 0 ? summary(o, now) : undefined}
 			>
 				{o.slots.length > 0 && (
-					// biome-ignore lint/a11y/useSemanticElements: a fieldset can't be laid out like this.
-					<div
-						role="group"
-						aria-label={m.overview_filter_label()}
-						className="flex flex-wrap gap-2"
-					>
-						{FILTERS.map((f) => (
-							<button
-								key={f}
-								type="button"
-								aria-pressed={f === filter}
-								onClick={() => {
-									setFilter(f);
-									saveFilter(f);
-								}}
-								className="min-h-10 rounded-lg border border-line px-3.5 text-dim hover:bg-raised aria-pressed:border-accent aria-pressed:bg-raised aria-pressed:text-ink"
-							>
-								{FILTER_LABEL[f]()}
-							</button>
-						))}
-					</div>
+					<PressedGroup
+						label={m.overview_filter_label()}
+						options={FILTERS.map((f) => [f, FILTER_LABEL[f]()])}
+						value={filter}
+						onChange={(f) => {
+							setFilter(f);
+							saveFilter(f);
+						}}
+					/>
 				)}
 			</PageHeader>
 

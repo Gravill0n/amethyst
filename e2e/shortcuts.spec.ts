@@ -45,6 +45,7 @@ for (const [locale, groups] of [
 				"Close, or leave a field Esc",
 				"This list ?",
 			],
+			["On a game", "Filter checks /"],
 		],
 	],
 	[
@@ -65,6 +66,7 @@ for (const [locale, groups] of [
 				"Fermer, ou quitter un champ Échap",
 				"Cette liste ?",
 			],
+			["Sur un jeu", "Filtrer les vérifications /"],
 		],
 	],
 ] as const)
@@ -186,6 +188,7 @@ test("Page Down scrolls the page after Esc in the chat or in the filter, which k
 	await page.goto(
 		"/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
 	);
+	await page.getByRole("button", { name: "All left" }).click();
 	await expect(page.getByRole("heading", { name: "Region 300" })).toBeVisible();
 	const top = () => column(page).evaluate((el) => el.scrollTop);
 	await page.keyboard.press("Alt+c");

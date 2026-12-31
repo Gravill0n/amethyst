@@ -32,6 +32,31 @@ export function Kbd(props: { id: ShortcutId; inList?: boolean }) {
 	);
 }
 
+/** Buttons of which one is pressed: what a list shows. */
+export function PressedGroup<T extends string>(props: {
+	label: string;
+	options: [T, string][];
+	value: T;
+	onChange: (value: T) => void;
+}) {
+	return (
+		// biome-ignore lint/a11y/useSemanticElements: a fieldset can't be laid out like this.
+		<div role="group" aria-label={props.label} className="flex flex-wrap gap-2">
+			{props.options.map(([value, text]) => (
+				<button
+					key={value}
+					type="button"
+					aria-pressed={value === props.value}
+					onClick={() => props.onChange(value)}
+					className="min-h-10 rounded-lg border border-line px-3.5 text-dim hover:bg-raised aria-pressed:border-accent aria-pressed:bg-raised aria-pressed:text-ink"
+				>
+					{text}
+				</button>
+			))}
+		</div>
+	);
+}
+
 type Checks = { done: number; inLogic: number | null; total: number };
 
 /** What a game's bar shows, in words. */

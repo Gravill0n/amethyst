@@ -9,14 +9,16 @@ export type ShortcutId =
 	| "settings"
 	| "chat"
 	| "leave"
+	| "filter"
 	| "list"
 	| `game${number}`;
 
 interface Shortcut {
 	/** As its key label shows it. The listener reads the same text, so the two can't differ. */
 	keys: string;
-	/** "move" goes somewhere: it closes an open dialog first. The others wait for it to close. */
-	group: "move" | "any";
+	/** "move" goes somewhere: it closes an open dialog first. The others wait for it to close.
+	 * "game" works on a game's page only. */
+	group: "move" | "any" | "game";
 	/** What it does, in the list of shortcuts. Your games share the line of the first one. */
 	label?: () => string;
 	/** What the list shows instead of `keys`. */
@@ -53,6 +55,7 @@ export const SHORTCUTS: { readonly [id in ShortcutId]?: Shortcut } = {
 		listKeys: m.shortcuts_leave_keys,
 	},
 	list: { keys: "?", group: "any", label: m.shortcuts_list },
+	filter: { keys: "/", group: "game", label: m.slot_filter_label },
 };
 
 const KEYS: Record<string, string> = {

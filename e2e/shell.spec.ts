@@ -176,6 +176,7 @@ test("a new page starts at its top, and going back finds the old position", asyn
 		"/room/room-1/slot/Gravi_Emerald?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
 	);
 	const top = () => column(page).evaluate((el) => el.scrollTop);
+	await page.getByRole("button", { name: "All left" }).click();
 	await expect(page.getByRole("heading", { name: "Region 300" })).toBeVisible();
 	await page.evaluate(() => document.fonts.ready.then(() => {}));
 	await column(page).evaluate((el) => {
@@ -474,7 +475,7 @@ test("a new page scrolls with the keyboard at once, also from the chat, which ke
 	const chat = page.locator("#chat-input");
 	await chat.fill("half a mess");
 	await page.keyboard.press("Alt+1");
-	await expect(page.getByRole("heading", { name: "Region 300" })).toBeVisible();
+	await expect(page.getByRole("heading", { name: "Region 001" })).toBeVisible();
 	await expect(column(page)).toBeFocused();
 	await expect(column(page)).toHaveCSS("outline-style", "none");
 	await page.keyboard.press("PageDown");
