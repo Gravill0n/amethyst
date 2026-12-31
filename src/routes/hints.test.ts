@@ -2,11 +2,11 @@ import { expect, test } from "vitest";
 import type { HintRow, SlotRow } from "../ipc.ts";
 import {
 	filterHints,
-	hintBlock,
 	hintMarks,
 	hintStatusLabel,
 	validateHintsSearch,
 } from "./hints.tsx";
+import { hintBlock } from "./request-hint.tsx";
 
 const hint = (receiving: string, finding: string, rest = {}): HintRow => ({
 	receiving,

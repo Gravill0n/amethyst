@@ -92,6 +92,7 @@ type Needed = ReturnType<typeof neededHere>;
 function CheckList(props: {
 	checks: Check[];
 	needed: Needed;
+	onHint: (check: string) => void;
 	inRegion?: boolean;
 }) {
 	return (
@@ -113,7 +114,7 @@ function CheckList(props: {
 								</span>
 							</span>
 						)}
-						<span className="min-w-0 wrap-anywhere">
+						<span className="min-w-0 flex-1 wrap-anywhere">
 							{c.name}
 							{hint && (
 								<span className="block text-[13px] leading-4 text-other">
@@ -121,6 +122,14 @@ function CheckList(props: {
 								</span>
 							)}
 						</span>
+						{c.in_logic !== undefined && !hint && (
+							<button
+								type="button"
+								aria-label={m.hints_request_for({ name: c.name })}
+								onClick={() => props.onHint(c.name)}
+								className="bulb -my-1 size-10 shrink-0 rounded-lg hover:bg-raised tight:-mx-2"
+							/>
+						)}
 					</li>
 				);
 			})}
@@ -141,6 +150,7 @@ function Region(props: {
 	group: Group;
 	view: View;
 	needed: Needed;
+	onHint: (check: string) => void;
 	/** Your last click on it, if any. */
 	toggled: boolean | undefined;
 	filtering: boolean;
@@ -190,7 +200,12 @@ function Region(props: {
 				</span>
 			</summary>
 			{open && (
-				<CheckList checks={group.checks} needed={props.needed} inRegion />
+				<CheckList
+					checks={group.checks}
+					needed={props.needed}
+					onHint={props.onHint}
+					inRegion
+				/>
 			)}
 		</details>
 	);
@@ -208,8 +223,9 @@ const Shown = memo(function Shown(props: {
 	view: View;
 	filter: string;
 	needed: Needed;
+	onHint: (check: string) => void;
 }) {
-	const { slot, view, needed } = props;
+	const { slot, view, needed, onHint } = props;
 	// Regions you opened or closed. Kept per view and filter, so going back to one brings back what
 	// was open.
 	const [toggled, setToggled] = useState<Record<string, boolean>>({});
@@ -230,7 +246,11 @@ const Shown = memo(function Shown(props: {
 							: m.slot_filter_empty())}
 			</p>
 			{groups.every((g) => g.region === null) ? (
-				<CheckList checks={groups[0]?.checks ?? []} needed={needed} />
+				<CheckList
+					checks={groups[0]?.checks ?? []}
+					needed={needed}
+					onHint={onHint}
+				/>
 			) : (
 				<div className="divide-y divide-raised">
 					{groups.map((g) => {
@@ -241,6 +261,7 @@ const Shown = memo(function Shown(props: {
 								group={g}
 								view={view}
 								needed={needed}
+								onHint={onHint}
 								toggled={toggled[key]}
 								filtering={query !== ""}
 								onToggle={(open) => setToggled((t) => ({ ...t, [key]: open }))}
@@ -253,8 +274,8 @@ const Shown = memo(function Shown(props: {
 	);
 });
 
-/** Keeps the focus in `box` when an update removes what had it: what took its place gets it. Give
- * the result to `box`. */
+/** Keeps the focus in `box` when an update removes what had it, or what an open dialog will give it
+ * back to: what took its place gets it. Give the result to `box`. */
 function useKeptFocus(box: React.RefObject<HTMLElement | null>) {
 	const focused = useRef<{ el: Element; at: number } | null>(null);
 	const places = () => [
@@ -275,7 +296,11 @@ function useKeptFocus(box: React.RefObject<HTMLElement | null>) {
 		},
 		// Not told of what React removes. When the window loses the focus, its element keeps its own.
 		onBlur: (e: React.FocusEvent) => {
-			if (document.activeElement !== e.target) focused.current = null;
+			if (
+				document.activeElement !== e.target &&
+				!document.querySelector("dialog[open]")
+			)
+				focused.current = null;
 		},
 	};
 }
@@ -288,6 +313,9 @@ export function SlotChecks(props: {
 	/** The view you chose. Until then, what is in logic as soon as that is known. */
 	chosen: View | undefined;
 	onChoose: (view: View) => void;
+	/** Asks for a hint about a check, by name. Always the same function: the list is drawn again for
+	 * another. */
+	onHint: (check: string) => void;
 }) {
 	const { slot, hints, chosen } = props;
 	const id = useId();
@@ -348,7 +376,13 @@ export function SlotChecks(props: {
 					<Kbd id="filter" />
 				</label>
 			</div>
-			<Shown slot={slot} view={view} filter={deferred} needed={needed} />
+			<Shown
+				slot={slot}
+				view={view}
+				filter={deferred}
+				needed={needed}
+				onHint={props.onHint}
+			/>
 		</section>
 	);
 }

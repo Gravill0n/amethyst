@@ -1,6 +1,6 @@
 import { getRouteApi, useRouter } from "@tanstack/react-router";
-import { Bell, BellOff } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Bell, BellOff, Lightbulb } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import {
 	type ConnState,
 	getSlot,
@@ -11,8 +11,9 @@ import {
 import { loadOverview, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader, ProgressBar } from "../ui.tsx";
+import { RequestHintDialog } from "./request-hint.tsx";
 import { NotConnected, Trouble, useNow } from "./room.tsx";
-import { Alert, secondary } from "./room-form.tsx";
+import { Alert, primary, secondary } from "./room-form.tsx";
 import { SlotChecks } from "./slot-checks.tsx";
 import { Logic } from "./slot-logic.tsx";
 import { SlotHints, SlotItems } from "./slot-side.tsx";
@@ -31,8 +32,8 @@ export async function loadSlot(
 
 const page = "max-w-5xl space-y-4.5 p-4 leading-5.5";
 
-/** Mutes the slot; goes in the page's header, with its error on a line of its own. */
-function Mute({ slot }: { slot: SlotDetail }) {
+/** Mutes the slot; goes in the page's header, beside `children`, with its error on a line of its own. */
+function Mute({ slot, children }: { slot: SlotDetail; children: ReactNode }) {
 	const router = useRouter();
 	// Your last click wins over the slot's data: a reload started before the save is stale.
 	const [clicked, setClicked] = useState<boolean | null>(null);
@@ -59,15 +60,18 @@ function Mute({ slot }: { slot: SlotDetail }) {
 
 	return (
 		<>
-			<button
-				type="button"
-				aria-pressed={muted}
-				onClick={toggle}
-				className={`${secondary} aria-pressed:border-accent aria-pressed:bg-raised`}
-			>
-				<Icon aria-hidden size={18} className="shrink-0" />
-				{m.slot_mute()}
-			</button>
+			<div className="flex flex-wrap gap-2">
+				{children}
+				<button
+					type="button"
+					aria-pressed={muted}
+					onClick={toggle}
+					className={`${secondary} aria-pressed:border-accent aria-pressed:bg-raised`}
+				>
+					<Icon aria-hidden size={18} className="shrink-0" />
+					{m.slot_mute()}
+				</button>
+			</div>
 			{error && (
 				<div className="basis-full wrap-anywhere">
 					<Alert text={error} />
@@ -135,6 +139,9 @@ export function SlotPage() {
 	// What was read since the loader ran; newer loader data (or another slot's) replaces it.
 	const s = live.after === loaded ? live.detail : loaded;
 
+	/** The check to request a hint for, "" for none in particular; null while not asked. */
+	const [asked, setAsked] = useState<string | null>(null);
+
 	const held = useRef(false);
 	const read = useRef(() => {});
 
@@ -184,7 +191,7 @@ export function SlotPage() {
 			</main>
 		);
 
-	const state = overview.slots.find((x) => x.name === s.name)?.state;
+	const row = overview.slots.find((x) => x.name === s.name);
 	return (
 		<main className={page}>
 			<PageHeader
@@ -192,11 +199,20 @@ export function SlotPage() {
 				sub={
 					<>
 						{s.game}
-						{state && <Connection state={state} />}
+						{row && <Connection state={row.state} />}
 					</>
 				}
 			>
-				<Mute key={s.name} slot={s} />
+				<Mute key={s.name} slot={s}>
+					<button
+						type="button"
+						onClick={() => setAsked("")}
+						className={primary}
+					>
+						<Lightbulb aria-hidden size={18} className="shrink-0" />
+						{m.hints_request_heading()}
+					</button>
+				</Mute>
 			</PageHeader>
 
 			<div className="flex flex-wrap items-center gap-x-6 gap-y-3.5">
@@ -213,12 +229,14 @@ export function SlotPage() {
 					onChoose={(view) =>
 						navigate({ search: { view }, replace: true, resetScroll: false })
 					}
+					onHint={setAsked}
 				/>
 				<div className="space-y-5.5">
 					<SlotItems key={s.name} slot={s} />
 					<SlotHints name={s.name} overview={overview} />
 				</div>
 			</div>
+			{row && <RequestHintDialog slot={row} check={asked} onAsk={setAsked} />}
 		</main>
 	);
 }

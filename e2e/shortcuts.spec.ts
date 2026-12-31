@@ -45,7 +45,7 @@ for (const [locale, groups] of [
 				"Close, or leave a field Esc",
 				"This list ?",
 			],
-			["On a game", "Filter checks /"],
+			["On a game", "Request a hint Alt R", "Filter checks /"],
 		],
 	],
 	[
@@ -66,7 +66,7 @@ for (const [locale, groups] of [
 				"Fermer, ou quitter un champ Échap",
 				"Cette liste ?",
 			],
-			["Sur un jeu", "Filtrer les vérifications /"],
+			["Sur un jeu", "Demander un indice Alt R", "Filtrer les vérifications /"],
 		],
 	],
 ] as const)
@@ -136,8 +136,10 @@ test("? typed in a field or a select opens nothing", async ({ page }) => {
 	await page.getByRole("main").getByLabel("Slot").focus();
 	await page.keyboard.press("?");
 	await expect(list(page)).toBeHidden();
-	// A radio button is not typed in.
-	await page.getByRole("main").getByRole("radio").first().focus();
+	// A checkbox is not typed in.
+	await page.keyboard.press("Control+,");
+	await page.getByRole("main").locator("summary").click();
+	await page.getByRole("main").getByRole("checkbox").first().focus();
 	await page.keyboard.press("?");
 	await expect(list(page)).toBeVisible();
 });

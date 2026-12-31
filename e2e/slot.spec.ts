@@ -1408,3 +1408,217 @@ test("the view stays through updates, also while the logic loads again", async (
 		"true",
 	);
 });
+
+const hintDialog = (page: Page) =>
+	page.getByRole("dialog", {
+		name: /^(Request a hint|Demander un indice) (for|pour) Gravi_\w+$/,
+	});
+const hintName = (page: Page) => hintDialog(page).getByLabel(/^(Name|Nom)$/);
+const sendHint = (page: Page) =>
+	hintDialog(page).getByRole("button", {
+		name: /^(Request hint|Demander l'indice)$/,
+	});
+/** The button at the end of a check's row. */
+const bulb = (page: Page, check: string) =>
+	checksSection(page).getByRole("button", {
+		name: `Request a hint for ${check}`,
+		exact: true,
+	});
+
+test("Alt+R asks for an item: Enter sends it once, and the hint appears on the page", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const mute = muteButton(page);
+	await mute.focus();
+	await page.keyboard.press("Alt+r");
+	await expect(hintDialog(page)).toContainText("12 points, one costs 5");
+	await expect(hintName(page)).toBeFocused();
+	await expect(hintName(page)).toHaveValue("");
+	await page.keyboard.press("Enter");
+	await page.keyboard.type("Surf");
+	await expect(sendHint(page)).toBeEnabled();
+	expect(await calls(page, "request_hint")).toEqual([]);
+
+	// Again before the answer, then after it.
+	const answer = await holdNext(page, "request_hint");
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Enter");
+	await answer();
+	await page.keyboard.press("Enter");
+	const status = hintDialog(page).getByRole("status");
+	await expect(status).toHaveText(
+		"Hint requested: it appears on this page when the server answers.",
+	);
+	expect(await calls(page, "request_hint")).toEqual([
+		{ name: "Gravi_Emerald", kind: "Item", target: "Surf" },
+	]);
+	await tick(page);
+	await expect(hintDialog(page)).toContainText("7 points, one costs 5");
+	await page.keyboard.press("Escape");
+	await expect(hintDialog(page)).toBeHidden();
+	await expect(mute).toBeFocused();
+	await expect(page.getByRole("region", { name: "Hints" })).toContainText(
+		"Your Surf",
+	);
+
+	// Opened again, it is empty.
+	await page
+		.getByRole("button", { name: "Request a hint", exact: true })
+		.click();
+	await expect(status).toBeEmpty();
+	await hintDialog(page).getByRole("button", { name: "Close" }).click();
+	await expect(hintDialog(page)).toBeHidden();
+	expect(errors).toEqual([]);
+});
+
+test("a check's bulb only opens the form, filled in; once hinted, the next bulb has the focus", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	await show(page, "All left");
+	await region(page, "Route 104").getByRole("heading").click();
+	// Hinted already.
+	await expect(bulb(page, "Route 104 - Item 2")).toHaveCount(0);
+
+	// Held down, Enter repeats: none of them may send.
+	await bulb(page, "Route 104 - Item 1").focus();
+	for (let i = 0; i < 4; i++) await page.keyboard.down("Enter");
+	await page.keyboard.up("Enter");
+	await expect(hintDialog(page)).toBeVisible();
+	await expect(hintDialog(page).getByLabel("About")).toHaveValue("Location");
+	await expect(hintName(page)).toHaveValue("Route 104 - Item 1");
+	await expect(sendHint(page)).toBeEnabled();
+	await page.keyboard.press("Enter");
+	// The second half of a double click on a bulb that is where the form then has this button.
+	const box = await sendHint(page).boundingBox();
+	if (!box) throw new Error("no box");
+	await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+	await page.mouse.down({ clickCount: 2 });
+	await page.mouse.up({ clickCount: 2 });
+	expect(await calls(page, "request_hint")).toEqual([]);
+
+	await sendHint(page).dblclick();
+	await expect(hintDialog(page).getByRole("status")).toContainText(
+		"Hint requested",
+	);
+	expect(await calls(page, "request_hint")).toEqual([
+		{
+			name: "Gravi_Emerald",
+			kind: "Location",
+			target: "Route 104 - Item 1",
+		},
+	]);
+	await tick(page);
+	await expect(
+		region(page, "Route 104").getByText("Hinted:", { exact: false }),
+	).toHaveCount(2);
+	await expect(sendHint(page)).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(bulb(page, "Route 104 - Item 1")).toHaveCount(0);
+	await expect(bulb(page, "Route 104 - Item 3")).toBeFocused();
+	expect(errors).toEqual([]);
+});
+
+test("closing the hint form gives the focus to what took the place of a check that got done meanwhile", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const granite = region(page, "Granite Cave");
+	const [first, second] = await granite
+		.getByRole("button")
+		.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
+	await granite.getByRole("button", { name: first ?? "" }).click();
+	await expect(hintDialog(page)).toBeVisible();
+	await finish(page, 1001);
+	await tick(page);
+	await expect(granite.locator("li")).toHaveCount(2);
+	await expect(hintDialog(page)).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(
+		granite.getByRole("button", { name: second ?? "" }),
+	).toBeFocused();
+
+	await show(page, "Done");
+	await expect(granite.locator("li")).toHaveCount(1);
+	await expect(granite.getByRole("button")).toHaveCount(0);
+});
+
+test("the hint form of a game says why it can't send, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	const status = hintDialog(page).getByRole("status");
+	const ask = page.getByRole("button", {
+		name: /^(Request a hint|Demander un indice)$/,
+	});
+	await page.goto(`${QUIET}&mockChatDown=1`);
+	await ask.click();
+	await expect(status).toHaveText(
+		"Not sent: Gravi_Emerald isn't connected to the room.",
+	);
+	await expect(sendHint(page)).toBeDisabled();
+
+	await page.goto(QUIET.replace("Emerald", "Zelda"));
+	await ask.click();
+	await expect(hintDialog(page)).toContainText("2 points, one costs 6");
+	await expect(status).toHaveText(
+		"Not enough hint points: Gravi_Zelda can't pay for a hint yet.",
+	);
+	await hintName(page).fill("Hookshot");
+	await page.keyboard.press("Enter");
+	expect(await calls(page, "request_hint")).toEqual([]);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.goto(`${QUIET}&mockHintError=NotEnoughPoints`);
+	await ask.click();
+	await hintName(page).fill("Surf");
+	await sendHint(page).click();
+	await expect(status).toHaveText(
+		"Pas assez de points d'indice : Gravi_Emerald ne peut pas encore payer un indice.",
+	);
+	await expect(hintName(page)).toHaveValue("Surf");
+	await expect(hintDialog(page)).toBeInViewport({ ratio: 1 });
+	expect(errors).toEqual([]);
+});
+
+test("Alt+R works on a game's page only, and going to another game closes the form", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const dialogs = page.locator("dialog[open]");
+	await page.keyboard.press("Alt+r");
+	await hintName(page).fill("Surf");
+	await page.keyboard.press("Alt+2");
+	const main = page.getByRole("main");
+	await expect(
+		main.getByRole("heading", { name: "Gravi_Zelda" }),
+	).toBeVisible();
+	await expect(dialogs).toHaveCount(0);
+	await page.keyboard.press("Alt+r");
+	await expect(
+		page.getByRole("dialog", { name: "Request a hint for Gravi_Zelda" }),
+	).toBeVisible();
+	await expect(hintName(page)).toHaveValue("");
+
+	for (const [keys, title] of [
+		["Alt+h", "Hints"],
+		["Alt+0", "Room overview"],
+	]) {
+		await page.keyboard.press(keys);
+		await expect(main.getByRole("heading", { name: title })).toBeVisible();
+		await page.keyboard.press("Alt+r");
+		await expect(dialogs).toHaveCount(0);
+	}
+	expect(errors).toEqual([]);
+});

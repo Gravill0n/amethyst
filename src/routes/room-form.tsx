@@ -15,6 +15,9 @@ export const button =
 	"inline-flex min-h-11 items-center gap-2 rounded-lg px-4 disabled:opacity-50";
 export const primary = `${button} bg-accent font-bold text-deep hover:bg-accent/90`;
 export const secondary = `${button} border border-line hover:bg-raised`;
+/** A small dialog. */
+export const modal =
+	"m-auto w-110 rounded-xl border border-line bg-panel px-6 pt-5 pb-6 leading-5.5 text-ink backdrop:bg-deep/75";
 export const input = "w-full rounded border border-line bg-deep px-2 py-1.5";
 
 // `host:port` or `ws(s)://host:port`; the host may be a bracketed IPv6 address.

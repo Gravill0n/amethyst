@@ -9,6 +9,7 @@ export type ShortcutId =
 	| "settings"
 	| "chat"
 	| "leave"
+	| "request"
 	| "filter"
 	| "list"
 	| `game${number}`;
@@ -55,6 +56,11 @@ export const SHORTCUTS: { readonly [id in ShortcutId]?: Shortcut } = {
 		listKeys: m.shortcuts_leave_keys,
 	},
 	list: { keys: "?", group: "any", label: m.shortcuts_list },
+	request: {
+		keys: "Alt R",
+		group: "game",
+		label: m.hints_request_heading,
+	},
 	filter: { keys: "/", group: "game", label: m.slot_filter_label },
 };
 
