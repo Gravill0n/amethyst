@@ -104,7 +104,7 @@ export function RequestHint(props: {
 	const note =
 		reason ??
 		(result === "sent"
-			? m.hints_request_sent()
+			? m.hints_request_sent({ slot })
 			: result && HINT_ERROR[result]({ slot, kind }));
 
 	return (

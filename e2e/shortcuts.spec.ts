@@ -133,7 +133,7 @@ test("? typed in a field or a select opens nothing", async ({ page }) => {
 	await page.keyboard.type("why?");
 	await expect(chat(page)).toHaveValue("why?");
 	await expect(list(page)).toBeHidden();
-	await page.getByRole("main").getByLabel("Slot").focus();
+	await page.getByRole("main").getByLabel("Game", { exact: true }).focus();
 	await page.keyboard.press("?");
 	await expect(list(page)).toBeHidden();
 	// A checkbox is not typed in.
@@ -211,7 +211,7 @@ test("Esc closes a select's own list first, then leaves the select", async ({
 }) => {
 	await inLocale(page, "en");
 	await page.goto("/room/room-1/hints?mockRooms=1&mockActive=1&mockTicks=0");
-	const slot = page.getByRole("main").getByLabel("Slot");
+	const slot = page.getByRole("main").getByLabel("Game", { exact: true });
 	const open = () => slot.evaluate((el) => el.matches(":open"));
 	await slot.focus();
 	await page.keyboard.press("Alt+ArrowDown");

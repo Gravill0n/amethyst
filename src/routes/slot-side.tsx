@@ -89,7 +89,7 @@ export function SlotItems({ slot }: { slot: SlotDetail }) {
 }
 
 /** A whole message, with one of `parts` in place of each of its tags: `{#item/}`. */
-const fill = (message: MessagePart[], parts: Record<string, ChatPart>) =>
+export const fill = (message: MessagePart[], parts: Record<string, ChatPart>) =>
 	message.map((p) =>
 		p.type === "text" ? p.value : <Part key={p.name} p={parts[p.name]} />,
 	);

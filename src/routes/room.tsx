@@ -190,11 +190,11 @@ const FILTER_LABEL: Record<Filter, () => string> = {
 const GOAL = 30;
 
 const page = "max-w-5xl space-y-4.5 p-4 leading-5.5 outline-none";
-const head =
+export const head =
 	"px-2.5 py-1.5 text-left font-normal tight:px-1.5 tight:text-[13px]";
-const cell = "h-11.5 px-2.5 py-1 tight:px-1.5";
+export const cell = "h-11.5 px-2.5 py-1 tight:px-1.5";
 /** The second line of a cell. */
-const small = "block text-[13px] leading-4.5";
+export const small = "block text-[13px] leading-4.5";
 
 type Sorting = { sort: Sort; onSort: (k: SortKey) => void };
 
@@ -238,8 +238,8 @@ function SortHeader(
 	);
 }
 
-/** One of the page's two tables; each shows its own columns of the shared sort. */
-function Table(props: {
+/** One of a page's two tables, each with its own columns. */
+export function Table(props: {
 	caption: string;
 	headers: ReactNode;
 	children: ReactNode;

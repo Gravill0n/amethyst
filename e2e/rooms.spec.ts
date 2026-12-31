@@ -226,7 +226,7 @@ test("going back to a disconnected room offers Connect and connects nothing", as
 		.click();
 	await page.getByRole("link", { name: /^Room overview/ }).click();
 	await page.getByRole("link", { name: /^Hints/ }).click();
-	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: /^Room overview/ }).click();
 	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("button", { name: "Disconnect" }).click();
 

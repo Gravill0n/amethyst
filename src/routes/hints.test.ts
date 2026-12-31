@@ -1,9 +1,9 @@
 import { expect, test } from "vitest";
 import type { HintRow, SlotRow } from "../ipc.ts";
 import {
-	filterHints,
-	hintMarks,
+	type HintsSearch,
 	hintStatusLabel,
+	hintTables,
 	validateHintsSearch,
 } from "./hints.tsx";
 import { hintBlock } from "./request-hint.tsx";
@@ -20,54 +20,31 @@ const hint = (receiving: string, finding: string, rest = {}): HintRow => ({
 	...rest,
 });
 
-test("marks your slots as receiver (for you) or finder (against you)", () => {
-	const mine = new Set(["A", "B"]);
-	expect(hintMarks(hint("A", "X"), mine)).toEqual({
-		forYou: true,
-		againstYou: false,
-	});
-	expect(hintMarks(hint("X", "B"), mine)).toEqual({
-		forYou: false,
-		againstYou: true,
-	});
-	// A hint between two of your slots is both.
-	expect(hintMarks(hint("A", "B"), mine)).toEqual({
-		forYou: true,
-		againstYou: true,
-	});
-});
-
-test("status label: Found, else Not found and the hint status", () => {
+test("status label: Found, else the hint status", () => {
 	expect(
-		[0, 10, 20, 30, 40, 99].map((status) =>
+		[0, 10, 20, 30, 99].map((status) =>
 			hintStatusLabel(hint("A", "X", { status })),
 		),
-	).toEqual([
-		"Not found · Unspecified",
-		"Not found · No priority",
-		"Not found · Avoid",
-		"Not found · Priority",
-		"Found",
-		"Not found · Unspecified",
-	]);
-	expect(hintStatusLabel(hint("A", "X", { found: true, status: 0 }))).toBe(
+	).toEqual(["Not set", "No priority", "Avoid", "Priority", "Not set"]);
+	expect(hintStatusLabel(hint("A", "X", { found: true, status: 30 }))).toBe(
 		"Found",
 	);
 });
 
-test("hints search keeps known values and drops the rest", () => {
-	expect(
-		validateHintsSearch({ slot: "A", dir: "against", state: "all" }),
-	).toEqual({ slot: "A", dir: "against", state: "all" });
-	expect(validateHintsSearch({ dir: "for", state: "found" })).toEqual({
-		dir: "for",
-		state: "found",
+test("hints search keeps known values; the rest, and the old `dir`, are undefined so that the router drops them", () => {
+	expect(validateHintsSearch({ slot: "A", state: "all" })).toStrictEqual({
+		slot: "A",
+		state: "all",
+		dir: undefined,
 	});
+	const none = { slot: undefined, state: undefined, dir: undefined };
 	expect(
-		validateHintsSearch({ slot: "", dir: "sideways", state: "bogus" }),
-	).toEqual({});
-	expect(validateHintsSearch({ slot: 3, state: "unfound" })).toEqual({});
-	expect(validateHintsSearch({})).toEqual({});
+		validateHintsSearch({ slot: "", dir: "against", state: "bogus" }),
+	).toStrictEqual(none);
+	expect(validateHintsSearch({ slot: 3, state: "unfound" })).toStrictEqual(
+		none,
+	);
+	expect(validateHintsSearch({})).toStrictEqual(none);
 });
 
 const rows = [
@@ -75,63 +52,27 @@ const rows = [
 	hint("X", "B", { item: "2" }),
 	hint("A", "B", { item: "3" }),
 	hint("B", "Y", { item: "4", found: true }),
-	hint("X", "A", { item: "5", status: 40 }),
+	hint("X", "A", { item: "5", found: true }),
 ];
-const items = (hs: HintRow[]) => hs.map((h) => h.item);
-const mine = new Set(["A", "B"]);
+/** The items of each table, for your games A and B. */
+const tables = (search: HintsSearch) => {
+	const { need, others } = hintTables(rows, ["A", "B"], search);
+	return [need, others].map((hs) => hs.map((h) => h.item).join(""));
+};
 
-test("filterHints defaults to unfound hints", () => {
-	expect(items(filterHints(rows, mine, {}))).toEqual(["1", "2", "3"]);
-	expect(items(filterHints(rows, mine, { state: "found" }))).toEqual([
-		"4",
-		"5",
-	]);
-	expect(items(filterHints(rows, mine, { state: "all" }))).toHaveLength(5);
+test("each hint is in one table; one between two of your games is under what you need", () => {
+	expect(tables({ state: "all" })).toEqual(["134", "25"]);
+	expect(tables({})).toEqual(["13", "2"]);
+	expect(tables({ state: "found" })).toEqual(["4", "5"]);
 });
 
-test("filterHints by slot matches its receiver or finder", () => {
-	expect(items(filterHints(rows, mine, { slot: "B", state: "all" }))).toEqual([
-		"2",
-		"3",
-		"4",
-	]);
-	// Not one of your slots: no slot filter.
-	expect(
-		items(filterHints(rows, mine, { slot: "X", state: "all" })),
-	).toHaveLength(5);
-});
-
-test("filterHints by direction; own-to-own hints match both", () => {
-	expect(items(filterHints(rows, mine, { dir: "for", state: "all" }))).toEqual([
-		"1",
-		"3",
-		"4",
-	]);
-	expect(
-		items(filterHints(rows, mine, { dir: "against", state: "all" })),
-	).toEqual(["2", "3", "5"]);
-});
-
-test("with a slot picked, direction is relative to that slot", () => {
-	// B receives 4 and finds 2 and 3 (3 is A<-B, own-to-own: only against B).
-	expect(
-		items(filterHints(rows, mine, { slot: "B", dir: "for", state: "all" })),
-	).toEqual(["4"]);
-	expect(
-		items(filterHints(rows, mine, { slot: "B", dir: "against", state: "all" })),
-	).toEqual(["2", "3"]);
-});
-
-test("filterHints combines the three filters", () => {
-	expect(items(filterHints(rows, mine, { slot: "A", dir: "against" }))).toEqual(
-		[],
-	);
-	expect(
-		items(filterHints(rows, mine, { slot: "A", dir: "against", state: "all" })),
-	).toEqual(["5"]);
-	expect(
-		items(filterHints(rows, mine, { slot: "A", dir: "for", state: "found" })),
-	).toEqual([]);
+test("with a game picked, the tables are relative to it", () => {
+	expect(tables({ slot: "A", state: "all" })).toEqual(["13", "5"]);
+	// B holds 3, which A needs.
+	expect(tables({ slot: "B", state: "all" })).toEqual(["4", "23"]);
+	expect(tables({ slot: "B", state: "found" })).toEqual(["4", ""]);
+	// Not one of your games: no game filter.
+	expect(tables({ slot: "X" })).toEqual(tables({}));
 });
 
 const slotRow = (rest: Partial<SlotRow> = {}): SlotRow => ({

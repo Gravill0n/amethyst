@@ -1,256 +1,233 @@
-import { getRouteApi, Link } from "@tanstack/react-router";
-import { useId } from "react";
+import { getRouteApi } from "@tanstack/react-router";
 import type { HintRow } from "../ipc.ts";
 import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
+import { PageHeader, PressedGroup } from "../ui.tsx";
 import { Part } from "./chat-panel.tsx";
 import { RequestHint } from "./request-hint.tsx";
-import { NotConnected } from "./room.tsx";
+import { cell, head, NotConnected, small, Table } from "./room.tsx";
+import { fill } from "./slot-side.tsx";
 
 const route = getRouteApi("/room/$id/hints");
 
-/** Whether one of your slots receives the item (for you) or holds it in its world (against you). */
-export function hintMarks(h: HintRow, mine: Set<string>) {
-	return { forYou: mine.has(h.receiving), againstYou: mine.has(h.finding) };
-}
-
 export type HintsSearch = {
-	/** One of your slots: the hint's receiver or finder. */
+	/** One of your games: the hint's receiver or finder. */
 	slot?: string;
-	dir?: "for" | "against";
-	/** Absent means unfound. */
+	/** Absent means to find. */
 	state?: "found" | "all";
+	/** In old links only. */
+	dir?: undefined;
 };
 
-/** The hints page's `?slot=&dir=&state=`; unknown values are dropped (defaults). Whether `slot`
- * is one of yours is checked by `filterHints`. */
-export function validateHintsSearch(
-	search: Record<string, unknown>,
-): HintsSearch {
-	const out: HintsSearch = {};
-	if (typeof search.slot === "string" && search.slot) out.slot = search.slot;
-	if (search.dir === "for" || search.dir === "against") out.dir = search.dir;
-	if (search.state === "found" || search.state === "all")
-		out.state = search.state;
-	return out;
-}
+/** The hints page's `?slot=&state=`. What it doesn't know is set to undefined: left out, the router
+ * would pass it on as it is. Whether `slot` is one of yours is checked by `hintTables`. */
+export const validateHintsSearch = ({
+	slot,
+	state,
+}: Record<string, unknown>): HintsSearch => ({
+	slot: typeof slot === "string" && slot ? slot : undefined,
+	state: state === "found" || state === "all" ? state : undefined,
+	dir: undefined,
+});
 
-const isFound = (h: HintRow) => h.found || h.status === 40;
-
-/** The hints the filters keep. A picked slot keeps hints it receives (for) or holds (against);
- * with all slots, a hint between two of yours matches both directions. A `slot` that is not one
- * of yours filters nothing. */
-export function filterHints(
+/** The hints that the filters keep, each in one table: those for one of your games, then those that
+ * one holds for someone else. With a game picked, only that one counts as yours. A `slot` that is
+ * not one of `mine` filters nothing. */
+export function hintTables(
 	hints: HintRow[],
-	mine: Set<string>,
-	search: HintsSearch,
-): HintRow[] {
-	const { dir, state } = search;
-	const slot = search.slot && mine.has(search.slot) ? search.slot : null;
-	return hints.filter((h) => {
-		// With a slot picked, direction is relative to it; else to any of your slots.
-		const { forYou, againstYou } = hintMarks(h, slot ? new Set([slot]) : mine);
-		if (slot && !forYou && !againstYou) return false;
-		if (dir === "for" && !forYou) return false;
-		if (dir === "against" && !againstYou) return false;
-		if (state === "all") return true;
-		return isFound(h) === (state === "found");
-	});
+	mine: string[],
+	{ slot, state }: HintsSearch,
+) {
+	const games = mine.filter((n) => n === slot);
+	const yours = new Set(games.length > 0 ? games : mine);
+	const shown = hints.filter(
+		(h) => state === "all" || h.found === (state === "found"),
+	);
+	return {
+		need: shown.filter((h) => yours.has(h.receiving)),
+		others: shown.filter(
+			(h) => !yours.has(h.receiving) && yours.has(h.finding),
+		),
+	};
 }
 
-/** "Found", else "Not found · " and the HintStatus label (0 unspecified, 10 no priority, 20 avoid,
- * 30 priority). */
-export function hintStatusLabel(h: HintRow): string {
-	if (isFound(h)) return m.hints_status_found();
-	return m.hints_not_found({
-		status: STATUS_LABEL[h.status]?.() ?? m.hints_status_unspecified(),
-	});
-}
-
+/** By HintStatus; 0 and any other are "Not set". */
 const STATUS_LABEL: Record<number, () => string> = {
 	10: m.hints_status_no_priority,
 	20: m.hints_status_avoid,
 	30: m.hints_status_priority,
 };
 
-function Mark({ text }: { text: string }) {
-	return (
-		<>
-			{" "}
-			<span className="ml-1.5 rounded bg-raised px-1.5 py-0.5 text-xs text-mine">
-				{text}
-			</span>
-		</>
-	);
-}
+export const hintStatusLabel = (h: HintRow) =>
+	h.found
+		? m.hints_status_found()
+		: (STATUS_LABEL[h.status] ?? m.hints_status_unspecified)();
 
-function Player({ name, mine }: { name: string; mine: boolean }) {
-	return <Part p={{ kind: "player", text: name, mine }} />;
+/** One of the two tables, or nothing without hints. In a tight column the two players' columns go,
+ * and their names go under the item and the place: only one of the two forms is ever displayed, so
+ * a screen reader meets each name once. */
+function Hints(props: {
+	hints: HintRow[];
+	mine: string[];
+	caption: string;
+	/** Headers of the item and of the finder. */
+	item: string;
+	finder: string;
+}) {
+	const { hints, mine } = props;
+	if (hints.length === 0) return null;
+	const player = (name: string) => ({
+		kind: "player" as const,
+		text: name,
+		mine: mine.includes(name),
+	});
+	const wide = "tight:hidden";
+	const tight = `${small} hidden tight:block`;
+	return (
+		<Table
+			caption={props.caption}
+			headers={
+				<>
+					<th scope="col" className={`${head} w-[23%] tight:w-[37%]`}>
+						{props.item}
+					</th>
+					<th scope="col" className={`${head} ${wide} w-[20%]`}>
+						{m.hints_col_for()}
+					</th>
+					<th scope="col" className={`${head} ${wide} w-[19%]`}>
+						{props.finder}
+					</th>
+					<th scope="col" className={head}>
+						{m.hints_col_at()}
+					</th>
+					<th scope="col" className={`${head} w-[14%] tight:w-[23%]`}>
+						{m.hints_col_status()}
+					</th>
+				</>
+			}
+		>
+			{/* Already sorted, those to find first (Overview.hints). */}
+			{hints.map((h) => {
+				const priority = !h.found && h.status === 30;
+				return (
+					<tr key={`${h.receiving}\n${h.finding}\n${h.location}\n${h.item}`}>
+						<th scope="row" className={`${cell} text-left font-normal`}>
+							<Part p={{ kind: "item", text: h.item, flags: h.item_flags }} />{" "}
+							<span className={tight}>
+								{fill(m.hints_for.parts(), { player: player(h.receiving) })}
+							</span>
+						</th>
+						<td className={`${cell} ${wide}`}>
+							<Part p={player(h.receiving)} />
+						</td>
+						<td className={`${cell} ${wide}`}>
+							<Part p={player(h.finding)} />
+						</td>
+						<td className={cell}>
+							<Part p={{ kind: "location", text: h.location }} />{" "}
+							{h.entrance && (
+								<span className={`${small} text-location`}>
+									{m.hints_entrance({ entrance: h.entrance })}
+								</span>
+							)}{" "}
+							<span className={tight}>
+								{fill(m.hints_in_world.parts(), { player: player(h.finding) })}
+							</span>
+						</td>
+						<td
+							className={`${cell} ${priority ? "font-semibold text-warn" : "text-dim"}`}
+						>
+							{hintStatusLabel(h)}
+						</td>
+					</tr>
+				);
+			})}
+		</Table>
+	);
 }
 
 export function HintsPage() {
 	const { id } = route.useParams();
 	const o = useOverview(id);
-	const search = route.useSearch();
+	const { slot, state } = route.useSearch();
 	const navigate = route.useNavigate();
-	const ids = useId();
 
 	if (!o) return <NotConnected id={id} />;
 
-	const mySlots = o.slots.filter((s) => s.mine).map((s) => s.name);
-	const mine = new Set(mySlots);
-	const shown = filterHints(o.hints, mine, search);
-	const th = "p-2 font-medium";
-	// "" is the default of each select; it leaves the param out of the URL.
-	const set = (key: keyof HintsSearch) => (value: string) =>
+	const yours = o.slots.filter((s) => s.mine);
+	const mine = yours.map((s) => s.name);
+	const { need, others } = hintTables(o.hints, mine, { slot, state });
+	const left = hintTables(o.hints, mine, { slot });
+	const search = (search: HintsSearch) =>
 		navigate({
-			search: (prev) => ({ ...prev, [key]: value || undefined }),
+			search: (prev) => ({ ...prev, ...search }),
 			replace: true,
+			resetScroll: false,
 		});
-	const filters: {
-		key: keyof HintsSearch;
-		label: string;
-		value: string;
-		options: [string, string][];
-	}[] = [
-		{
-			key: "slot",
-			label: m.hints_filter_slot(),
-			value: search.slot && mine.has(search.slot) ? search.slot : "",
-			options: [
-				["", m.hints_filter_all()],
-				...mySlots.map((n): [string, string] => [n, n]),
-			],
-		},
-		{
-			key: "dir",
-			label: m.hints_filter_dir(),
-			value: search.dir ?? "",
-			options: [
-				["", m.hints_filter_all()],
-				["for", m.hints_dir_for()],
-				["against", m.hints_dir_against()],
-			],
-		},
-		{
-			key: "state",
-			label: m.hints_filter_state(),
-			value: search.state ?? "",
-			options: [
-				["", m.hints_state_unfound()],
-				["found", m.hints_state_found()],
-				["all", m.hints_filter_all()],
-			],
-		},
-	];
 
 	return (
-		<main className="mx-auto max-w-screen-2xl space-y-4 p-4">
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<h2 className="text-xl font-semibold">{m.hints_heading()}</h2>
-				<Link to="/room/$id" params={{ id }} className="text-sm underline">
-					{m.slot_back()}
-				</Link>
-			</div>
+		<main className="max-w-5xl space-y-4.5 p-4 leading-5.5">
+			<PageHeader
+				title={m.hints_heading()}
+				sub={
+					o.hints.length > 0 &&
+					m.hints_left({ count: left.need.length + left.others.length })
+				}
+			>
+				{o.hints.length > 0 && (
+					<div className="flex min-w-0 flex-wrap gap-2">
+						<select
+							aria-label={m.hints_filter_slot()}
+							className="h-10 max-w-full min-w-0 rounded-lg border border-line bg-deep px-3"
+							value={mine.find((n) => n === slot) ?? ""}
+							onChange={(e) => search({ slot: e.target.value || undefined })}
+						>
+							<option value="">{m.hints_filter_all_games()}</option>
+							{mine.map((n) => (
+								<option key={n} value={n}>
+									{n}
+								</option>
+							))}
+						</select>
+						<PressedGroup
+							label={m.hints_filter_state()}
+							options={[
+								["left", m.hints_state_left()],
+								["found", m.hints_state_found()],
+								["all", m.hints_state_all()],
+							]}
+							value={state ?? "left"}
+							onChange={(v) => search({ state: v === "left" ? undefined : v })}
+						/>
+					</div>
+				)}
+			</PageHeader>
 
-			{o.slots.some((s) => s.mine) && (
-				<RequestHint slots={o.slots.filter((s) => s.mine)} />
-			)}
+			{yours.length > 0 && <RequestHint slots={yours} />}
 
-			{o.hints.length === 0 ? (
-				<p role="status" className="p-2 text-sm text-dim">
-					{m.hints_empty()}
+			{need.length + others.length === 0 && (
+				<p role="status" className="text-dim">
+					{o.hints.length === 0
+						? m.hints_empty()
+						: state
+							? m.hints_filter_empty()
+							: m.slot_hints_empty()}
 				</p>
-			) : (
-				<div className="flex flex-wrap items-end gap-3 text-sm">
-					{filters.map((f) => (
-						<div key={f.key} className="flex flex-col gap-1">
-							<label htmlFor={`${ids}-${f.key}`}>{f.label}</label>
-							<select
-								id={`${ids}-${f.key}`}
-								className="rounded border border-line bg-deep px-2 py-1.5"
-								value={f.value}
-								onChange={(e) => set(f.key)(e.target.value)}
-							>
-								{f.options.map(([value, label]) => (
-									<option key={value} value={value}>
-										{label}
-									</option>
-								))}
-							</select>
-						</div>
-					))}
-				</div>
 			)}
-
-			{o.hints.length === 0 ? null : shown.length === 0 ? (
-				<p role="status" className="p-2 text-sm text-dim">
-					{m.hints_filter_empty()}
-				</p>
-			) : (
-				<div className="overflow-x-auto">
-					<table className="w-full text-left text-sm">
-						<thead className="border-b border-line text-dim">
-							<tr>
-								<th scope="col" className={th}>
-									{m.hints_col_receiving()}
-								</th>
-								<th scope="col" className={th}>
-									{m.hints_col_item()}
-								</th>
-								<th scope="col" className={th}>
-									{m.hints_col_finding()}
-								</th>
-								<th scope="col" className={th}>
-									{m.hints_col_location()}
-								</th>
-								<th scope="col" className={th}>
-									{m.hints_col_status()}
-								</th>
-							</tr>
-						</thead>
-						<tbody className="divide-y divide-raised">
-							{/* Already sorted unfound first (Overview.hints). */}
-							{shown.map((h) => {
-								const { forYou, againstYou } = hintMarks(h, mine);
-								return (
-									<tr
-										key={`${h.receiving}|${h.finding}|${h.location}|${h.item}`}
-									>
-										<td className="p-2">
-											<Player name={h.receiving} mine={forYou} />
-											{forYou && <Mark text={m.hints_for_you()} />}
-										</td>
-										<td className="p-2">
-											<Part
-												p={{ kind: "item", text: h.item, flags: h.item_flags }}
-											/>
-										</td>
-										<td className="p-2">
-											<Player name={h.finding} mine={againstYou} />
-											{againstYou && <Mark text={m.hints_against_you()} />}
-										</td>
-										<td className="p-2">
-											<Part p={{ kind: "location", text: h.location }} />
-											{h.entrance && " "}
-											{h.entrance && (
-												<span className="block text-xs text-location">
-													{m.hints_entrance({ entrance: h.entrance })}
-												</span>
-											)}
-										</td>
-										<td
-											className={`p-2 ${h.found ? "text-dim" : "font-medium"}`}
-										>
-											{hintStatusLabel(h)}
-										</td>
-									</tr>
-								);
-							})}
-						</tbody>
-					</table>
-				</div>
-			)}
+			<Hints
+				hints={need}
+				mine={mine}
+				caption={m.hints_need_caption()}
+				item={m.hints_need()}
+				finder={m.hints_col_world()}
+			/>
+			<Hints
+				hints={others}
+				mine={mine}
+				caption={m.hints_others_caption()}
+				item={m.hints_others()}
+				finder={m.hints_col_your_game()}
+			/>
 		</main>
 	);
 }

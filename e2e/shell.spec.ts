@@ -490,7 +490,7 @@ test("a filter in the address keeps the focus where it is", async ({
 }) => {
 	await inLocale(page, "en");
 	await page.goto("/room/room-1/hints?mockRooms=1&mockActive=1&mockTicks=0");
-	const slot = page.getByRole("main").getByLabel("Slot");
+	const slot = page.getByRole("main").getByLabel("Game", { exact: true });
 	await slot.focus();
 	await slot.selectOption("Gravi_Zelda");
 	await expect(page).toHaveURL(/slot=Gravi_Zelda/);

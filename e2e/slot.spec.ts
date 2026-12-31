@@ -1450,7 +1450,7 @@ test("Alt+R asks for an item: Enter sends it once, and the hint appears on the p
 	await page.keyboard.press("Enter");
 	const status = hintDialog(page).getByRole("status");
 	await expect(status).toHaveText(
-		"Hint requested: it appears on this page when the server answers.",
+		"Hint requested: it appears in Gravi_Emerald's hints when the server answers.",
 	);
 	expect(await calls(page, "request_hint")).toEqual([
 		{ name: "Gravi_Emerald", kind: "Item", target: "Surf" },
