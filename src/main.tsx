@@ -15,7 +15,7 @@ import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
 import { RoomOverview, validateRoomSearch } from "./routes/room.tsx";
 import { RoomEditScreen } from "./routes/room-edit.tsx";
-import { RoomSetup } from "./routes/room-new.tsx";
+import { RoomSetup, validateSetupSearch } from "./routes/room-new.tsx";
 import { RoomList } from "./routes/rooms.tsx";
 import { SettingsPage } from "./routes/settings.tsx";
 import { loadSlot, SlotPage } from "./routes/slot.tsx";
@@ -50,6 +50,7 @@ const roomsRoute = createRoute({
 const setupRoute = createRoute({
 	getParentRoute: () => rootRoute,
 	path: "/rooms/new",
+	validateSearch: validateSetupSearch,
 	component: RoomSetup,
 });
 

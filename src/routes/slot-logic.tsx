@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router";
 import { Flag, TriangleAlert } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { type RefObject, useEffect, useRef, useState } from "react";
 import {
 	chooseSlotYaml,
 	type LogicWhy,
@@ -13,7 +13,7 @@ import { m } from "../paraglide/messages.js";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
 /** After `WHY_TEXT`: more about the reason, and what to do. */
-const HELP_TEXT: Record<LogicWhy, () => string> = {
+export const HELP_TEXT: Record<LogicWhy, () => string> = {
 	no_archipelago: m.slot_help_no_archipelago,
 	not_set_up: m.slot_help_not_set_up,
 	no_tracker: m.slot_help_no_tracker,
@@ -37,7 +37,8 @@ const CODE_TEXT: Record<string, (() => string) | undefined> = {
 	"bad_yaml:several": m.slot_help_bad_yaml_several,
 	"bad_yaml:not_saved": m.slot_help_bad_yaml_not_saved,
 };
-const IN_SETTINGS: LogicWhy[] = [
+/** The set-up is missing something, which is the same for every slot. */
+export const IN_SETTINGS: LogicWhy[] = [
 	"no_archipelago",
 	"not_set_up",
 	"no_tracker",
@@ -54,7 +55,10 @@ const RETRIABLE: LogicWhy[] = [
 ];
 
 /** The button that chooses the slot's YAML; null where another one would change nothing. */
-function yamlButton({ logic, uses_yaml }: SlotDetail): string | null {
+export function yamlButton({
+	logic,
+	uses_yaml,
+}: Pick<SlotDetail, "logic" | "uses_yaml">): string | null {
 	const why = logic.kind === "Unavailable" ? logic.detail.why : null;
 	if (why === "needs_yaml" || why === "bad_yaml") return m.slot_yaml_choose();
 	const loads =
@@ -63,6 +67,56 @@ function yamlButton({ logic, uses_yaml }: SlotDetail): string | null {
 		why === "timeout" ||
 		why === "crash";
 	return uses_yaml && loads ? m.slot_yaml_choose_another() : null;
+}
+
+/** The text for a detail that is a code. */
+export const codeText = (none: { why: LogicWhy; detail: string | null }) =>
+	CODE_TEXT[`${none.why}:${none.detail}`]?.();
+
+/** Choosing the YAML of slot `name`, while there is a button for it (`offered`). `home` takes the
+ * focus that the button loses when it goes. */
+export function useYaml(
+	name: string,
+	offered: boolean,
+	home: RefObject<HTMLElement | null>,
+	onTaken?: () => void,
+) {
+	const [error, setError] = useState<string | null>(null);
+	/** From the click on the YAML button until the file is taken, refused or not chosen. */
+	const [choosing, setChoosing] = useState(false);
+	const [chosen, setChosen] = useState(false);
+
+	useEffect(() => {
+		if (chosen && !offered && document.activeElement === document.body)
+			home.current?.focus();
+	}, [chosen, offered, home]);
+
+	function reset(error: string | null) {
+		setChosen(false);
+		setError(error);
+	}
+
+	async function choose() {
+		if (choosing) return;
+		setChoosing(true);
+		reset(null);
+		try {
+			const res = await chooseSlotYaml(name);
+			if (res.ok) {
+				setChosen(res.value);
+				if (res.value) onTaken?.();
+			} else if (res.error.kind === "Refused") {
+				const why = CODE_TEXT[`bad_yaml:${res.error.detail}`];
+				const reason = (why ?? m.slot_help_bad_yaml)();
+				setError(m.slot_yaml_refused({ reason }));
+			} else setError(m.setup_error_unexpected());
+		} catch {
+			setError(m.setup_error_unexpected());
+		} finally {
+			setChoosing(false);
+		}
+	}
+	return { error, choosing, chosen, choose, reset };
 }
 
 /** Whether the goal is in logic, or why nothing is and what to do about it. */
@@ -77,43 +131,18 @@ export function Logic({
 	const section = useRef<HTMLElement>(null);
 	// The logic you retried: loading, until newer data replaces it.
 	const [retried, setRetried] = useState<SlotLogic | null>(null);
-	const [error, setError] = useState<string | null>(null);
-	/** From the click on the YAML button until the file is taken, refused or not chosen. */
-	const [choosing, setChoosing] = useState(false);
-	const [chosen, setChosen] = useState(false);
 	const logic: SlotLogic =
 		slot.logic === retried ? { kind: "Loading" } : slot.logic;
 	const none = logic.kind === "Unavailable" ? logic.detail : null;
-	const code = none && CODE_TEXT[`${none.why}:${none.detail}`];
+	const code = none && codeText(none);
 	const yaml = yamlButton({ ...slot, logic });
 
-	// The YAML button goes once its slot loads, and the focus with it. As for `retry`.
-	useEffect(() => {
-		if (chosen && !yaml && document.activeElement === document.body)
-			section.current?.focus();
-	}, [chosen, yaml]);
-
-	async function chooseYaml() {
-		if (choosing) return;
-		setChoosing(true);
-		setChosen(false);
-		setError(null);
-		try {
-			const res = await chooseSlotYaml(slot.name);
-			if (res.ok) {
-				setChosen(res.value);
-				if (res.value) hold(false);
-			} else if (res.error.kind === "Refused") {
-				const why = CODE_TEXT[`bad_yaml:${res.error.detail}`];
-				const reason = (why ?? m.slot_help_bad_yaml)();
-				setError(m.slot_yaml_refused({ reason }));
-			} else setError(m.setup_error_unexpected());
-		} catch {
-			setError(m.setup_error_unexpected());
-		} finally {
-			setChoosing(false);
-		}
-	}
+	const { error, choosing, chosen, choose, reset } = useYaml(
+		slot.name,
+		!!yaml,
+		section,
+		() => hold(false),
+	);
 
 	async function retry() {
 		if (choosing) return;
@@ -122,13 +151,12 @@ export function Logic({
 		setRetried(slot.logic);
 		// The old reason, read once more, would look like the retry's result.
 		hold(true);
-		setChosen(false);
-		setError(null);
+		reset(null);
 		try {
 			await retryLogic();
 		} catch {
 			setRetried(null);
-			setError(m.setup_error_unexpected());
+			reset(m.setup_error_unexpected());
 		} finally {
 			hold(false);
 		}
@@ -177,7 +205,7 @@ export function Logic({
 								</span>{" "}
 								<strong>{WHY_TEXT[none.why]()}</strong>
 							</p>
-							<p className="text-dim">{(code ?? HELP_TEXT[none.why])()}</p>
+							<p className="text-dim">{code ?? HELP_TEXT[none.why]()}</p>
 						</>
 					)}
 					{chosen && logic.kind !== "Loading" && (
@@ -207,7 +235,7 @@ export function Logic({
 				{yaml && (
 					<button
 						{...busy}
-						onClick={chooseYaml}
+						onClick={choose}
 						className={`${none?.why === "needs_yaml" || none?.why === "bad_yaml" ? primary : secondary} aria-disabled:opacity-50`}
 					>
 						{yaml}

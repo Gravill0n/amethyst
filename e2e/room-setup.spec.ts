@@ -32,6 +32,13 @@ async function paste(field: Locator, text: string) {
 	await field.fill(text);
 }
 
+/** The page stays after adding a room, until you open it. */
+async function openRoom(page: Page) {
+	await expect(page).toHaveURL(/\/rooms\/new\?room=room-\d+$/);
+	await page.getByRole("link", { name: "Open the room" }).click();
+	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+}
+
 async function mockCalls(page: Page) {
 	return page.evaluate(
 		() =>
@@ -143,7 +150,7 @@ test("setup: field errors, probe errors, then save three slots", async ({
 	expect(page.url()).not.toContain("secret");
 	await save.click();
 
-	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	await openRoom(page);
 	const saved = (await mockCalls(page)).find((c) => c.cmd === "save_room");
 	expect(saved?.args).toMatchObject({
 		input: {
@@ -195,7 +202,7 @@ test("setup: no keyring saves nothing, then saving without a password works", as
 	await page.getByLabel("Password (optional)").fill("");
 	await page.getByRole("button", { name: "Find players" }).click();
 	await page.getByRole("button", { name: "Add room with 1 game" }).click();
-	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	await openRoom(page);
 
 	await page.getByRole("link", { name: /switch room$/ }).click();
 	// Only the passwordless save landed; its name defaults to the seed.
@@ -254,7 +261,7 @@ test("setup: room page URL errors, auto-fill and web tracker save", async ({
 	await page.getByRole("button", { name: "Find players" }).click();
 	await expect(page.getByText("Other players: via web tracker.")).toBeVisible();
 	await page.getByRole("button", { name: "Add room with 1 game" }).click();
-	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	await openRoom(page);
 	const saved = (await mockCalls(page)).find((c) => c.cmd === "save_room");
 	expect(saved?.args).toMatchObject({
 		input: {
@@ -285,7 +292,7 @@ test("setup: room page URL errors, auto-fill and web tracker save", async ({
 	await page.getByRole("button", { name: "Find players" }).click();
 	await expect(page.getByText("Other players: via web tracker.")).toBeVisible();
 	await page.getByRole("button", { name: "Add room with 1 game" }).click();
-	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	await openRoom(page);
 	const tracker = (await mockCalls(page)).find((c) => c.cmd === "save_room");
 	expect(tracker?.args).toMatchObject({
 		input: {
@@ -487,11 +494,281 @@ test("setup: a room of 312 players has a filter, and its buttons stay in view", 
 	);
 	await expect(save).toHaveText("Add room with 2 games");
 	await save.click();
-	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	await openRoom(page);
 	const saved = (await mockCalls(page)).filter((c) => c.cmd === "save_room");
 	expect(saved).toHaveLength(1);
 	expect(saved[0].args).toMatchObject({
 		input: { my_slots: ["Gravi_Emerald", "Player_290"] },
 	});
 	expect(errors).toEqual([]);
+});
+
+/** Adds a room with `games` from the form, up to the click on "Add room". */
+async function pickGames(page: Page, games: string[]) {
+	await page.getByLabel("Server", { exact: true }).fill("localhost:38281");
+	await page.getByLabel("One of your slot names").fill(games[0]);
+	await page.getByRole("button", { name: "Find players" }).click();
+	for (const name of games.slice(1))
+		await page.getByRole("checkbox", { name }).check();
+}
+const add = (page: Page) => page.getByRole("button", { name: /^Add room/ });
+const tick = (page: Page) =>
+	page.evaluate(() =>
+		(window as unknown as { __mockTick(): Promise<void> }).__mockTick(),
+	);
+const saves = async (page: Page) =>
+	(await mockCalls(page)).filter((c) => c.cmd === "save_room").length;
+
+test("added room: each game's logic loads, and a missing YAML can be chosen", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(
+		"/rooms/new?mockPlayers=300&mockLogic=needs_yaml&mockTicks=0",
+	);
+	// Slot 8's connection is refused.
+	await page.getByLabel("Server", { exact: true }).fill("localhost:38281");
+	await page.getByLabel("One of your slot names").fill("Gravi_Emerald");
+	await page.getByRole("button", { name: "Find players" }).click();
+	await expect(page.getByRole("columnheader", { name: "Logic" })).toHaveCount(
+		0,
+	);
+	const boxes = page.getByRole("checkbox");
+	await boxes.nth(1).check();
+	await boxes.nth(7).check();
+	await add(page).click();
+
+	const title = page.getByRole("heading", { level: 1 });
+	await expect(title).toHaveText("Room added");
+	await expect(title).toBeFocused();
+	await expect(page.locator("[aria-current=step]")).toHaveText(
+		"2Pick your games",
+	);
+	const rows = page.getByRole("table", { name: "Your games" }).getByRole("row");
+	const status = page.getByRole("status");
+	const open = page.getByRole("link", { name: "Open the room" });
+	// Yours only, and nothing left to change.
+	await expect(rows).toHaveCount(4);
+	await expect(boxes).toHaveCount(0);
+	await expect(page.getByRole("textbox")).toHaveCount(0);
+	await expect(page.getByRole("button", { name: "Back" })).toHaveCount(0);
+	await expect(rows.nth(1)).toContainText("Loading…");
+	await expect(rows.nth(2)).toContainText("Loading…");
+	await expect(rows.nth(3)).toContainText("Refused: InvalidSlot");
+	await expect(status).toContainText("You can open the room at any time.");
+	await expect(open).toBeVisible();
+
+	await tick(page);
+	await expect(rows.nth(1)).toContainText("This slot's YAML is needed");
+	await expect(rows.nth(2)).toContainText("Loading…");
+	await tick(page);
+	await expect(rows.nth(2)).toContainText("Ready");
+	await expect(status).toHaveText("Logic ready: 1 of 3.");
+
+	// A refused file says why; the right one loads the logic.
+	const choose = page.getByRole("button", { name: "Choose the YAML" });
+	await expect(choose).toHaveAccessibleDescription("Gravi_Emerald");
+	await choose.click();
+	await expect(page.getByRole("alert")).toContainText(
+		"This file has this slot's name, but for another game. Nothing has changed.",
+	);
+	await choose.click();
+	await expect(rows.nth(1)).toContainText("Loading…");
+	await expect(choose).toHaveCount(0);
+	expect(await page.evaluate(() => document.activeElement?.textContent)).toBe(
+		"Loading…",
+	);
+	await tick(page);
+	await expect(rows.nth(1)).toContainText("Ready");
+	await expect(status).toHaveText("Logic ready: 2 of 3.");
+
+	await open.click();
+	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	expect(await saves(page)).toBe(1);
+	expect(errors).toEqual([]);
+});
+
+test("added room: a missing set-up is said once, with the settings' link", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/rooms/new?mockLogic=not_set_up&mockTicks=0");
+	await pickGames(page, ["Gravi_Emerald", "Gravi_Zelda"]);
+	await add(page).click();
+	await tick(page);
+	await tick(page);
+	await expect(page.getByText("Logic isn't set up")).toHaveCount(2);
+	await expect(page.getByRole("alert")).toHaveCount(1);
+	await page.getByRole("link", { name: "Open the settings" }).click();
+	await expect(page).toHaveURL(/\/settings$/);
+	// Back opens the room: the form is over.
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(page).toHaveURL(/\/room\/room-\d+$/);
+	await expect(
+		page.getByRole("link", { name: "Gravi_Zelda" }).first(),
+	).toBeVisible();
+});
+
+test("added room: one save, whatever you do next", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockTicks=0");
+	const path = () => page.evaluate(() => location.pathname);
+	const rooms = page.getByRole("heading", { level: 1, name: "Rooms" });
+	const title = page.getByRole("heading", { level: 1 });
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await pickGames(page, ["Gravi_Emerald"]);
+	await add(page).dblclick();
+	await expect(title).toHaveText("Room added");
+	await page.keyboard.press("Enter");
+	expect(await path()).toBe("/rooms/new");
+	expect(await saves(page)).toBe(1);
+
+	// Left by Back, then Forward: the room, never the form.
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(rooms).toBeVisible();
+	await expect(page.getByRole("main").getByRole("listitem")).toHaveCount(2);
+	await page.keyboard.press("Alt+ArrowRight");
+	await expect.poll(path).toBe("/room/room-2");
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(rooms).toBeVisible();
+
+	// Opened, it takes the form's place in the history.
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await pickGames(page, ["Gravi_Emerald"]);
+	await page.getByLabel("Room name (optional)").press("Enter");
+	await openRoom(page);
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(rooms).toBeVisible();
+	expect(await saves(page)).toBe(2);
+
+	// Left for a game with Ctrl+K: Back gives the room, then the page before the form.
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await pickGames(page, ["Gravi_Emerald"]);
+	await add(page).click();
+	await expect(title).toHaveText("Room added");
+	await page.keyboard.press("Control+k");
+	await page.getByRole("combobox").fill("Gravi_Emerald");
+	await page
+		.getByRole("option", { name: /Gravi_Emerald/ })
+		.first()
+		.click();
+	await expect.poll(path).toBe("/room/room-4/slot/Gravi_Emerald");
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect.poll(path).toBe("/room/room-4");
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(rooms).toBeVisible();
+
+	// Another one from the finished page starts empty.
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await pickGames(page, ["Gravi_Emerald"]);
+	await add(page).click();
+	await expect(title).toHaveText("Room added");
+	await page.keyboard.press("Control+k");
+	await page.getByRole("combobox").fill("Add a room");
+	await page.keyboard.press("Enter");
+	await expect(title).toHaveText("Add a room");
+	await expect(page.getByLabel("Server", { exact: true })).toHaveValue("");
+	await pickGames(page, ["Gravi_Emerald"]);
+	await add(page).click();
+	await expect(title).toHaveText("Room added");
+	expect(await saves(page)).toBe(5);
+
+	await page.reload();
+	await expect.poll(path).toBe("/room/room-6");
+	expect(await saves(page)).toBe(0);
+	expect(errors).toEqual([]);
+});
+
+test("added room: leaving while it is saved keeps you where you went", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockTicks=0");
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await pickGames(page, ["Gravi_Emerald"]);
+	// The save answers only when told to.
+	await page.evaluate(() => {
+		const w = window as unknown as {
+			__TAURI_INTERNALS__: {
+				invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown>;
+			};
+			__save: () => void;
+		};
+		const { invoke } = w.__TAURI_INTERNALS__;
+		const told = new Promise<void>((resolve) => {
+			w.__save = resolve;
+		});
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			if (cmd === "save_room") await told;
+			return invoke(cmd, ...rest);
+		};
+	});
+	await add(page).dblclick();
+	await expect(page.getByRole("button", { name: "Saving…" })).toBeVisible();
+	await page.keyboard.press("Alt+ArrowLeft");
+	const items = page.getByRole("main").getByRole("listitem");
+	await expect(items).toHaveCount(1);
+	await page.evaluate(() => (window as unknown as { __save(): void }).__save());
+	await expect(items).toHaveCount(2);
+	expect(await page.evaluate(() => location.pathname)).toBe("/");
+	expect(await saves(page)).toBe(1);
+});
+
+test("added room: another room's logic is never shown", async ({ page }) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockTicks=0");
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await pickGames(page, ["Gravi_Emerald"]);
+	// Room 1, with the same games, is connected instead as soon as the new one is saved.
+	await page.evaluate(() => {
+		const w = window as unknown as {
+			__TAURI_INTERNALS__: {
+				invoke: (cmd: string, ...rest: unknown[]) => Promise<unknown>;
+			};
+		};
+		const { invoke } = w.__TAURI_INTERNALS__;
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const res = await invoke(cmd, ...rest);
+			if (cmd === "save_room") await invoke("activate_room", { id: "room-1" });
+			return res;
+		};
+	});
+	await add(page).click();
+	await expect(page.getByRole("status")).toHaveText(
+		"This room isn't connected",
+	);
+	await tick(page);
+	const row = page.getByRole("row", { name: /Gravi_Emerald/ });
+	await expect(row).toContainText("Not connected");
+	await openRoom(page);
+	await expect(
+		page.getByRole("heading", { name: "This room isn't connected" }),
+	).toBeVisible();
+});
+
+test("added room: a double click on Add doesn't also open the room", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	// With many games, both buttons are at the bottom of the window.
+	await page.setViewportSize({ width: 900, height: 600 });
+	await page.goto("/rooms/new?mockTicks=0");
+	await pickGames(page, ["Gravi_Emerald"]);
+	for (const box of await page.getByRole("checkbox").all()) await box.check();
+	const box = await add(page).boundingBox();
+	if (!box) throw new Error("no button");
+	await page.mouse.move(box.x + 20, box.y + 20);
+	await page.mouse.down();
+	await page.mouse.up();
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Room added",
+	);
+	const open = page.getByRole("link", { name: "Open the room" });
+	expect(await open.evaluate((el) => el.matches(":hover"))).toBe(true);
+	await page.mouse.down({ clickCount: 2 });
+	await page.mouse.up({ clickCount: 2 });
+	await expect(page).toHaveURL(/\/rooms\/new\?room=room-\d+$/);
+	await openRoom(page);
 });

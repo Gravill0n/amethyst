@@ -93,6 +93,8 @@ export type MockState = {
 	detail?: string | null;
 	/** `mockRetry=fail`: a retry ends in the same reason. */
 	retryFails?: boolean;
+	/** The slots of a room just added whose logic isn't loaded yet: one more is at each tick. */
+	adding?: string[];
 	/** Retried: the slots without logic load until the next tick. */
 	retrying?: boolean;
 	/** `mockGoalDone`: your first slot reached its goal. */
@@ -449,6 +451,7 @@ const SEED_CHAT: ChatLine[] = [
  * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
  * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
  * set_up_helper can't write.
+ * A room just added has no logic at first: one of your slots gets its own at each tick.
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -625,7 +628,9 @@ export function createMock(
 					? Math.min(max, missing.length, 5 + s.ticks)
 					: 3;
 		const logic: SlotLogic =
-			special === "Loading" || (special !== null && s.retrying)
+			special === "Loading" ||
+			(special !== null && s.retrying) ||
+			s.adding?.includes(name)
 				? { kind: "Loading" }
 				: special === null || special === "Stuck"
 					? { kind: "Ready", detail: { in_logic: inLogic, goal: !first } }
@@ -871,6 +876,7 @@ export function createMock(
 					team: input.team ?? 0,
 				});
 				s.active = id;
+				s.adding = input.my_slots;
 				restart();
 				return id;
 			}
@@ -984,6 +990,9 @@ export function createMock(
 		tick() {
 			s.ticks++;
 			endRetry();
+			// Never the slot whose connection is refused.
+			const loaded = s.adding?.find((n) => n !== NAMES[7]);
+			s.adding = s.adding?.filter((n) => n !== loaded);
 			const room = activeRoom();
 			if (room && s.banner !== "PasswordUnavailable") {
 				// Every third send is a self-find.

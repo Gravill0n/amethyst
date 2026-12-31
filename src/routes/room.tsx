@@ -182,7 +182,7 @@ function summary(o: Overview, now: number): string {
 		.join(" ");
 }
 
-const BANNER: Record<NonNullable<Overview["banner"]>, () => string> = {
+export const BANNER: Record<NonNullable<Overview["banner"]>, () => string> = {
 	PasswordRejected: m.overview_banner_password_rejected,
 	PasswordUnavailable: m.overview_banner_password_unavailable,
 	WebTrackerUnavailable: m.overview_banner_web_tracker_unavailable,
