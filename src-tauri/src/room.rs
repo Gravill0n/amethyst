@@ -17,8 +17,8 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, HintRow, Outgoing, Shared, SlotConfig, SlotStatus, TextLink,
-    hint_cost, jittered, now_ms, spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, HintRow, Outgoing, ReceivedItem, Shared, SlotConfig,
+    SlotStatus, TextLink, hint_cost, jittered, now_ms, spawn_slot,
 };
 use crate::helper::{Helper, Report, Why, YamlAnswer};
 use crate::logic::{LogicHandle, LogicId, Source};
@@ -133,6 +133,8 @@ pub enum RoomNotice {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Overview {
     pub room_id: RoomId,
+    /// The saved name.
+    pub room_name: String,
     /// The runner's id, new on every (re)start, 0 with none. Chat ids restart per runner.
     pub runner: u64,
     pub seed_name: String,
@@ -160,6 +162,8 @@ pub struct SlotRow {
     pub goal_status: Option<i64>,
     /// Unix ms of the slot's last item send (self-finds included), null until seen.
     pub last_sent: Option<u64>,
+    /// The newest item your slot received; null before any, and for the others' slots.
+    pub last_item: Option<ReceivedItem>,
     /// Your slots' logic; null for the others'.
     pub logic: Option<SlotLogic>,
     /// Your slots' hint points and what one hint costs; null for the others'.
@@ -266,9 +270,17 @@ pub struct MissingLocation {
     pub id: i64,
     pub name: String,
     /// Its region in the game's world; null when unknown.
-    pub region: Option<String>,
+    pub region: Option<Arc<str>>,
     /// Null unless the slot's logic is [`SlotLogic::Ready`].
     pub in_logic: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DoneLocation {
+    pub id: i64,
+    pub name: String,
+    /// See [`MissingLocation::region`].
+    pub region: Option<Arc<str>>,
 }
 
 /// One of your slots, for its page.
@@ -290,6 +302,10 @@ pub struct SlotDetail {
     pub items: Vec<ItemCount>,
     /// Missing locations sorted by name.
     pub missing: Vec<MissingLocation>,
+    /// Checked locations sorted by name. None of them is in `missing`.
+    pub done: Vec<DoneLocation>,
+    /// See [`SlotStatus::recent`].
+    pub recent: Vec<ReceivedItem>,
 }
 
 /// Connects once as `slot` (status-only), stops at `Connected` and closes.
@@ -363,6 +379,8 @@ pub struct RoomRunner {
     /// Unique per runner in this process (see [`Overview::runner`]).
     id: u64,
     room_id: RoomId,
+    /// As of the start: a rename, like every edit of the active room, starts a new runner.
+    room_name: String,
     seed_name: String,
     /// See [`Source::config_dir`].
     config_dir: PathBuf,
@@ -511,6 +529,7 @@ impl RoomRunner {
         RoomRunner {
             id: next_runner_id(),
             room_id: room.id.clone(),
+            room_name: room.name.clone(),
             seed_name: room.seed_name.clone(),
             config_dir: logic.config_dir,
             server: room.server.clone(),
@@ -721,6 +740,7 @@ impl RoomRunner {
                     total: st.total,
                     goal_status: st.goal_status,
                     last_sent: st.last_sent,
+                    last_item: st.recent.first().filter(|_| *mine).cloned(),
                     logic,
                 }
             })
@@ -741,6 +761,7 @@ impl RoomRunner {
         };
         Overview {
             room_id: self.room_id.clone(),
+            room_name: self.room_name.clone(),
             runner: self.id,
             seed_name: self.seed_name.clone(),
             banner,
@@ -855,17 +876,26 @@ impl RoomRunner {
             } => Some((in_logic, &world.regions)),
             _ => None,
         };
+        let region = |id: &i64| ready.and_then(|(_, regions)| regions.get(id).cloned());
         let mut missing: Vec<MissingLocation> = st
             .missing
             .iter()
             .map(|&id| MissingLocation {
                 id,
                 name: st.names.location_name(id),
-                region: ready.and_then(|(_, regions)| Some(regions.get(&id)?.to_string())),
+                region: region(&id),
                 in_logic: ready.map(|(in_logic, _)| in_logic.contains(&id)),
             })
             .collect();
         missing.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
+        let mut done: Vec<DoneLocation> = (st.done.iter())
+            .map(|&id| DoneLocation {
+                id,
+                name: st.names.location_name(id),
+                region: region(&id),
+            })
+            .collect();
+        done.sort_by(|a, b| (&a.name, a.id).cmp(&(&b.name, b.id)));
         Some(SlotDetail {
             name: name.to_owned(),
             game: slot.game.clone(),
@@ -885,6 +915,8 @@ impl RoomRunner {
                 .map(|(name, count)| ItemCount { name, count })
                 .collect(),
             missing,
+            done,
+            recent: st.recent,
         })
     }
 }
@@ -1337,6 +1369,7 @@ pub(crate) mod tests {
         let o = runner.snapshot();
         runner.stop();
         assert_eq!((o.room_id.as_str(), o.seed_name.as_str()), ("r1", "1"));
+        assert_eq!(o.room_name, "Weekly");
         assert_eq!(o.banner, Some(RoomBanner::PasswordRejected));
         let p1 = &o.slots[0];
         assert_eq!(
@@ -1344,9 +1377,17 @@ pub(crate) mod tests {
             ("P1", "Pokemon Emerald", true)
         );
         assert_eq!((p1.checked, p1.total, p1.goal_status), (2, 4, None));
+        let badge = ReceivedItem {
+            name: "Badge".into(),
+            sender: Some("P2".into()),
+            flags: 0,
+            time: None,
+        };
+        assert_eq!(p1.last_item, Some(badge));
         let p2 = &o.slots[1];
         assert!(!p2.mine);
         assert_eq!((p2.checked, p2.total), (2, 4));
+        assert_eq!(p2.last_item, None, "someone else's");
     }
 
     #[tokio::test]
@@ -1687,6 +1728,61 @@ pub(crate) mod tests {
         wait_until("no helper left", || log.processes().is_empty()).await;
     }
 
+    /// The helper isn't asked again for a check that gets done: its last report still has it.
+    #[tokio::test]
+    async fn a_check_is_never_both_missing_and_done() {
+        let log = Log::new("done");
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut room = room(&format!("ws://{}", listener.local_addr().unwrap()), &["P1"]);
+        room.slots.truncate(1);
+        let runner = RoomRunner::start(&room, "", &cache_dir("done"), fake_logic(&log));
+        let ids = |d: &SlotDetail| {
+            let mut missing: Vec<_> = d.missing.iter().map(|l| (l.id, l.in_logic)).collect();
+            missing.sort_unstable();
+            let mut done: Vec<_> = d.done.iter().map(|l| l.id).collect();
+            done.sort_unstable();
+            (done, missing)
+        };
+        // Every read on the way is checked.
+        let read = async |what: &str, ok: &dyn Fn(&SlotDetail) -> bool| {
+            wait_until(what, || {
+                let d = runner.slot_detail("P1").unwrap();
+                let (done, missing) = ids(&d);
+                assert!(missing.iter().all(|(id, _)| !done.contains(id)), "{d:?}");
+                ok(&d)
+            })
+            .await;
+            runner.slot_detail("P1").unwrap()
+        };
+        let in_logic = |n| move |d: &SlotDetail| matches!(d.logic, SlotLogic::Ready { in_logic, .. } if in_logic == n);
+        let mut ws = connect_p1(&listener, &[13, 13, 13, 13]).await;
+        let d = read("logic", &in_logic(2)).await;
+        let (yes, no) = (Some(true), Some(false));
+        assert_eq!(
+            ids(&d),
+            (vec![1, 2], vec![(3, yes), (4, yes), (5, no), (6, no)])
+        );
+
+        // A check in logic gets done: the logic is still the one from before.
+        send(
+            &mut ws,
+            json!([{"cmd": "RoomUpdate", "checked_locations": [3]}]),
+        )
+        .await;
+        let d = read("done", &|d| d.done.len() == 3).await;
+        assert_eq!(ids(&d), (vec![1, 2, 3], vec![(4, yes), (5, no), (6, no)]));
+        assert!(in_logic(1)(&d), "{:?}", d.logic);
+        let region = d.done.iter().find(|l| l.id == 3).unwrap().region.as_deref();
+        assert_eq!(region, Some("Town"));
+
+        // Then the next logic, which still has location 3.
+        send(&mut ws, json!([received(4, &[20])])).await;
+        let d = read("the next logic", &in_logic(2)).await;
+        assert_eq!(ids(&d), (vec![1, 2, 3], vec![(4, yes), (5, yes), (6, no)]));
+        assert_eq!(d.recent[0].name, "Badge");
+        assert!(d.recent[0].time.is_some());
+    }
+
     /// Each number in the YAML is one more location in logic.
     #[tokio::test]
     async fn another_yaml_gives_no_note_about_the_checks_it_changes() {
@@ -1932,6 +2028,17 @@ pub(crate) mod tests {
             in_logic,
         };
         assert_eq!(d.missing, [loc(4, "Cave", None), loc(3, "Route 103", None)]);
+        let done = |id, region: Option<&str>| DoneLocation {
+            id,
+            name: "Unknown".into(),
+            region: region.map(Into::into),
+        };
+        assert_eq!(d.done, [done(1, None), done(2, None)]);
+        let recent: Vec<_> = (d.recent.iter())
+            .map(|i| (i.name.as_str(), i.sender.as_deref(), i.time))
+            .collect();
+        let potion = ("Potion", Some("P2"), None);
+        assert_eq!(recent, [("Badge", Some("P2"), None), potion, potion]);
         assert_eq!(d.logic, NO_ARCHIPELAGO);
         assert!(!d.options_from_yaml && !d.uses_yaml);
         assert_eq!(runner.slot_detail("P2"), None, "status-only");
@@ -1960,6 +2067,7 @@ pub(crate) mod tests {
                 }
             ]
         );
+        assert_eq!(d.done, [done(1, Some("Town")), done(2, None)]);
         assert!(d.options_from_yaml, "this world can't restore them");
         assert!(d.uses_yaml);
         assert_eq!(
@@ -2581,6 +2689,12 @@ pub(crate) mod tests {
             total: 2,
             goal_status: Some(30),
             last_sent: Some(7),
+            last_item: Some(ReceivedItem {
+                name: "Potion".into(),
+                sender: Some("P2".into()),
+                flags: 1,
+                time: Some(8),
+            }),
             logic: Some(SlotLogic::Ready {
                 in_logic: 4,
                 goal: true,
@@ -2591,6 +2705,7 @@ pub(crate) mod tests {
         };
         let o = Overview {
             room_id: "r".into(),
+            room_name: "Weekly".into(),
             runner: 3,
             seed_name: "s".into(),
             banner: Some(RoomBanner::PasswordUnavailable),
@@ -2607,12 +2722,13 @@ pub(crate) mod tests {
         };
         assert_eq!(
             serde_json::to_value(&o).unwrap(),
-            json!({"room_id": "r", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
+            json!({"room_id": "r", "room_name": "Weekly", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
                 "notice": {"kind": "PortChanged", "detail": {"server": "h:2"}},
                 "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
+                "last_item": {"name": "Potion", "sender": "P2", "flags": 1, "time": 8},
                 "logic": {"kind": "Ready", "detail": {"in_logic": 4, "goal": true}},
                 "hint_points": 12, "hint_cost": 5, "stuck": false}],
                 "hints": [{"receiving": "P1", "finding": "P2", "item": "Hookshot",
@@ -2677,6 +2793,17 @@ pub(crate) mod tests {
                     in_logic: None,
                 },
             ],
+            done: vec![DoneLocation {
+                id: 5,
+                name: "Summit".into(),
+                region: Some("Mountain".into()),
+            }],
+            recent: vec![ReceivedItem {
+                name: "Potion".into(),
+                sender: None,
+                flags: 1,
+                time: Some(8),
+            }],
         };
         assert_eq!(
             serde_json::to_value(&detail).unwrap(),
@@ -2685,19 +2812,33 @@ pub(crate) mod tests {
                 "goal_status": 30, "options_from_yaml": true, "uses_yaml": true, "muted": true,
                 "items": [{"name": "Potion", "count": 2}],
                 "missing": [{"id": 3, "name": "Cave", "region": "Underground", "in_logic": true},
-                    {"id": 4, "name": "Route", "region": null, "in_logic": null}]})
+                    {"id": 4, "name": "Route", "region": null, "in_logic": null}],
+                "done": [{"id": 5, "name": "Summit", "region": "Mountain"}],
+                "recent": [{"name": "Potion", "sender": null, "flags": 1, "time": 8}]})
         );
         // Null, not omitted: a row of someone else's slot.
         let other = SlotRow {
+            last_item: None,
             logic: None,
             hint_points: None,
             hint_cost: None,
             ..o.slots[0].clone()
         };
         let v = serde_json::to_value(&other).unwrap();
-        for key in ["logic", "hint_points", "hint_cost"] {
+        for key in ["last_item", "logic", "hint_points", "hint_cost"] {
             assert_eq!(v[key], Value::Null, "{key}");
         }
+        // Null too: an item from the server itself, and one from before this connection.
+        let start = ReceivedItem {
+            name: "Potion".into(),
+            sender: None,
+            flags: 0,
+            time: None,
+        };
+        assert_eq!(
+            serde_json::to_value(start).unwrap(),
+            json!({"name": "Potion", "sender": null, "flags": 0, "time": null})
+        );
         assert_eq!(
             serde_json::to_value(ConnState::Reconnecting {
                 attempt: 1,

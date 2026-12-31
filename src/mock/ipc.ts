@@ -14,6 +14,7 @@ import {
 	type NotifyTypes,
 	type Overview,
 	type ProbeSlot,
+	type ReceivedItem,
 	type RoomEdit,
 	type RoomPage,
 	type RoomProbe,
@@ -84,14 +85,20 @@ export type MockState = {
 	runner: number;
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
+	/** Every item each slot received, newest first; absent in state saved before it existed. */
+	received?: Record<string, ReceivedItem[]>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
 	/** `mockDetail`: what goes with the reason in `logic`. */
 	detail?: string | null;
 	/** `mockRetry=fail`: a retry ends in the same reason. */
 	retryFails?: boolean;
+	/** The slots of a room just added whose logic isn't loaded yet: one more is at each tick. */
+	adding?: string[];
 	/** Retried: the slots without logic load until the next tick. */
 	retrying?: boolean;
+	/** `mockNeverConnected`: the state of your first slot, which has no data yet. */
+	neverConnected?: "Connecting" | "Refused";
 	/** `mockGoalDone`: your first slot reached its goal. */
 	goalDone?: boolean;
 	/** `mockYamlOptions`, or a YAML was chosen: your first slot uses one, also for its options. */
@@ -120,6 +127,10 @@ export type MockState = {
 	setup?: LogicSetup | null;
 	/** `mockSetup=error`: choose_archipelago and set_up_helper fail. */
 	setupError?: boolean;
+	/** `mockNames=long`. */
+	longNames?: boolean;
+	/** What probe_room finds beside SLOTS. */
+	morePlayers: ProbeSlot[];
 };
 
 const READY_SETUP: LogicSetup = {
@@ -129,21 +140,26 @@ const READY_SETUP: LogicSetup = {
 	worlds: "/home/player/.local/share/Archipelago/worlds",
 	helper: "Ready",
 	tracker: true,
+	apworlds: 28,
+	players: "/home/player/.local/share/Archipelago/Players",
+	yamls: 8,
 };
 const FOUND_SETUP: LogicSetup = {
 	...READY_SETUP,
 	chosen: false,
 	helper: "Missing",
 	tracker: false,
+	apworlds: 27,
+	yamls: 0,
 };
 /** By `mockSetup`, else by `mockLogic` for the reasons that Settings can fix. */
 const SETUPS: Record<string, LogicSetup | null> = {
 	none: null,
 	found: FOUND_SETUP,
 	outdated: { ...READY_SETUP, helper: "Outdated" },
-	no_tracker: { ...READY_SETUP, tracker: false },
+	no_tracker: { ...READY_SETUP, tracker: false, apworlds: 27 },
 	ready: READY_SETUP,
-	error: FOUND_SETUP,
+	error: { ...FOUND_SETUP, apworlds: null, yamls: null },
 	no_archipelago: null,
 	not_set_up: { ...FOUND_SETUP, tracker: true },
 };
@@ -190,19 +206,6 @@ const manyMissing = (regions: number) =>
 			region,
 		}));
 	}).flat();
-const ITEMS: Record<string, SlotDetail["items"]> = {
-	"Pokemon Emerald": [
-		{ name: "Acro Bike", count: 1 },
-		{ name: "Potion", count: 4 },
-		{ name: "Stone Badge", count: 1 },
-		{ name: "Surf", count: 1 },
-	],
-	"A Link to the Past": [
-		{ name: "Bow", count: 1 },
-		{ name: "Progressive Sword", count: 2 },
-		{ name: "Rupees (20)", count: 3 },
-	],
-};
 /** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
 const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
 const HINT_POINTS: Record<string, number> = {
@@ -291,6 +294,42 @@ const SEED_HINTS: HintRow[] = [
 	}),
 ];
 
+const long = (s: string) => `${s}${"LongUnbroken".repeat(5)}`;
+/** For `mockNames=long`: what the app gets in place of each of these, wherever it comes. */
+const LONG_NAMES: Record<string, string> = {
+	...Object.fromEntries(
+		[
+			"Gravi_Emerald",
+			"Ash",
+			"Kirby",
+			"Room 1",
+			"Pokemon Emerald",
+			"Surf",
+			"Mach Bike",
+			"Granite Cave",
+			"Granite Cave - Item 1",
+			"Granite Cave - Hidden Item 1",
+			"Route 119 - Hidden Item",
+			"Misery Mire",
+		].map((s) => [s, long(s)]),
+	),
+	Gravi_Zelda: "50%/?#<b>&x</b>",
+	"archipelago.gg:38280": `${long("archipelago")}.gg:38280`,
+	"archipelago.gg:38282": `${long("archipelago")}.gg:38282`,
+};
+const SHORT_NAMES = Object.fromEntries(
+	Object.entries(LONG_NAMES).map(([short, name]) => [name, short]),
+);
+/** `value` with every string that is in `names` replaced. */
+const rename = <T>(value: T, names: Record<string, string>): T =>
+	JSON.parse(JSON.stringify(value ?? null), (_, v) =>
+		typeof v === "string" && Object.hasOwn(names, v) ? names[v] : v,
+	);
+
+/** Like Rust's order. */
+const byName = (a: { name: string }, b: { name: string }) =>
+	a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+
 /** Like room.rs `is_stuck`. */
 const isStuck = (
 	logic: SlotLogic | null,
@@ -345,6 +384,32 @@ function itemSend(
 	};
 }
 
+/** Received before Amethyst connected, so without a time. */
+const received = (
+	name: string,
+	sender: string | null,
+	flags: number,
+): ReceivedItem => ({ name, sender, flags, time: null });
+const SEED_ITEMS: Record<string, ReceivedItem[]> = {
+	Gravi_Emerald: [
+		received("Surf", "Ash", 1),
+		received("Potion", "Gravi_Emerald", 0),
+		received("Stone Badge", "Misty", 1),
+		received("Potion", null, 0),
+		received("Acro Bike", "Ash", 2),
+		received("Potion", null, 0),
+		received("Potion", null, 0),
+	],
+	Gravi_Zelda: [
+		received("Bow", "Gravi_Zelda", 2),
+		received("Progressive Sword", "Gravi_Emerald", 1),
+		received("Rupees (20)", "Samus", 0),
+		received("Progressive Sword", "Link", 1),
+		received("Rupees (20)", null, 0),
+		received("Rupees (20)", null, 0),
+	],
+};
+
 /** One line of every kind the chat panel renders. */
 const SEED_CHAT: ChatLine[] = [
 	plain(
@@ -381,10 +446,15 @@ const SEED_CHAT: ChatLine[] = [
 
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
+ * `mockMine=<n>`: the first n slots are yours, up to 12 (by default 2).
  * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
  * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
+ * With `mockBanner=PasswordUnavailable`, activate_room can read the password again, unless
+ * `mockNoKeyring=1`.
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
- * update_room on the active room restarts it like Rust: a new `runner`, an empty chat, ids from 0.
+ * activate_room, save_room, and update_room on the active room, start the room like Rust: a new
+ * `runner`, an empty chat, ids from 0.
+ * `mockPlayers=<n>`: probe_room finds n more players.
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
@@ -392,6 +462,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
+ * `mockNeverConnected=Connecting|Refused`: your first slot hasn't connected since the room opened, so
+ * like Rust it has no checks, items, names, points or hints of its own, and its logic is Loading.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
  * Logic: your slots are Ready. Your first one's in_logic is 5 and grows with ticks, its goal out of
  * logic; the other's stays at 3, its goal in logic. Others' rows have none. `mockLogic=Loading`,
@@ -406,6 +478,8 @@ const SEED_CHAT: ChatLine[] = [
  * `ok`: your first slot uses it, and loads like after a retry if it had no logic; `cancel`; `gone`: the
  * room is no longer running; else the code of a refusal.
  * `mockRegions=<n>`: your slots' missing locations are in n regions, about 4 in each.
+ * Checks done: 0 for Gravi_Emerald, 7 and one more per tick for Gravi_Zelda. Yours at place n in the room
+ * (from 0) has 7n and n % 3 more per tick, taken from its missing locations until 6 are left.
  * Hints: SEED_HINTS about your slots (`mockHints=0`: none); Gravi_Emerald has 12 hint points and pays
  * 5 per hint, Gravi_Zelda 2 and 6. request_hint checks like Rust, then adds an unfound hint (Item:
  * received by the slot; Location: found by the slot there) and takes the cost.
@@ -418,8 +492,12 @@ const SEED_CHAT: ChatLine[] = [
  * `mockSetup=none|found|outdated|no_tracker|ready|error` (by default ready, or what `mockLogic` says is
  * missing; then only the helper is for `not_set_up`): the user's Archipelago.
  * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
- * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
- * set_up_helper can't write.
+ * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file,
+ * set_up_helper can't write and the two folders can't be read.
+ * A room just added has no logic at first: one of your slots gets its own at each tick.
+ * `mockNames=long`: the first room, its server, your first game, two other players, an item received, an
+ * item hinted, and a region have long names without a space, and your second player's has `/?#%` and HTML
+ * (LONG_NAMES).
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -438,7 +516,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			has_password: i % 2 === 0,
 			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
-			my_slots: MY_SLOTS,
+			my_slots: NAMES.slice(0, Number(params.get("mockMine")) || 2),
 			slots: SLOTS,
 			web_tracker: webTracker ? tracker : null,
 			team: 0,
@@ -447,6 +525,7 @@ export function seedMock(params: URLSearchParams): MockState {
 	const banner = params.get("mockBanner") as Overview["banner"];
 	const now = Date.now();
 	const logic = MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null;
+	const never = params.get("mockNeverConnected");
 	return {
 		rooms,
 		active: params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null,
@@ -467,9 +546,12 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
+		received: { ...SEED_ITEMS },
 		logic,
 		detail: params.get("mockDetail"),
 		retryFails: params.get("mockRetry") === "fail",
+		neverConnected:
+			never === "Connecting" || never === "Refused" ? never : undefined,
 		goalDone: params.get("mockGoalDone") === "1",
 		yamlOptions: params.get("mockYamlOptions") === "1",
 		yamls: (params.get("mockYaml") ?? "wrong_game,ok").split(","),
@@ -486,6 +568,15 @@ export function seedMock(params: URLSearchParams): MockState {
 				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
 			],
 		setupError: params.get("mockSetup") === "error",
+		longNames: params.get("mockNames") === "long",
+		morePlayers: Array.from(
+			{ length: Number(params.get("mockPlayers")) },
+			(_, i) => ({
+				slot: SLOTS.length + i + 1,
+				name: `Player_${i + 1}`,
+				game: GAMES[i % GAMES.length],
+			}),
+		),
 	};
 }
 
@@ -503,9 +594,15 @@ export function createMock(
 	const setup = () => (s.setup === undefined ? READY_SETUP : s.setup);
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
 
-	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0. */
+	/** Like a new Rust runner: a new id, an empty chat buffer whose ids start at 0, and the items
+	 * received so far without their times. */
 	function restart() {
 		s.runner++;
+		for (const [name, items] of Object.entries(s.received ?? {}))
+			s.received = {
+				...s.received,
+				[name]: items.map((it) => ({ ...it, time: null })),
+			};
 		s.chat = [];
 		s.chatNextId = 0;
 		emittedId = 0;
@@ -521,6 +618,10 @@ export function createMock(
 		s.chat.push({ id: s.chatNextId++, time: Date.now(), line });
 		if (s.chat.length > 500) s.chat.shift();
 	}
+
+	/** The state of a slot that never connected, else undefined. */
+	const never = (room: MockRoom, name: string) =>
+		name === room.my_slots[0] ? s.neverConnected : undefined;
 
 	const goalStatus = (i: number) =>
 		i === 7 ? null : i === 5 || (i === 0 && s.goalDone) ? 30 : 20;
@@ -562,15 +663,42 @@ export function createMock(
 		const i = room.slots.findIndex((x) => x.name === name);
 		if (i < 0 || !room.my_slots.includes(name)) return null;
 		const { game } = room.slots[i];
+		if (never(room, name))
+			return {
+				name,
+				game,
+				logic: { kind: "Loading" },
+				goal_status: null,
+				options_from_yaml: false,
+				uses_yaml: false,
+				muted: s.muted?.[name] ?? false,
+				items: [],
+				missing: [],
+				done: [],
+				recent: [],
+			};
 		const first = name === room.my_slots[0];
 		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
-		const missing = s.regions ? manyMissing(s.regions) : MISSING;
-		// Some never come into logic.
-		const max = missing.length - 6;
+		const left = s.regions ? manyMissing(s.regions) : MISSING;
+		// Some never come into logic, and are never done.
+		const max = left.length - 6;
+		const moved = Math.min(max, s.ticks * (i % 3));
+		const missing = left.slice(moved);
+		const done = Array.from({ length: i * 7 }, (_, n) => {
+			const { region } = left[n % left.length];
+			const name = `${region ?? "Sky Pillar"} - Hidden Item ${n + 1}`;
+			return { id: 100_000 + n, name, region };
+		}).concat(left.slice(0, moved));
 		const inLogic =
-			special === "Stuck" ? 0 : first ? Math.min(max, 5 + s.ticks) : 3;
+			special === "Stuck"
+				? 0
+				: first
+					? Math.min(max, missing.length, 5 + s.ticks)
+					: 3;
 		const logic: SlotLogic =
-			special === "Loading" || (special !== null && s.retrying)
+			special === "Loading" ||
+			(special !== null && s.retrying) ||
+			s.adding?.includes(name)
 				? { kind: "Loading" }
 				: special === null || special === "Stuck"
 					? { kind: "Ready", detail: { in_logic: inLogic, goal: !first } }
@@ -578,6 +706,9 @@ export function createMock(
 							kind: "Unavailable",
 							detail: { why: special, detail: s.detail || null },
 						};
+		const all = s.received?.[name] ?? [];
+		const counts = new Map<string, number>();
+		for (const it of all) counts.set(it.name, (counts.get(it.name) ?? 0) + 1);
 		return {
 			name,
 			game,
@@ -587,7 +718,7 @@ export function createMock(
 				first && logic.kind === "Ready" && s.yamlOptions === true,
 			uses_yaml: first && logic.kind !== "Loading" && s.yamlOptions === true,
 			muted: s.muted?.[name] ?? false,
-			items: ITEMS[game] ?? [],
+			items: [...counts].map(([name, count]) => ({ name, count })).sort(byName),
 			// Without a ready logic Rust knows no region.
 			missing: missing.map((x, j) => ({
 				...x,
@@ -595,6 +726,10 @@ export function createMock(
 					? { in_logic: j < inLogic }
 					: { in_logic: null, region: null }),
 			})),
+			done: done
+				.map((x) => (logic.kind === "Ready" ? x : { ...x, region: null }))
+				.sort(byName),
+			recent: all.slice(0, 5),
 		};
 	}
 
@@ -615,9 +750,12 @@ export function createMock(
 		const chat = chatSlot(room);
 		const unreadable = s.banner === "PasswordUnavailable";
 		const about = (h: HintRow) =>
-			room.my_slots.includes(h.receiving) || room.my_slots.includes(h.finding);
+			[h.receiving, h.finding].some(
+				(n) => room.my_slots.includes(n) && !never(room, n),
+			);
 		return {
 			room_id: room.id,
+			room_name: room.name,
 			runner: s.runner,
 			seed_name: room.seed_name,
 			banner: s.banner,
@@ -626,18 +764,24 @@ export function createMock(
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
 			slots: (unreadable ? [] : room.slots).map((slot, i): SlotRow => {
 				const mine = room.my_slots.includes(slot.name);
-				const total = 100 + i * 10;
-				const checked = Math.min(total, i * 7 + s.ticks * (i % 3));
+				const detail = slotDetail(room, slot.name);
+				const total = detail
+					? detail.done.length + detail.missing.length
+					: 100 + i * 10;
+				const checked =
+					detail?.done.length ?? Math.min(total, i * 7 + s.ticks * (i % 3));
 				const goal_status = goalStatus(i);
-				const logic = mine
-					? (slotDetail(room, slot.name)?.logic ?? null)
-					: null;
+				const logic = detail?.logic ?? null;
+				const off = never(room, slot.name);
 				return {
 					name: slot.name,
 					game: slot.game,
 					mine,
-					state:
-						s.chatDown && slot.name === chat
+					state: off
+						? off === "Refused"
+							? { kind: off, detail: ["InvalidSlot"] }
+							: { kind: off }
+						: s.chatDown && slot.name === chat
 							? {
 									kind: "Reconnecting",
 									detail: { attempt: 1, retry_at: now + 3000 },
@@ -654,11 +798,16 @@ export function createMock(
 										: { kind: "Connected" },
 					checked,
 					total,
-					goal_status,
+					goal_status: off ? null : goal_status,
 					last_sent: s.lastSent[slot.name] ?? null,
+					last_item: detail?.recent[0] ?? null,
 					logic,
-					hint_points: mine ? (s.hintPoints?.[slot.name] ?? 0) : null,
-					hint_cost: mine ? (HINT_COST[slot.name] ?? 1) : null,
+					hint_points: mine
+						? off
+							? 0
+							: (s.hintPoints?.[slot.name] ?? 0)
+						: null,
+					hint_cost: mine ? (off ? 0 : (HINT_COST[slot.name] ?? 1)) : null,
 					stuck: isStuck(logic, goal_status, checked, total),
 				};
 			}),
@@ -710,8 +859,18 @@ export function createMock(
 		return null;
 	}
 
+	/** `value` as the app gets it. */
+	const out = <T>(value: T) =>
+		s.longNames ? rename(value, LONG_NAMES) : value;
+
 	async function handle(cmd: string, args: unknown): Promise<unknown> {
 		calls.push({ cmd, args });
+		return out(
+			await answer(cmd, s.longNames ? rename(args, SHORT_NAMES) : args),
+		);
+	}
+
+	async function answer(cmd: string, args: unknown): Promise<unknown> {
 		const a = (args ?? {}) as Record<string, unknown>;
 		switch (cmd) {
 			case "list_rooms":
@@ -737,12 +896,14 @@ export function createMock(
 			case "probe_room": {
 				if (a.password === "wrong") throw { kind: "WrongPassword" };
 				if (a.slot === "nobody") throw { kind: "UnknownSlot" };
-				// Re-probing a saved room finds its own seed; slot `othseed` finds another one.
+				// Re-probing a saved room, or its address, finds its own seed; slot `othseed` finds another one.
 				// (Rust would probe with the saved password when none is typed; the mock keeps none.)
-				const room = s.rooms.find((r) => r.id === a.room_id);
+				const room = s.rooms.find(
+					(r) => r.id === a.room_id || r.server === a.server,
+				);
 				const seed_name =
 					a.slot === "othseed" ? "OTHER" : (room?.seed_name ?? PROBE.seed_name);
-				return { ...PROBE, seed_name };
+				return { ...PROBE, slots: [...SLOTS, ...s.morePlayers], seed_name };
 			}
 			case "get_room": {
 				const room = s.rooms.find((r) => r.id === a.id);
@@ -805,11 +966,15 @@ export function createMock(
 					team: input.team ?? 0,
 				});
 				s.active = id;
+				s.adding = input.my_slots;
+				restart();
 				return id;
 			}
 			case "activate_room":
 				if (!s.rooms.some((r) => r.id === a.id)) throw `unknown room ${a.id}`; // a plain string, like Rust's
 				s.active = a.id as string;
+				if (!s.noKeyring && s.banner === "PasswordUnavailable") s.banner = null;
+				restart();
 				return null;
 			case "disconnect_room":
 				s.active = null;
@@ -834,7 +999,7 @@ export function createMock(
 				// `\p{Cc}` is what Rust `char::is_control` tests.
 				if (!t || /\p{Cc}/u.test(t) || [...t].length > 2000) throw "Invalid";
 				const slot = chatSlot(room);
-				if (!slot || s.chatDown) throw "NotConnected";
+				if (!slot || s.chatDown || never(room, slot)) throw "NotConnected";
 				addChat(plain("Chat", `${slot}: ${t}`));
 				if (t.startsWith("!"))
 					addChat(plain("CommandResult", `Mock reply to ${t}`));
@@ -844,6 +1009,7 @@ export function createMock(
 				const room = activeRoom();
 				const slot = room?.slots.find((x) => x.name === a.name);
 				if (!room || !slot || !room.my_slots.includes(slot.name)) return null;
+				if (never(room, slot.name)) return { items: [], locations: [] };
 				return HINT_NAMES[slot.game] ?? { items: [], locations: [] };
 			}
 			case "request_hint":
@@ -910,11 +1076,14 @@ export function createMock(
 	return {
 		calls,
 		handle,
-		overview,
-		/** Advances the counts, adds one ItemSend and returns the active room's overview. */
+		overview: () => out(overview()),
+		/** Advances the counts, sends one item and returns the active room's overview. */
 		tick() {
 			s.ticks++;
 			endRetry();
+			// Never the slot whose connection is refused.
+			const loaded = s.adding?.find((n) => n !== NAMES[7]);
+			s.adding = s.adding?.filter((n) => n !== loaded);
 			const room = activeRoom();
 			if (room && s.banner !== "PasswordUnavailable") {
 				// Every third send is a self-find.
@@ -924,21 +1093,35 @@ export function createMock(
 						? from
 						: room.slots[(s.ticks + 1) % room.slots.length].name;
 				addChat(itemSend(from, to, "Rupee", 0, `Check ${s.ticks}`));
-				s.lastSent[from] = Date.now();
+				const time = Date.now();
+				s.lastSent[from] = time;
+				s.received = {
+					...s.received,
+					[to]: [
+						{ name: "Rupee", sender: from, flags: 0, time },
+						...(s.received?.[to] ?? []),
+					],
+				};
 			}
-			return overview();
+			return out(overview());
 		},
 		/** Emits the chat lines added since the last emit, like Rust's `chat` event. */
 		async emitChat() {
 			const lines = s.active ? s.chat.filter((e) => e.id >= emittedId) : [];
 			emittedId = s.chatNextId;
-			if (lines.length) await emit("chat", { runner: s.runner, lines });
+			if (lines.length)
+				await emit("chat", { runner: s.runner, lines: out(lines) });
 		},
 		restart,
 		/** The user installs Universal Tracker. */
 		installTracker() {
 			const now = setup();
-			if (now) s.setup = { ...now, tracker: true };
+			if (now)
+				s.setup = {
+					...now,
+					tracker: true,
+					apworlds: (now.apworlds ?? 0) + 1,
+				};
 		},
 		async emitTick() {
 			const o = this.tick();
@@ -986,7 +1169,9 @@ export function installMockIpc() {
 			try {
 				const res = await mock.handle(cmd, args);
 				if (cmd === "send_chat") void mock.emitChat();
-				if (LOADS_LOGIC.includes(cmd)) void emit("overview", mock.overview());
+				// Like Rust: no event without a room.
+				const o = LOADS_LOGIC.includes(cmd) && mock.overview();
+				if (o) void emit("overview", o);
 				return res;
 			} finally {
 				try {

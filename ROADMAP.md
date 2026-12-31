@@ -4,7 +4,7 @@ One desktop window that tracks all your slots in an Archipelago multiworld:
 live status, inventory, hints, and **in-logic locations computed by each game's own apworld**.
 
 M0 to M5 built the proof of concept on PopTracker packs. M6 to M8 rework it: see [docs/v2-design.md](docs/v2-design.md).
-Rows marked *(M7)* or *(M8)* are decided but not built yet.
+Rows marked *(M8)* are decided but not built yet.
 
 ## Decisions so far
 
@@ -33,9 +33,9 @@ Rows marked *(M7)* or *(M8)* are decided but not built yet.
 | In logic | Missing locations the apworld can reach with the items received. No sequence-break or glitched levels | One clear meaning on every page |
 | Checks list | Grouped by apworld region, the same page for every game. No maps, no manual clicks | One screen to maintain; works without a pack |
 | Archipelago setup | Found automatically or chosen in Settings. A "Set up" click copies one helper file into its worlds folder | Archipelago only loads worlds from there; nothing is written without a click |
-| Look | *(M7)* Dark theme only, sidebar with your games, designed for a full window on a second screen | A white window is tiring beside a game |
-| Navigation | *(M7)* Back and forward with Alt+Left / Alt+Right, Ctrl+K to go anywhere, one shortcut list | Usable without the mouse |
-| Chat | *(M7)* Visible on every page of a connected room. *(M8)* On a game page: that slot's lines plus player messages, sent as that slot | Hints and items of the game you are playing |
+| Look | Dark theme only, sidebar with your games, designed for a full window on a second screen | A white window is tiring beside a game |
+| Navigation | Back and forward with Alt+Left / Alt+Right, Ctrl+K to go anywhere, one shortcut list | Usable without the mouse |
+| Chat | Visible on every page of a connected room. *(M8)* On a game page: that slot's lines plus player messages, sent as that slot | Hints and items of the game you are playing |
 | Audience | Public release (M9): cross-platform builds, user docs | |
 
 ## Scope boundaries
@@ -174,6 +174,8 @@ Spec: [docs/v2-design.md § Apworld logic](docs/v2-design.md#apworld-logic-m6). 
   false notification; no PopTracker code, Lua dependency or pack fixture is left.
 
 ### M7 — New screens
+**Status:** built (2026-12-31, branch feat/m7-new-screens) — "Done when" met on simulated data and in the real app, see docs/m7-report.md. Pending: a human pass on a live room and on the user's own desktop, and Windows (with M9's installer).
+
 Spec: [docs/v2-design.md § Screens](docs/v2-design.md#screens-m7).
 
 - Dark theme, fonts and shared parts; sidebar, top bar and room chat on every page of a connected room. The bell and
@@ -191,6 +193,7 @@ Spec: [docs/v2-design.md § Chat and notifications](docs/v2-design.md#chat-and-n
 - Text on all your connections, without duplicate lines; chat filtered by game and sent as that slot.
 - Notification history, notification center with unread count, pop-ups.
 - System notifications behind a switch, off by default.
+- A password that stays in the keyring after a save or a delete is told there, also when you have left the page.
 - **Done when:** on a local copy of the multiworld, a line sent to everyone shows once; `!hint` sent from a game page
   spends that slot's points and shows its answer; the game's chat shows only its lines and player messages; a release
   gives one notification per slot of yours in the app and none from the system; with the switch on, the system shows

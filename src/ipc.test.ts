@@ -69,6 +69,7 @@ const row = {
 	total: 2,
 	goal_status: 30,
 	last_sent: 7,
+	last_item: { name: "Potion", sender: "P2", flags: 1, time: 8 },
 	logic: { kind: "Ready", detail: { in_logic: 4, goal: true } },
 	hint_points: 12,
 	hint_cost: 5,
@@ -89,6 +90,7 @@ test("schemas accept the Rust serde shapes", () => {
 	// Same JSON as room.rs `ipc_shapes_are_snake_case_with_tagged_enums`.
 	const o = Overview.parse({
 		room_id: "r",
+		room_name: "Weekly",
 		runner: 3,
 		seed_name: "s",
 		banner: "PasswordUnavailable",
@@ -99,10 +101,13 @@ test("schemas accept the Rust serde shapes", () => {
 	});
 	expect(o.slots[0]).toEqual(row);
 	expect(o.hints).toEqual([hint]);
-	// Others' rows: no points, no cost.
-	expect(
-		SlotRow.parse({ ...row, hint_points: null, hint_cost: null }).hint_cost,
-	).toBeNull();
+	expect(o.room_name).toBe("Weekly");
+	// Others' rows: no item, no points, no cost.
+	const other = { last_item: null, hint_points: null, hint_cost: null };
+	expect(SlotRow.parse({ ...row, ...other })).toMatchObject(other);
+	// From the server itself, before this connection.
+	const start = { name: "Potion", sender: null, flags: 0, time: null };
+	expect(SlotRow.parse({ ...row, last_item: start }).last_item).toEqual(start);
 	expect(HintRow.safeParse({ ...hint, found: undefined }).success).toBe(false);
 	// Same JSON as room.rs `hint_requests_go_on_the_requesting_slots_own_connection`.
 	expect(
@@ -201,12 +206,16 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 			{ id: 3, name: "Cave", region: "Underground", in_logic: true },
 			{ id: 4, name: "Route", region: null, in_logic: null },
 		],
+		done: [{ id: 5, name: "Summit", region: "Mountain" }],
+		recent: [{ name: "Potion", sender: null, flags: 1, time: 8 }],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
 	const { goal_status: _g, ...noGoal } = detail;
 	const { options_from_yaml: _o, ...noOptions } = detail;
 	const { uses_yaml: _y, ...noYaml } = detail;
-	for (const wrong of [noGoal, noOptions, noYaml])
+	const { done: _d, ...noDone } = detail;
+	const { recent: _r, ...noRecent } = detail;
+	for (const wrong of [noGoal, noOptions, noYaml, noDone, noRecent])
 		expect(SlotDetail.safeParse(wrong).success).toBe(false);
 });
 
@@ -274,6 +283,65 @@ test("mock logic: your slots are Ready, the first one's grows with ticks, others
 	expect(await mock.handle("get_slot", { name: "Ash" })).toBeNull();
 	await mock.handle("disconnect_room", {});
 	expect(await mock.handle("get_slot", { name: "Gravi_Emerald" })).toBeNull();
+});
+
+test("mock: a check that gets done moves from missing to done, like the overview's count", async () => {
+	const { mock, slot } = await mockLogic("");
+	const read = async (name = "Gravi_Zelda") => {
+		const { missing, done } = await slot(name);
+		const o = Overview.parse(mock.overview());
+		const row = o.slots.find((r) => r.name === name);
+		expect(done).toHaveLength(row?.checked ?? -1);
+		expect(done.length + missing.length).toBe(row?.total);
+		const ids = [...missing, ...done].map((x) => x.id);
+		expect(new Set(ids).size).toBe(ids.length);
+		const names = done.map((x) => x.name);
+		expect(names).toEqual([...names].sort());
+		return { missing, done };
+	};
+	expect((await read("Gravi_Emerald")).done).toEqual([]);
+	const before = await read();
+	expect(before.done).toHaveLength(7);
+	expect(before.done.every((x) => x.region)).toBe(true);
+	mock.tick();
+	const after = await read();
+	const { in_logic, ...moved } = before.missing[0];
+	expect(in_logic).toBe(true);
+	expect(after.missing.map((x) => x.id)).toEqual(
+		before.missing.slice(1).map((x) => x.id),
+	);
+	expect(after.done).toHaveLength(8);
+	expect(after.done).toContainEqual(moved);
+
+	// Some are never done.
+	for (let i = 0; i < 40; i++) mock.tick();
+	expect((await read()).missing).toHaveLength(6);
+
+	// Without a ready logic Rust knows no region.
+	const none = await mockLogic("mockLogic=stopped");
+	const { done } = await none.slot("Gravi_Zelda");
+	expect(done).toHaveLength(7);
+	expect(done.every((x) => x.region === null)).toBe(true);
+});
+
+test("mock: the 5 newest items, the first being the overview's, are among all of them", async () => {
+	const { mock, slot } = await mockLogic("");
+	const total = (items: SlotDetail["items"]) =>
+		items.reduce((n, x) => n + x.count, 0);
+	const before = await slot("Gravi_Emerald");
+	expect(before.recent).toHaveLength(5);
+	expect(before.recent.some((x) => x.sender === null)).toBe(true);
+	// The 11th send is the first to Gravi_Emerald.
+	for (let i = 0; i < 11; i++) mock.tick();
+	const { recent, items } = await slot("Gravi_Emerald");
+	expect(recent[0]).toMatchObject({ name: "Rupee", sender: "Lucas" });
+	expect(recent[0].time).toBeGreaterThan(0);
+	expect(recent.slice(1)).toEqual(before.recent.slice(0, 4));
+	expect(total(items)).toBe(total(before.items) + 1);
+	expect(Overview.parse(mock.overview()).slots[0].last_item).toEqual(recent[0]);
+	const names = items.map((x) => x.name);
+	expect(names).toEqual([...names].sort());
+	for (const x of recent) expect(names).toContain(x.name);
 });
 
 test("mockLogic=Loading or a reason: your first slot only, or all yours if the helper can't run", async () => {
@@ -448,6 +516,36 @@ test("mock chat covers every kind and parses", async () => {
 		expect(sender.last_sent).not.toBeNull();
 	}
 	expect(Overview.parse(mock.tick()).chat_slot).toBe("Gravi_Emerald");
+});
+
+test("mock names the room and gives your slots' newest item like Rust", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const read = () => Overview.parse(mock.overview());
+	const items = () =>
+		Object.fromEntries(read().slots.map((r) => [r.name, r.last_item]));
+	expect(read().room_name).toBe("Room 1");
+	expect(items()).toMatchObject({
+		Gravi_Emerald: { name: "Surf", sender: "Ash", time: null },
+		Gravi_Zelda: { name: "Bow", sender: "Gravi_Zelda", time: null },
+		Ash: null,
+	});
+
+	// The 12th send goes from the first slot to itself, the 13th from the second to the third.
+	for (let i = 0; i < 12; i++) mock.tick();
+	const got = items().Gravi_Emerald;
+	expect(got).toMatchObject({ name: "Rupee", sender: "Gravi_Emerald" });
+	expect(got?.time).toBeGreaterThan(0);
+	mock.tick();
+	expect(items()).toMatchObject({ Gravi_Emerald: got, Ash: null });
+
+	// A rename restarts the active room: the item is a replayed one then.
+	const { id: _, ...room } = RoomEdit.parse(
+		await mock.handle("get_room", { id: "room-1" }),
+	);
+	const input = { ...room, name: "Friday", password: { kind: "Keep" } };
+	await mock.handle("update_room", { id: "room-1", input });
+	expect(read().room_name).toBe("Friday");
+	expect(items().Gravi_Emerald).toEqual({ ...got, time: null });
 });
 
 test("mock send_chat echoes, answers commands and validates like Rust", async () => {
@@ -780,7 +878,7 @@ test("wrappers call the documented commands", async () => {
 	});
 	expect(saved.ok).toBe(true);
 	await deleteRoom("room-1");
-	expect((await getChat()).length).toBeGreaterThan(0); // the saved room is active
+	expect(await getChat()).toEqual([]); // the saved room is connected: a new chat
 	// It was saved with no slots, so it has no chat slot.
 	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
 	expect(await resolveRoomPage("https://h/room/x")).toMatchObject({ ok: true });
@@ -1231,6 +1329,9 @@ test("logic setup schemas accept the Rust serde shapes, and nothing else", () =>
 		worlds: "/home/p/.local/share/Archipelago/worlds",
 		helper: "Missing",
 		tracker: false,
+		apworlds: 28,
+		players: "/home/p/.local/share/Archipelago/Players",
+		yamls: null,
 	};
 	for (const helper of ["Missing", "Outdated", "Ready"])
 		expect(LogicSetup.parse({ ...setup, helper })).toEqual({

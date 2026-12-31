@@ -1,10 +1,6 @@
-import {
-	getRouteApi,
-	useCanGoBack,
-	useNavigate,
-	useRouter,
-} from "@tanstack/react-router";
-import { useId, useRef, useState } from "react";
+import { getRouteApi } from "@tanstack/react-router";
+import { Check, TriangleAlert } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import {
 	chooseArchipelago,
 	getLogicSetup,
@@ -14,7 +10,11 @@ import {
 	retryLogic,
 	setUpHelper,
 } from "../ipc.ts";
+import { NotifySwitches } from "../NotifySwitches.tsx";
 import { m } from "../paraglide/messages.js";
+import { getLocale, locales, setLocale } from "../paraglide/runtime.js";
+import { openShortcuts } from "../shell/ShortcutsDialog.tsx";
+import { PageHeader } from "../ui.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/settings");
@@ -45,53 +45,54 @@ function statusText(setup: LogicSetup | null): string {
 		: m.settings_logic_no_tracker();
 }
 
+const needsSetUp = (setup: LogicSetup | null) =>
+	!!setup && !(setup.chosen && setup.helper === "Ready");
+
 export function SettingsPage() {
-	const router = useRouter();
-	const navigate = useNavigate();
-	const canGoBack = useCanGoBack();
 	return (
-		<main className="mx-auto max-w-3xl space-y-4 p-4">
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<h2 className="text-xl font-semibold">{m.settings_heading()}</h2>
-				<button
-					type="button"
-					onClick={() =>
-						canGoBack ? router.history.back() : navigate({ to: "/" })
-					}
-					className="text-sm underline"
-				>
-					{m.setup_back()}
-				</button>
+		<main className="max-w-5xl space-y-4.5 p-4 leading-5.5">
+			<PageHeader title={m.settings_heading()} />
+			<div className="max-w-205 space-y-6">
+				<LogicSettings />
+				<NotifySwitches loaded={route.useLoaderData().notify} />
+				<GeneralSettings />
 			</div>
-			<LogicSettings />
 		</main>
 	);
 }
 
 function LogicSettings() {
 	const ids = useId();
-	const loaded = route.useLoaderData();
+	const loaded = route.useLoaderData().setup;
 	const [setup, setSetup] = useState(loaded);
 	const [error, setError] = useState<string | null>(null);
 	const [pending, setPending] = useState(false);
 	const status = useRef<HTMLParagraphElement>(null);
+	const alert = useRef<HTMLDivElement>(null);
 
-	/** One at a time. The buttons are never `disabled`, which would drop the keyboard focus. */
+	// In a small window the button that failed can be far below it.
+	useEffect(() => {
+		if (error) alert.current?.scrollIntoView({ block: "nearest" });
+	}, [error]);
+
+	/** One at a time; gives what is then shown. The buttons are never `disabled`, which would drop the
+	 * keyboard focus. */
 	async function run(
 		action: () => Promise<Result<LogicSetup | null, LogicSetupError>>,
-	): Promise<boolean> {
-		if (pending) return false;
+	): Promise<LogicSetup | null> {
+		if (pending) return setup;
 		setPending(true);
 		setError(null);
 		try {
 			const res = await action();
 			if (!res.ok) setError(errorText(res.error));
 			// A failed set-up may have changed something, or found that something had.
-			setSetup(res.ok ? res.value : await getLogicSetup());
-			return res.ok;
+			const now = res.ok ? res.value : await getLogicSetup();
+			setSetup(now);
+			return now;
 		} catch {
 			setError(m.setup_error_unexpected());
-			return false;
+			return setup;
 		} finally {
 			setPending(false);
 		}
@@ -99,97 +100,38 @@ function LogicSettings() {
 
 	async function onSetUp(path: string) {
 		// The button just used is gone.
-		if (await run(() => setUpHelper(path))) status.current?.focus();
+		if (!needsSetUp(await run(() => setUpHelper(path))))
+			status.current?.focus();
 	}
 
-	const busy = {
-		type: "button" as const,
-		"aria-disabled": pending,
-		className: `${secondary} aria-disabled:opacity-50`,
-	};
+	const busy = { type: "button" as const, "aria-disabled": pending };
 	const outdated = setup?.helper === "Outdated";
 	const folder = setup && (
 		<p>
-			{m.settings_worlds_folder()}{" "}
-			<code className="wrap-anywhere">{setup.worlds}</code>
+			{m.settings_worlds_folder()} <Path>{setup.worlds}</Path>
 		</p>
 	);
 
 	return (
 		<section aria-labelledby={`${ids}-logic`} className="space-y-3">
-			<h3 id={`${ids}-logic`} className="text-lg font-semibold">
-				{m.settings_logic_heading()}
-			</h3>
-			<p className="text-sm text-neutral-600">{m.settings_logic_intro()}</p>
-			<p ref={status} role="status" tabIndex={-1} className="font-medium">
-				{statusText(setup)}
-			</p>
-			{setup && (
-				<ul className="divide-y divide-neutral-200 rounded border border-neutral-200 text-sm">
-					<li aria-label={m.settings_archipelago()} className="space-y-1 p-3">
-						<h4 className="text-base font-medium">
-							{m.settings_archipelago()}
-						</h4>
-						<p>
-							<code className="wrap-anywhere">{setup.path}</code>
-						</p>
-						{setup.version && (
-							<p className="text-neutral-600">
-								{m.settings_archipelago_version({ version: setup.version })}
-							</p>
-						)}
-						{!setup.chosen && (
-							<p className="text-neutral-600">
-								{m.settings_archipelago_found()}
-							</p>
-						)}
-					</li>
-					<li aria-label={m.settings_helper()} className="space-y-2 p-3">
-						<Title
-							text={m.settings_helper()}
-							state={outdated ? "outdated" : setup.helper === "Ready"}
-						/>
-						{!(setup.chosen && setup.helper === "Ready") && (
-							<>
-								<div id={`${ids}-help`} className="space-y-1 text-neutral-600">
-									<p>
-										{outdated
-											? m.settings_update_help()
-											: m.settings_set_up_help()}
-									</p>
-									{folder}
-								</div>
-								<button
-									{...busy}
-									aria-describedby={`${ids}-help`}
-									onClick={() => onSetUp(setup.path)}
-									className={`${primary} aria-disabled:opacity-50`}
-								>
-									{outdated ? m.settings_update() : m.settings_set_up()}
-								</button>
-							</>
-						)}
-					</li>
-					<li aria-label={m.settings_tracker()} className="space-y-2 p-3">
-						<Title text={m.settings_tracker()} state={setup.tracker} />
-						{!setup.tracker && (
-							<div className="space-y-1 text-neutral-600">
-								<p>{m.settings_tracker_help()}</p>
-								{folder}
-							</div>
-						)}
-					</li>
-				</ul>
-			)}
-			<div className="wrap-anywhere">
-				<Alert text={error} />
+			<div>
+				<h2 id={`${ids}-logic`} className="text-lg leading-6.5">
+					{m.settings_logic_heading()}
+				</h2>
+				<p className="text-sm text-dim">{m.settings_logic_intro()}</p>
 			</div>
-			<div className="flex flex-wrap gap-2">
-				<button {...busy} onClick={() => run(chooseArchipelago)}>
-					{m.settings_choose()}
-				</button>
+			<div className="flex flex-wrap items-center justify-between gap-x-5 gap-y-2">
+				<p
+					ref={status}
+					role="status"
+					tabIndex={-1}
+					className="min-w-0 flex-1 basis-60 font-semibold"
+				>
+					{statusText(setup)}
+				</p>
 				<button
 					{...busy}
+					className={`${secondary} aria-disabled:opacity-50`}
 					onClick={() =>
 						run(async () => {
 							const value = await getLogicSetup();
@@ -202,24 +144,238 @@ function LogicSettings() {
 					{m.settings_check_again()}
 				</button>
 			</div>
+			<div ref={alert} className="scroll-my-4 wrap-anywhere">
+				<Alert text={error} />
+			</div>
+			<ul className="border-t border-raised">
+				<Row
+					title={m.settings_archipelago()}
+					state={
+						!setup ? (
+							<State tone="warn">{m.settings_state_not_found()}</State>
+						) : (
+							setup.version && (
+								<State tone={setup.chosen ? "ok" : "dim"}>
+									{m.settings_archipelago_version({ version: setup.version })}
+								</State>
+							)
+						)
+					}
+					action={
+						// Always here, so that it keeps the focus.
+						<button
+							{...busy}
+							className={`${secondary} aria-disabled:opacity-50`}
+							aria-label={
+								setup?.chosen ? m.settings_change_archipelago() : undefined
+							}
+							onClick={() => run(chooseArchipelago)}
+						>
+							{setup?.chosen ? m.settings_change() : m.settings_choose()}
+						</button>
+					}
+				>
+					{setup && <Path>{setup.path}</Path>}
+					{setup && !setup.chosen && <p>{m.settings_archipelago_found()}</p>}
+				</Row>
+				{setup && (
+					<>
+						<Row
+							title={m.settings_helper()}
+							state={
+								outdated ? (
+									<State tone="warn">{m.settings_state_outdated()}</State>
+								) : (
+									<Installed yes={setup.helper === "Ready"} />
+								)
+							}
+							action={
+								needsSetUp(setup) && (
+									<button
+										{...busy}
+										className={`${primary} aria-disabled:opacity-50`}
+										aria-describedby={`${ids}-help`}
+										onClick={() => onSetUp(setup.path)}
+									>
+										{outdated ? m.settings_update() : m.settings_set_up()}
+									</button>
+								)
+							}
+						>
+							{needsSetUp(setup) && (
+								<div id={`${ids}-help`} className="space-y-1">
+									<p>
+										{outdated
+											? m.settings_update_help()
+											: m.settings_set_up_help()}
+									</p>
+									{folder}
+								</div>
+							)}
+						</Row>
+						<Row
+							title={m.settings_tracker()}
+							state={<Installed yes={setup.tracker} />}
+						>
+							{!setup.tracker && (
+								<>
+									<p>{m.settings_tracker_help()}</p>
+									{folder}
+								</>
+							)}
+						</Row>
+						<FolderRow
+							title={m.settings_apworlds()}
+							path={setup.worlds}
+							files={setup.apworlds}
+						/>
+						<FolderRow
+							title={m.settings_yamls()}
+							path={setup.players}
+							files={setup.yamls}
+						>
+							<p>{m.settings_yamls_help()}</p>
+						</FolderRow>
+					</>
+				)}
+			</ul>
 		</section>
 	);
 }
 
-/** A row's heading, and whether its file is installed. */
-function Title({ text, state }: { text: string; state: boolean | "outdated" }) {
+const LANGUAGES = { en: "English", fr: "Français" };
+/** Set while the page reloads in another language: the select then takes the focus back. */
+const CHANGED = "language-changed";
+
+function GeneralSettings() {
+	const ids = useId();
+	const language = useRef<HTMLSelectElement>(null);
+	useEffect(() => {
+		if (!sessionStorage.getItem(CHANGED)) return;
+		sessionStorage.removeItem(CHANGED);
+		language.current?.focus({ preventScroll: true });
+	}, []);
+
 	return (
-		<h4 className="flex flex-wrap items-center gap-2 text-base font-medium">
-			{text}
-			<span
-				className={`rounded px-1.5 text-xs ${state === true ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}
-			>
-				{state === "outdated"
-					? m.settings_state_outdated()
-					: state
-						? m.settings_state_installed()
-						: m.settings_state_missing()}
-			</span>
-		</h4>
+		<section aria-labelledby={`${ids}-title`}>
+			<h2 id={`${ids}-title`} className="text-lg leading-6.5">
+				{m.settings_general_heading()}
+			</h2>
+			<ul>
+				<Row
+					title={m.language_label()}
+					action={
+						<select
+							ref={language}
+							aria-label={m.language_label()}
+							aria-describedby={`${ids}-language`}
+							value={getLocale()}
+							onChange={(e) => {
+								sessionStorage.setItem(CHANGED, "1");
+								// Saves the choice and reloads the page, which tells Rust (main.tsx).
+								setLocale(e.target.value as keyof typeof LANGUAGES);
+							}}
+							className="h-11 min-w-37.5 rounded-lg border border-line px-3"
+						>
+							{locales.map((l) => (
+								<option key={l} value={l} lang={l}>
+									{LANGUAGES[l]}
+								</option>
+							))}
+						</select>
+					}
+				>
+					<p id={`${ids}-language`}>{m.settings_language_help()}</p>
+				</Row>
+				<Row
+					title={m.shortcuts_heading()}
+					action={
+						<button
+							type="button"
+							aria-haspopup="dialog"
+							onClick={openShortcuts}
+							className={secondary}
+						>
+							{m.settings_shortcuts_show()}
+						</button>
+					}
+				>
+					<p>{m.settings_shortcuts_help()}</p>
+				</Row>
+			</ul>
+		</section>
 	);
 }
+
+/** A setting: what it is, its state and its button, which go under the text in a tight column. */
+function Row(props: {
+	title: string;
+	state?: ReactNode;
+	action?: ReactNode;
+	children?: ReactNode;
+}) {
+	return (
+		<li
+			aria-label={props.title}
+			className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-raised py-2.75"
+		>
+			<div className="min-w-0 flex-1 basis-75 tight:basis-full">
+				<h3 className="font-sans">{props.title}</h3>
+				<div className="space-y-1 text-sm leading-4.75 text-dim">
+					{props.children}
+				</div>
+			</div>
+			{props.state}
+			{props.action}
+		</li>
+	);
+}
+
+/** A folder that Archipelago chose, and how many of its files count. */
+function FolderRow(props: {
+	title: string;
+	path: string;
+	files: number | null;
+	children?: ReactNode;
+}) {
+	return (
+		<Row
+			title={props.title}
+			state={
+				props.files ? (
+					<State tone="ok">
+						{m.settings_files_found({ count: props.files })}
+					</State>
+				) : (
+					<State tone="dim">{m.settings_files_none()}</State>
+				)
+			}
+		>
+			{props.children}
+			<Path>{props.path}</Path>
+			{props.files === null && <p>{m.settings_folder_unreadable()}</p>}
+		</Row>
+	);
+}
+
+const Path = (props: { children: string }) => (
+	<code className="font-sans wrap-anywhere">{props.children}</code>
+);
+
+const TONE = { ok: "text-ok", warn: "text-warn", dim: "text-dim" };
+
+function State(props: { tone: keyof typeof TONE; children: string }) {
+	const Icon = { ok: Check, warn: TriangleAlert, dim: null }[props.tone];
+	return (
+		<span className={`flex items-center gap-1.5 ${TONE[props.tone]}`}>
+			{Icon && <Icon aria-hidden size={16} className="shrink-0" />}
+			{props.children}
+		</span>
+	);
+}
+
+const Installed = ({ yes }: { yes: boolean }) => (
+	<State tone={yes ? "ok" : "warn"}>
+		{yes ? m.settings_state_installed() : m.settings_state_missing()}
+	</State>
+);

@@ -1,12 +1,124 @@
 @import "tailwindcss";
 
-/* The UI is styled for light only; without this a dark system scheme gave dark text
-   on the webview's dark default background. */
-:root {
-	color-scheme: light;
+/* From Google Fonts, with its character ranges. Licences beside the files in public/fonts. */
+@font-face {
+	font-family: "Geologica";
+	font-weight: 600;
+	font-display: swap;
+	src: url("/fonts/geologica-600-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Geologica";
+	font-weight: 600;
+	font-display: swap;
+	src: url("/fonts/geologica-600-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+	font-family: "Atkinson Hyperlegible Next";
+	font-weight: 400 700;
+	font-display: swap;
+	src: url("/fonts/atkinson-hyperlegible-next-latin-ext.woff2") format("woff2");
+	unicode-range:
+		U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+	font-family: "Atkinson Hyperlegible Next";
+	font-weight: 400 700;
+	font-display: swap;
+	src: url("/fonts/atkinson-hyperlegible-next-latin.woff2") format("woff2");
+	unicode-range:
+		U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
 
-body {
-	background: var(--color-white);
-	color: var(--color-neutral-900);
+/* The dark palette, the app's only one (docs/v2-design.md § Look). Tailwind's own colours
+   are removed: a class like `bg-white` does nothing.
+   https://tailwindcss.com/docs/theme#overriding-the-default-theme */
+@theme {
+	--color-*: initial;
+
+	/* A character the fonts lack (a name in Japanese) comes from the system. */
+	--font-sans: "Atkinson Hyperlegible Next", system-ui, sans-serif;
+	--font-heading: "Geologica", system-ui, sans-serif;
+
+	/* Surfaces, darkest first. */
+	--color-deep: #1b1629; /* sidebar, fields, text on an accent fill */
+	--color-page: #221c33;
+	--color-panel: #2b2440; /* chat, dialogs, alerts */
+	--color-raised: #3a3056; /* current entry, hover, badges, lines between rows */
+
+	/* Never text: too dark on every surface. */
+	--color-line: #463b66; /* borders */
+	--color-done: #8c66db; /* progress bars */
+
+	/* Text and icons, 4.5:1 or more on every surface (theme.test.ts). */
+	--color-ink: #f1edfa;
+	--color-dim: #b8aed1; /* secondary text */
+	--color-accent: #c3a4ff; /* also the fill of main buttons */
+	--color-ok: #74e3b4; /* in logic, connected, ready */
+	--color-warn: #ffc46b;
+	--color-danger: #ffa294; /* errors, deleting, traps */
+	--color-mine: #f5a3ec; /* your games */
+	--color-other: #f3de9a; /* other players */
+	--color-location: #a9ddb8;
+	--color-progression: #c9abff;
+	--color-useful: #9cbbff;
+	--color-filler: #86d9e8;
+}
+
+/* The sidebar is a narrow strip in a window under 1360 px. */
+@custom-variant strip (@media (width < 1360px));
+/* The page column (see Shell) is narrow: under 640 px inside its 16 px margins, so in a window
+   under about 1080 px. */
+@custom-variant tight (@container (width < 672px));
+
+@layer base {
+	:root {
+		color-scheme: dark;
+		accent-color: var(--color-accent);
+	}
+
+	body {
+		background: var(--color-page);
+		color: var(--color-ink);
+		/* Names come from the server: one longer than its line breaks, wherever it is shown. */
+		overflow-wrap: break-word;
+	}
+
+	h1,
+	h2,
+	h3,
+	h4 {
+		font-family: var(--font-heading);
+		font-weight: 600;
+	}
+
+	::placeholder {
+		color: var(--color-dim);
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
+}
+
+/* The button that requests a hint for a check. There can be thousands: as a background, its icon adds
+   nothing to the page (Lucide's lightbulb, in --color-dim). */
+.bulb {
+	background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke='%23b8aed1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M15 14c.2-1 .7-1.7 1.5-2.5 1-.9 1.5-2.2 1.5-3.5A6 6 0 0 0 6 8c0 1 .2 2.2 1.5 3.5.7.7 1.3 1.5 1.5 2.5M9 18h6M10 22h4'/%3E%3C/svg%3E");
+	background-repeat: no-repeat;
+	background-position: center;
+}
+
+/* WebKitGTK paints a closed select in its own grey unless it has no native look; so the arrow is ours
+   (the colour is --color-dim). Not in a layer: it must win over a select's own padding. */
+select {
+	appearance: none;
+	padding-right: 2rem;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23b8aed1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
+		no-repeat right 0.625rem center var(--color-deep);
 }

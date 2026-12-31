@@ -1,4 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
+import { hold } from "./hold.ts";
+import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -27,7 +29,11 @@ async function tick(page: Page) {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -36,121 +42,166 @@ async function noHorizontalScroll(page: Page) {
 function hintRows(page: Page) {
 	return page.getByRole("row").filter({ has: page.getByRole("cell") });
 }
+const need = (page: Page) =>
+	page.getByRole("table", { name: "Items you need", exact: true });
+const others = (page: Page) =>
+	page.getByRole("table", { name: "Items others need from you", exact: true });
 
-/** The seeded hints, opened from the overview header link. */
+type Hint = {
+	item: string;
+	for: string;
+	world: string;
+	at: string;
+	status: string;
+};
+/** The row that reads as this hint. Its whole text: each player is there once, in a column of their
+ * own or, in a tight one, under the item and the place. */
+function hintRow(page: Page, h: Hint) {
+	const tight = (page.viewportSize()?.width ?? 0) < 1080;
+	return hintRows(page).and(
+		page.getByRole("row", {
+			name: tight
+				? `${h.item} for ${h.for} ${h.at} in ${h.world}'s world ${h.status}`
+				: `${h.item} ${h.for} ${h.world} ${h.at} ${h.status}`,
+			exact: true,
+		}),
+	);
+}
+
+const show = (page: Page, name: string) =>
+	page
+		.getByRole("group", { name: /^(Hints shown|Indices affichés)$/ })
+		.getByRole("button", { name, exact: true });
+const game = (page: Page) => page.getByRole("main").getByLabel(/^(Game|Jeu)$/);
+
+/** The seeded hints, opened from the sidebar. */
 async function openHints(page: Page, params = "") {
 	await page.goto(`/?mockRooms=1&mockActive=1${params}`);
-	await page.getByRole("link", { name: "Hints (5)" }).click();
+	await page.getByRole("link", { name: "Hints 5 to find" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/hints$/);
 	await expect(page.getByRole("heading", { name: "Hints" })).toBeVisible();
 }
 
-const selected = (page: Page, label: string) =>
-	page.getByLabel(label).evaluate((el: HTMLSelectElement) => {
-		return el.selectedOptions[0]?.text;
-	});
+const FOUND: Hint[] = [
+	{
+		item: "Acro Bike (progression)",
+		for: "Gravi_Emerald",
+		world: "Ash",
+		at: "Brinstar - Charge Beam",
+		status: "Found",
+	},
+	{
+		item: "Missile (filler)",
+		for: "Samus",
+		world: "Gravi_Zelda",
+		at: "Eastern Palace - Big Key Chest",
+		status: "Found",
+	},
+];
+const NEEDED: Hint[] = [
+	{
+		item: "Mach Bike (progression)",
+		for: "Gravi_Emerald",
+		world: "Link",
+		at: "Route 119 - Hidden Item",
+		status: "Priority",
+	},
+	{
+		item: "Hookshot (progression)",
+		for: "Gravi_Zelda",
+		world: "Zelda",
+		at: "Swamp Palace - Big Chest Entrance: Misery Mire",
+		status: "Not set",
+	},
+	{
+		item: "Ice Trap (trap)",
+		for: "Gravi_Zelda",
+		world: "Gary",
+		at: "Norfair - Ice Beam",
+		status: "Avoid",
+	},
+	// Between two of your games: once, here.
+	{
+		item: "Progressive Glove (progression)",
+		for: "Gravi_Zelda",
+		world: "Gravi_Emerald",
+		at: "Rusturf Tunnel - Item 1",
+		status: "Not set",
+	},
+];
+const MORPH: Hint = {
+	item: "Morph Ball (progression)",
+	for: "Ash",
+	world: "Gravi_Emerald",
+	at: "Route 104 - Item 2",
+	status: "No priority",
+};
 
-async function seededTable(page: Page) {
-	for (const col of [
-		"Receiving player",
-		"Item",
-		"Finding player",
-		"Location",
-		"Status",
-	])
-		await expect(
-			page.getByRole("columnheader", { name: col, exact: true }),
-		).toBeVisible();
-	const rows = hintRows(page);
-	// Unfound by default; State = All shows every seeded hint.
-	await expect(rows).toHaveCount(5);
-	await page.getByLabel("State").selectOption({ label: "All" });
+async function seededTables(page: Page) {
+	// To find by default; All shows every seeded hint.
+	await expect(hintRows(page)).toHaveCount(5);
+	await show(page, "All").click();
 	await expect(page).toHaveURL(/\?state=all$/);
-	await expect(rows).toHaveCount(7);
+	await expect(hintRows(page)).toHaveCount(7);
 
-	// Unfound first; found rows say so in text.
-	await expect(rows.nth(5).getByRole("cell").nth(4)).toHaveText("Found");
-	await expect(rows.nth(6).getByRole("cell").nth(4)).toHaveText("Found");
+	await expect(need(page).getByRole("row")).toHaveCount(6);
+	for (const h of [...NEEDED, FOUND[0]])
+		await expect(
+			need(page).getByRole("row").and(hintRow(page, h)),
+		).toBeVisible();
+	await expect(others(page).getByRole("row")).toHaveCount(3);
+	for (const h of [MORPH, FOUND[1]])
+		await expect(
+			others(page).getByRole("row").and(hintRow(page, h)),
+		).toBeVisible();
 
-	const mach = rows.filter({ hasText: "Mach Bike" });
-	await expect(mach.getByRole("cell").nth(0)).toContainText(
-		"Gravi_Emerald for you",
-	);
-	await expect(mach.getByRole("cell").nth(2)).not.toContainText("against");
-	await expect(mach.getByRole("cell").nth(4)).toHaveText(
-		"Not found · Priority",
-	);
-
-	const morph = rows.filter({ hasText: "Morph Ball" });
-	await expect(morph.getByRole("cell").nth(0)).not.toContainText("for you");
-	await expect(morph.getByRole("cell").nth(2)).toContainText(
-		"Gravi_Emerald against you",
-	);
-	await expect(morph.getByRole("cell").nth(4)).toHaveText(
-		"Not found · No priority",
-	);
-
-	// Between two of your slots: both marks.
-	const glove = rows.filter({ hasText: "Progressive Glove" });
-	await expect(glove.getByRole("cell").nth(0)).toContainText("for you");
-	await expect(glove.getByRole("cell").nth(2)).toContainText("against you");
-
-	const hook = rows.filter({ hasText: "Hookshot" });
-	await expect(hook.getByRole("cell").nth(3)).toContainText(
-		"Swamp Palace - Big Chest Entrance: Misery Mire",
-	);
-	await expect(hook.getByRole("cell").nth(4)).toHaveText(
-		"Not found · Unspecified",
-	);
-
+	// Those to find first.
+	await expect(hintRows(page).nth(4)).toContainText("Acro Bike");
+	await expect(hintRows(page).nth(6)).toContainText("Missile");
 	// Item colour from its flags (trap), with the kind for screen readers.
-	const trap = rows.filter({ hasText: "Ice Trap" });
-	await expect(trap.getByRole("cell").nth(1)).toContainText("Ice Trap (trap)");
-	await expect(trap.getByTitle("trap", { exact: true })).toHaveClass(
-		/text-red-600/,
+	await expect(need(page).getByTitle("trap", { exact: true })).toHaveClass(
+		/text-danger/,
 	);
-	await expect(trap.getByRole("cell").nth(4)).toHaveText("Not found · Avoid");
 }
 
-test("hints page lists hints for and against your slots, live, in EN and FR", async ({
+test("hints page lists what you need, then what others need, live, in EN and FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page);
-	await seededTable(page);
+	await seededTables(page);
 	await noHorizontalScroll(page);
 
 	await tick(page);
 	await expect(hintRows(page)).toHaveCount(7);
 
-	await page.getByRole("button", { name: "FR" }).click();
-	await expect(page.getByRole("heading", { name: "Indices" })).toBeVisible();
-	for (const col of ["Joueur qui reçoit", "Joueur qui trouve", "Lieu", "État"])
-		await expect(
-			page.getByRole("columnheader", { name: col, exact: true }),
-		).toBeVisible();
+	await switchLocale(page, "fr");
 	await expect(
-		page.getByText("pour vous", { exact: true }).first(),
+		page.getByRole("heading", { level: 1, name: "Indices" }),
 	).toBeVisible();
+	await expect(page.getByRole("main")).toContainText("5 à trouver");
+	for (const [table, item] of [
+		["Objets que vous attendez", "Vous attendez"],
+		["Objets que les autres attendent de vous", "Les autres attendent"],
+	])
+		for (const col of [item, "Lieu", "État"])
+			await expect(
+				page
+					.getByRole("table", { name: table, exact: true })
+					.getByRole("columnheader", { name: col, exact: true }),
+			).toBeVisible();
 	await expect(
-		page.getByText("contre vous", { exact: true }).first(),
-	).toBeVisible();
-	await expect(
-		page.getByRole("cell", { name: "Non trouvé · Prioritaire" }),
+		page.getByRole("cell", { name: "Prioritaire", exact: true }),
 	).toBeVisible();
 	await expect(
 		page.getByRole("cell", { name: "Trouvé", exact: true }),
 	).toHaveCount(2);
 	await expect(page.getByText("Entrée : Misery Mire")).toBeVisible();
-	for (const label of ["Emplacement", "Sens", "État"])
-		await expect(page.getByLabel(label, { exact: true })).toBeVisible();
-	await page.getByLabel("Sens").selectOption({ label: "Contre vous" });
-	await expect(hintRows(page)).toHaveCount(3);
-
-	await page.getByRole("link", { name: "Retour au salon" }).click();
-	await expect(page).toHaveURL(/\/room\/room-1$/);
-	await expect(page.getByRole("link", { name: "Indices (5)" })).toBeVisible();
+	await game(page).selectOption({ label: "Tous vos jeux" });
+	await show(page, "Trouvés").click();
+	await expect(hintRows(page)).toHaveCount(2);
+	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
 
@@ -158,7 +209,7 @@ test("no hints shows an empty state", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await page.goto("/?mockRooms=1&mockActive=1&mockHints=0");
-	await page.getByRole("link", { name: "Hints (0)" }).click();
+	await page.getByRole("link", { name: "Hints 0 to find" }).click();
 	await expect(page).toHaveURL(/\/room\/room-1\/hints$/);
 	await expect(page.getByText("No hints yet")).toBeVisible();
 	await expect(page.getByRole("table")).toHaveCount(0);
@@ -169,52 +220,79 @@ test("hosted room shows the same hints", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page, "&mockWebTracker=1");
-	await seededTable(page);
+	await seededTables(page);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
 
-test("filters hints by slot, direction and state, kept in the URL", async ({
+test("filters hints by game and state, kept in the URL but not in the history", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page);
-	const rows = hintRows(page);
-	await expect(rows).toHaveCount(5);
-	expect(await selected(page, "State")).toBe("Unfound");
+	const left = (n: number) =>
+		expect(page.getByText(`${n} still to find`, { exact: true })).toBeVisible();
+	await expect(show(page, "To find")).toHaveAttribute("aria-pressed", "true");
+	await left(5);
 
-	await page.getByLabel("State").selectOption({ label: "All" });
-	await expect(rows).toHaveCount(7);
-	await page.getByLabel("Slot").selectOption("Gravi_Zelda");
-	await expect(rows).toHaveCount(4);
-	// Against Gravi_Zelda: only the Missile in its world, not the Progressive Glove it receives
-	// from Gravi_Emerald (yours too).
-	await page.getByLabel("Direction").selectOption({ label: "Against you" });
-	await expect(rows).toHaveCount(1);
-	await expect(rows.filter({ hasText: "Missile" })).toHaveCount(1);
+	await show(page, "All").click();
+	await expect(hintRows(page)).toHaveCount(7);
+	await game(page).selectOption("Gravi_Emerald");
+	await left(3);
+	// It holds the Progressive Glove, for another of your games.
+	await expect(need(page).getByRole("rowheader")).toContainText([
+		"Mach Bike",
+		"Acro Bike",
+	]);
+	await expect(others(page).getByRole("rowheader")).toContainText([
+		"Morph Ball",
+		"Progressive Glove",
+	]);
+	await game(page).selectOption("Gravi_Zelda");
+	await expect(need(page).getByRole("rowheader")).toHaveCount(3);
+	await expect(others(page).getByRole("rowheader")).toContainText(["Missile"]);
 	await expect(page).toHaveURL(/slot=Gravi_Zelda/);
-	await expect(page).toHaveURL(/dir=against/);
 	await expect(page).toHaveURL(/state=all/);
 
 	await page.reload();
-	await expect(rows).toHaveCount(1);
-	expect(await selected(page, "Slot")).toBe("Gravi_Zelda");
-	expect(await selected(page, "Direction")).toBe("Against you");
-	expect(await selected(page, "State")).toBe("All");
+	await expect(hintRows(page)).toHaveCount(4);
+	await expect(game(page)).toHaveValue("Gravi_Zelda");
+	await expect(show(page, "All")).toHaveAttribute("aria-pressed", "true");
 
-	// Received by Gravi_Zelda and found: none.
-	await page.getByLabel("Direction").selectOption({ label: "For you" });
-	await page.getByLabel("State").selectOption({ label: "Found" });
-	await expect(rows).toHaveCount(0);
-	await expect(page.getByText("No hint matches these filters")).toBeVisible();
-
-	await page.goto("/room/room-1/hints?state=bogus&dir=up&slot=Nobody");
-	await expect(rows).toHaveCount(5);
-	expect(await selected(page, "Slot")).toBe("All");
-	expect(await selected(page, "Direction")).toBe("All");
-	expect(await selected(page, "State")).toBe("Unfound");
+	await show(page, "Found").click();
+	await expect(need(page)).toHaveCount(0);
+	await expect(hintRows(page)).toHaveCount(1);
 	await noHorizontalScroll(page);
+
+	// One step back leaves the page, whatever was filtered.
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	expect(errors).toEqual([]);
+});
+
+test("an old or unknown address opens the hints to find; a filter that matches none says so", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await page.goto(
+		"/room/room-1/hints?mockRooms=1&mockActive=1&mockMine=5&state=bogus&dir=against&slot=Nobody",
+	);
+	await expect(hintRows(page)).toHaveCount(5);
+	await expect(game(page)).toHaveValue("");
+	await expect(show(page, "To find")).toHaveAttribute("aria-pressed", "true");
+	await expect(page).not.toHaveURL(/dir=|bogus/);
+
+	// A game without a hint: what is empty is what you asked for, not the room.
+	await game(page).selectOption("Brock");
+	for (const state of ["Found", "All"]) {
+		await show(page, state).click();
+		await expect(
+			page.getByText("No hint matches these filters", { exact: true }),
+		).toBeVisible();
+	}
+	await expect(page.getByRole("table")).toHaveCount(0);
 	expect(errors).toEqual([]);
 });
 
@@ -224,14 +302,19 @@ const ipcCalls = (page: Page) =>
 		() => (window as unknown as { __mockIpcCalls: MockCall[] }).__mockIpcCalls,
 	);
 
-/** The name input: a combobox (it has a datalist), labelled "Item" or "Location" like the kind
- * radios, hence by role. */
-const nameInput = (page: Page, label = "Item") =>
-	page.getByRole("combobox", { name: label, exact: true });
+const form = (page: Page) =>
+	page.getByRole("form", { name: /^(Request a hint|Demander un indice)$/ });
+/** What the hint is about: an item or a check. */
+const kind = (page: Page) => form(page).getByLabel(/^(About|Indice sur)$/);
+const nameInput = (page: Page) => form(page).getByLabel(/^(Name|Nom)$/);
+const sendButton = (page: Page) =>
+	form(page).getByRole("button", {
+		name: /^(Request hint|Demander l'indice)$/,
+	});
 
 /** The datalist's suggestions for the name input. */
-const suggestions = (page: Page, label = "Item") =>
-	nameInput(page, label).evaluate((el: HTMLInputElement) =>
+const suggestions = (page: Page) =>
+	nameInput(page).evaluate((el: HTMLInputElement) =>
 		[...(el.list?.options ?? [])].map((o) => o.value),
 	);
 
@@ -239,12 +322,12 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page);
-	const send = page.getByRole("button", { name: "Send" });
+	const send = sendButton(page);
 	const item = nameInput(page);
 	await expect(send).toBeDisabled();
 
-	await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
-	await expect(page.getByText("Hint points: 12 · Cost: 5")).toBeVisible();
+	await page.getByLabel("Request a hint for").selectOption("Gravi_Emerald");
+	await expect(page.getByText("12 points, one costs 5")).toBeVisible();
 	await expect.poll(() => suggestions(page)).toContain("Surf");
 	expect(await suggestions(page)).not.toContain("Hookshot");
 	await item.fill("Su");
@@ -256,7 +339,9 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	await expect(send).toBeEnabled();
 	await send.click();
 	await expect(
-		page.getByText("Hint requested: it appears below when the server answers."),
+		page.getByText(
+			"Hint requested: it appears in Gravi_Emerald's hints when the server answers.",
+		),
 	).toBeVisible();
 	await expect(item).toHaveValue("");
 
@@ -271,16 +356,14 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 
 	// The server's answer arrives with the next overview.
 	await tick(page);
-	await expect(page.getByText("Hint points: 7 · Cost: 5")).toBeVisible();
-	const surf = hintRows(page).filter({ hasText: "Surf" });
-	await expect(surf.getByRole("cell").nth(0)).toContainText(
-		"Gravi_Emerald for you",
-	);
-	await expect(surf.getByRole("cell").nth(4)).toContainText("Not found");
+	await expect(page.getByText("7 points, one costs 5")).toBeVisible();
+	const surf = need(page).getByRole("row", { name: /^Surf / });
+	await expect(surf).toContainText("Gravi_Emerald");
+	await expect(surf.getByRole("cell", { name: "Not set" })).toBeVisible();
 
 	// 2 points, cost 6: blocked before typing anything.
-	await page.getByLabel("Hint for").selectOption("Gravi_Zelda");
-	await expect(page.getByText("Hint points: 2 · Cost: 6")).toBeVisible();
+	await page.getByLabel("Request a hint for").selectOption("Gravi_Zelda");
+	await expect(page.getByText("2 points, one costs 6")).toBeVisible();
 	await expect(
 		page.getByText(
 			"Not enough hint points: Gravi_Zelda can't pay for a hint yet.",
@@ -290,18 +373,18 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	await item.fill("Hookshot");
 	await expect(send).toBeDisabled();
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await switchLocale(page, "fr");
 	await expect(
-		page.getByRole("heading", { name: "Demander un indice" }),
+		page.getByRole("form", { name: "Demander un indice" }),
 	).toBeVisible();
 	// Switching language remounts the page; pick the slot again.
-	await page.getByLabel("Indice pour").selectOption("Gravi_Zelda");
-	await expect(nameInput(page, "Objet")).toBeVisible();
-	await expect(page.getByText("Points d'indice : 2 · Coût : 6")).toBeVisible();
+	await page.getByLabel("Demander un indice pour").selectOption("Gravi_Zelda");
+	await expect(nameInput(page)).toBeVisible();
+	await expect(page.getByText("2 points, 6 par indice")).toBeVisible();
 	await expect(
 		page.getByText("Pas assez de points d'indice", { exact: false }),
 	).toBeVisible();
-	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
+	await expect(sendButton(page)).toBeDisabled();
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
@@ -310,18 +393,18 @@ test("a disconnected slot can't request a hint", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page, "&mockChatDown=1");
-	const slot = page.getByLabel("Hint for");
+	const slot = page.getByLabel("Request a hint for");
 	const emerald = slot.getByRole("option", {
 		name: "Gravi_Emerald (not connected)",
 	});
 	await expect(emerald).toBeDisabled();
-	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(sendButton(page)).toBeDisabled();
 	await expect(nameInput(page)).toBeDisabled();
 
 	// The other slot still works, and an invented name stays blocked.
 	await slot.selectOption("Gravi_Zelda");
 	await nameInput(page).fill("Master Sword of Mock");
-	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(sendButton(page)).toBeDisabled();
 	expect((await ipcCalls(page)).some((c) => c.cmd === "request_hint")).toBe(
 		false,
 	);
@@ -334,36 +417,34 @@ test("requests a location hint on the slot's own connection", async ({
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await page.goto("/room/room-1/hints?mockRooms=1&mockActive=1");
-	const send = page.getByRole("button", { name: "Send" });
-	const itemRadio = page.getByRole("radio", { name: "Item", exact: true });
-	const locRadio = page.getByRole("radio", { name: "Location", exact: true });
-	await expect(itemRadio).toBeChecked();
+	const send = sendButton(page);
+	await expect(kind(page)).toHaveValue("Item");
 
-	await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
+	await page.getByLabel("Request a hint for").selectOption("Gravi_Emerald");
 	await expect.poll(() => suggestions(page)).toContain("Surf");
 	await nameInput(page).fill("Surf");
-	// Keyboard: arrow from Item to Location; the input empties and swaps its list.
-	await itemRadio.focus();
-	await page.keyboard.press("ArrowRight");
-	await expect(locRadio).toBeChecked();
-	const loc = nameInput(page, "Location");
+	// Keyboard: from an item to a check; the input empties and swaps its list.
+	await kind(page).focus();
+	await page.keyboard.press("ArrowDown");
+	await expect(kind(page)).toHaveValue("Location");
+	const loc = nameInput(page);
 	await expect(loc).toHaveValue("");
-	await expect(page.getByText("Hint points: 12 · Cost: 5")).toBeVisible();
-	await expect
-		.poll(() => suggestions(page, "Location"))
-		.toContain("Route 110 - Item 1");
-	expect(await suggestions(page, "Location")).not.toContain("Surf");
+	await expect(page.getByText("12 points, one costs 5")).toBeVisible();
+	await expect.poll(() => suggestions(page)).toContain("Route 110 - Item 1");
+	expect(await suggestions(page)).not.toContain("Surf");
 
 	await loc.fill("Route 1");
 	await expect(send).toBeDisabled();
 	await expect(
-		page.getByText("Choose a location from the list", { exact: false }),
+		page.getByText("Choose a check from the list", { exact: false }),
 	).toBeVisible();
 	await loc.fill("Route 110 - Item 1");
 	await expect(send).toBeEnabled();
 	await send.click();
 	await expect(
-		page.getByText("Hint requested: it appears below when the server answers."),
+		page.getByText(
+			"Hint requested: it appears in Gravi_Emerald's hints when the server answers.",
+		),
 	).toBeVisible();
 	await expect(loc).toHaveValue("");
 
@@ -381,33 +462,35 @@ test("requests a location hint on the slot's own connection", async ({
 	expect(calls.some((c) => c.cmd === "send_chat")).toBe(false);
 
 	await tick(page);
-	await expect(page.getByText("Hint points: 7 · Cost: 5")).toBeVisible();
-	const row = hintRows(page).filter({ hasText: "Route 110 - Item 1" });
-	await expect(row.getByRole("cell").nth(1)).toContainText("Energy Tank");
-	await expect(row.getByRole("cell").nth(2)).toContainText(
-		"Gravi_Emerald against you",
-	);
-	await expect(row.getByRole("cell").nth(4)).toContainText("Not found");
+	await expect(page.getByText("7 points, one costs 5")).toBeVisible();
+	const row = others(page).getByRole("row", { name: /Route 110 - Item 1/ });
+	await expect(row.getByRole("rowheader")).toContainText("Energy Tank");
+	await expect(row).toContainText("Gravi_Emerald");
+	await expect(row.getByRole("cell", { name: "Not set" })).toBeVisible();
 
-	// Back to Item and to Location again: empty each time; an invented name stays blocked.
-	await itemRadio.check();
+	// Back to an item and to a check again: empty each time; an invented name stays blocked.
+	await kind(page).selectOption("An item");
 	await expect(nameInput(page)).toHaveValue("");
 	await nameInput(page).fill("Surf");
-	await locRadio.check();
+	await kind(page).selectOption("A check");
 	await expect(loc).toHaveValue("");
 	await loc.fill("Route 999 - Nowhere");
 	await expect(send).toBeDisabled();
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
-	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
-	await page.getByRole("radio", { name: "Lieu", exact: true }).check();
-	await expect(nameInput(page, "Lieu")).toBeVisible();
-	await nameInput(page, "Lieu").fill("Route 999 - Nowhere");
+	await switchLocale(page, "fr");
+	await page
+		.getByLabel("Demander un indice pour")
+		.selectOption("Gravi_Emerald");
+	await kind(page).selectOption("Une vérification");
+	await expect(nameInput(page)).toBeVisible();
+	await nameInput(page).fill("Route 999 - Nowhere");
 	await expect(
-		page.getByText("Choisissez un lieu dans la liste", { exact: false }),
+		page.getByText("Choisissez une vérification dans la liste", {
+			exact: false,
+		}),
 	).toBeVisible();
-	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
+	await expect(sendButton(page)).toBeDisabled();
 	expect(errors).toEqual([]);
 });
 
@@ -431,10 +514,10 @@ for (const [error, text] of [
 		const errors = trackErrors(page);
 		await useEnglish(page);
 		await openHints(page, `&mockHintError=${error}`);
-		await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
+		await page.getByLabel("Request a hint for").selectOption("Gravi_Emerald");
 		await expect.poll(() => suggestions(page)).toContain("Surf");
 		await nameInput(page).fill("Surf");
-		await page.getByRole("button", { name: "Send" }).click();
+		await sendButton(page).click();
 		await expect(page.getByText(text)).toBeVisible();
 		await expect(
 			page.getByText("Hint requested", { exact: false }),
@@ -444,7 +527,7 @@ for (const [error, text] of [
 		).toHaveLength(1);
 
 		await tick(page);
-		await expect(page.getByText("Hint points: 12 · Cost: 5")).toBeVisible();
+		await expect(page.getByText("12 points, one costs 5")).toBeVisible();
 		await expect(hintRows(page)).toHaveCount(5);
 		await expect(hintRows(page).filter({ hasText: "Surf" })).toHaveCount(0);
 		expect(errors).toEqual([]);
@@ -455,11 +538,13 @@ test("a backend error shows its reason in FR", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page, "&mockHintError=NotEnoughPoints");
-	await page.getByRole("button", { name: "FR" }).click();
-	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
-	await expect.poll(() => suggestions(page, "Objet")).toContain("Surf");
-	await nameInput(page, "Objet").fill("Surf");
-	await page.getByRole("button", { name: "Envoyer" }).click();
+	await switchLocale(page, "fr");
+	await page
+		.getByLabel("Demander un indice pour")
+		.selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	await nameInput(page).fill("Surf");
+	await sendButton(page).click();
 	await expect(
 		page.getByText(
 			"Pas assez de points d'indice : Gravi_Emerald ne peut pas encore payer un indice.",
@@ -469,4 +554,54 @@ test("a backend error shows its reason in FR", async ({ page }) => {
 		0,
 	);
 	expect(errors).toEqual([]);
+});
+
+test("an answer that comes after you chose something else is about what was sent", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await openHints(page);
+	const slot = page.getByLabel("Request a hint for");
+	const name = nameInput(page);
+	const note = form(page).getByRole("status");
+	const sent =
+		"Hint requested: it appears in Gravi_Emerald's hints when the server answers.";
+	await slot.selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	await name.fill("Surf");
+	let answer = await hold(page, "request_hint");
+	await sendButton(page).click();
+	await kind(page).selectOption("A check");
+	await name.fill("Route 104 - Item 1");
+	await answer();
+	await expect(note).toContainText(sent);
+	await expect(name).toHaveValue("Route 104 - Item 1");
+
+	// Another game, which can't pay: both are said.
+	answer = await hold(page, "request_hint");
+	await sendButton(page).click();
+	await slot.selectOption("Gravi_Zelda");
+	await name.fill("Sanct");
+	await answer();
+	await expect(note).toContainText(sent);
+	await expect(note).toContainText("Gravi_Zelda can't pay");
+	await expect(name).toHaveValue("Sanct");
+	expect(errors).toEqual([]);
+});
+
+test("a late refusal names the game it was for", async ({ page }) => {
+	await useEnglish(page);
+	await openHints(page, "&mockHintError=NotConnected");
+	const slot = page.getByLabel("Request a hint for");
+	await slot.selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	await nameInput(page).fill("Surf");
+	const answer = await hold(page, "request_hint");
+	await sendButton(page).click();
+	await slot.selectOption("Gravi_Zelda");
+	await answer();
+	await expect(form(page).getByRole("status")).toContainText(
+		"Not sent: Gravi_Emerald isn't connected to the room.",
+	);
 });

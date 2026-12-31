@@ -37,7 +37,11 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
@@ -84,32 +88,15 @@ async function endSave(page: Page, n: number, ok: boolean) {
 	);
 }
 
-const header = (page: Page) => page.getByRole("banner");
-const summary = (page: Page) =>
-	header(page).locator("summary", { hasText: "Notifications" });
-const boxes = (page: Page) => header(page).getByRole("checkbox");
+const main = (page: Page) => page.getByRole("main");
+/** The types are in Settings, a click away on every page. */
+const openSettings = (page: Page) =>
+	page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
+const section = (page: Page) =>
+	page.getByRole("region", { name: "Notifications" });
+const boxes = (page: Page) => main(page).getByRole("checkbox");
 const box = (page: Page, name: string) =>
-	header(page).getByRole("checkbox", { name, exact: true });
-
-/** The panel is inside the window, over the page: the element at its centre belongs to it. */
-async function onTop(page: Page) {
-	const panel = header(page).getByRole("group", {
-		name: /^(Show a notification for|Afficher une notification pour)/,
-	});
-	const at = await panel.evaluate((el) => {
-		const r = el.getBoundingClientRect();
-		const hits = [0.1, 0.5, 0.9].flatMap((x) =>
-			[0.1, 0.5, 0.9].map((y) =>
-				document.elementFromPoint(r.x + r.width * x, r.y + r.height * y),
-			),
-		);
-		return {
-			inside: r.left >= 0 && r.right <= innerWidth && r.bottom <= innerHeight,
-			covered: hits.some((hit) => !el.parentElement?.contains(hit)),
-		};
-	});
-	expect(at).toEqual({ inside: true, covered: false });
-}
+	main(page).getByRole("checkbox", { name, exact: true });
 
 test("the types are on by default; a change is saved at once, survives a reload and shows on every page", async ({
 	page,
@@ -118,31 +105,23 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-	const main = page.getByRole("main");
-	await expect(main).toBeVisible();
-	const before = await main.boundingBox();
-	await expect(boxes(page)).toHaveCount(0);
-
-	await summary(page).focus();
-	await page.keyboard.press("Enter");
+	await openSettings(page);
 	await expect(boxes(page)).toHaveCount(5);
 	for (const name of [
 		"New checks in logic",
-		"Slot no longer stuck",
+		"A game is no longer stuck",
 		"New hints",
-		"Goal in logic",
-		"Goal reached by any player",
+		"Your goal is in logic",
+		"A player reached their goal",
 	])
 		await expect(box(page, name)).toBeChecked();
 	await expect(
-		header(page).getByText("To silence a single slot, open its page."),
+		main(page).getByText("To silence a single game, open its page."),
 	).toBeVisible();
-	expect(await main.boundingBox()).toEqual(before);
-	await onTop(page);
 	await noHorizontalScroll(page);
 
-	// The checkboxes follow the summary in tab order.
-	for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+	await box(page, "New checks in logic").focus();
+	for (let i = 0; i < 2; i++) await page.keyboard.press("Tab");
 	await expect(box(page, "New hints")).toBeFocused();
 	await page.keyboard.press("Space");
 	await expect(box(page, "New hints")).not.toBeChecked();
@@ -150,40 +129,37 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	expect(await saves(page)).toEqual([{ ...ALL_ON, hint: false }]);
 
 	await page.reload();
-	await summary(page).focus();
-	await page.keyboard.press("Space");
 	await expect(box(page, "New hints")).not.toBeChecked();
-	await expect(
-		header(page).getByRole("checkbox", { checked: true }),
-	).toHaveCount(4);
+	await expect(main(page).getByRole("checkbox", { checked: true })).toHaveCount(
+		4,
+	);
 
-	// On a slot's page too.
+	// From a slot's page too.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(
-		page.getByRole("heading", { name: "Received items" }),
+		page.getByRole("heading", { name: "Items received" }),
 	).toBeVisible();
-	await summary(page).click();
+	await openSettings(page);
 	await expect(box(page, "New hints")).not.toBeChecked();
-	await onTop(page);
 	await noHorizontalScroll(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await page
+		.getByRole("combobox", { name: "Language" })
+		.selectOption("Français");
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
-	await summary(page).click();
 	for (const name of [
 		"Nouvelles vérifications en logique",
-		"Emplacement qui n'est plus bloqué",
-		"Objectif en logique",
-		"Objectif atteint par un joueur",
+		"Un jeu n'est plus bloqué",
+		"Votre objectif est en logique",
+		"Un joueur a atteint son objectif",
 	])
 		await expect(box(page, name)).toBeChecked();
 	await expect(box(page, "Nouveaux indices")).not.toBeChecked();
 	await expect(
-		header(page).getByText(
-			"Pour mettre un seul emplacement en sourdine, ouvrez sa page.",
+		main(page).getByText(
+			"Pour couper les notifications d'un seul jeu, ouvrez sa page.",
 		),
 	).toBeVisible();
-	await onTop(page);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
@@ -191,32 +167,12 @@ test("the types are on by default; a change is saved at once, survives a reload 
 test("works with no room configured", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/");
-	await summary(page).click();
-	await box(page, "Goal in logic").click();
-	await expect(box(page, "Goal in logic")).not.toBeChecked();
+	await page.goto("/settings");
+	await box(page, "Your goal is in logic").click();
+	await expect(box(page, "Your goal is in logic")).not.toBeChecked();
 	expect(await saves(page)).toEqual([{ ...ALL_ON, goal_achievable: false }]);
-	await onTop(page);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
-});
-
-test("Escape closes the panel and focuses the summary; a click outside closes it, one inside doesn't", async ({
-	page,
-}) => {
-	await useLocale(page, "en");
-	await page.goto("/");
-	await summary(page).click();
-	await box(page, "New hints").focus();
-	await page.keyboard.press("Escape");
-	await expect(boxes(page)).toHaveCount(0);
-	await expect(summary(page)).toBeFocused();
-
-	await page.keyboard.press("Enter");
-	await header(page).getByText("To silence a single slot").click();
-	await expect(boxes(page)).toHaveCount(5);
-	await page.getByRole("heading", { level: 1 }).click();
-	await expect(boxes(page)).toHaveCount(0);
 });
 
 test("a failed save shows an alert and restores the checkbox, EN and FR", async ({
@@ -224,24 +180,22 @@ test("a failed save shows an alert and restores the checkbox, EN and FR", async 
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockRooms=1&mockSetPrefsError=1");
-	await summary(page).click();
+	await page.goto("/settings?mockRooms=1&mockSetPrefsError=1");
 	await box(page, "New hints").click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(section(page).getByRole("alert")).toHaveText(
 		"Could not save the notification settings: mock: set_notify_types failed",
 	);
 	await expect(box(page, "New hints")).toBeChecked();
-	await onTop(page);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await page
+		.getByRole("combobox", { name: "Language" })
+		.selectOption("Français");
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
-	await summary(page).click();
 	await box(page, "Nouveaux indices").click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(section(page).getByRole("alert")).toHaveText(
 		"Impossible d'enregistrer les réglages des notifications : mock: set_notify_types failed",
 	);
 	await expect(box(page, "Nouveaux indices")).toBeChecked();
-	await onTop(page);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
@@ -249,15 +203,14 @@ test("a failed save shows an alert and restores the checkbox, EN and FR", async 
 test("two quick changes are both saved", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/");
-	await summary(page).click();
+	await page.goto("/settings");
 	await expect(boxes(page)).toHaveCount(5);
 	await holdSaves(page);
 	await box(page, "New hints").click();
-	await box(page, "Goal in logic").click();
+	await box(page, "Your goal is in logic").click();
 	// Both show at once, before either is saved.
 	await expect(box(page, "New hints")).not.toBeChecked();
-	await expect(box(page, "Goal in logic")).not.toBeChecked();
+	await expect(box(page, "Your goal is in logic")).not.toBeChecked();
 
 	expect(await endSave(page, 0, true)).toEqual({ ...ALL_ON, hint: false });
 	expect(await endSave(page, 1, true)).toEqual({
@@ -266,21 +219,19 @@ test("two quick changes are both saved", async ({ page }) => {
 		goal_achievable: false,
 	});
 	await page.reload();
-	await summary(page).click();
 	await expect(box(page, "New hints")).not.toBeChecked();
-	await expect(box(page, "Goal in logic")).not.toBeChecked();
+	await expect(box(page, "Your goal is in logic")).not.toBeChecked();
 	expect(errors).toEqual([]);
 });
 
 test("a failed change isn't saved by the next one", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/");
-	await summary(page).click();
+	await page.goto("/settings");
 	await expect(boxes(page)).toHaveCount(5);
 	await holdSaves(page);
 	await box(page, "New hints").click();
-	await box(page, "Goal in logic").click();
+	await box(page, "Your goal is in logic").click();
 
 	await endSave(page, 0, false);
 	expect(await endSave(page, 1, true)).toEqual({
@@ -288,8 +239,8 @@ test("a failed change isn't saved by the next one", async ({ page }) => {
 		goal_achievable: false,
 	});
 	await expect(box(page, "New hints")).toBeChecked();
-	await expect(box(page, "Goal in logic")).not.toBeChecked();
-	await expect(header(page).getByRole("alert")).toContainText("disk full");
+	await expect(box(page, "Your goal is in logic")).not.toBeChecked();
+	await expect(section(page).getByRole("alert")).toContainText("disk full");
 
 	// One box clicked three times, the first save failing: it ends on the last click.
 	const hints = box(page, "New hints");
@@ -306,22 +257,22 @@ test("a failed change isn't saved by the next one", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
-test("a failed load shows an alert and no checkbox; reopening tries again", async ({
+test("a failed load shows an alert and no checkbox, the rest of Settings works; coming back tries again", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	await page.goto("/?mockGetPrefsError=1");
-	await summary(page).click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await page.goto("/settings?mockGetPrefsError=1");
+	await expect(section(page).getByRole("alert")).toHaveText(
 		"Could not load the notification settings: mock: get_notify_types failed",
 	);
 	await expect(boxes(page)).toHaveCount(0);
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await page
+		.getByRole("combobox", { name: "Language" })
+		.selectOption("Français");
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
-	await summary(page).click();
-	await expect(header(page).getByRole("alert")).toHaveText(
+	await expect(section(page).getByRole("alert")).toHaveText(
 		"Impossible de charger les réglages des notifications : mock: get_notify_types failed",
 	);
 	await noHorizontalScroll(page);
@@ -332,9 +283,10 @@ test("a failed load shows an alert and no checkbox; reopening tries again", asyn
 		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) =>
 			cmd === "get_notify_types" ? types : invoke(cmd, ...rest);
 	}, ALL_ON);
-	await summary(page).click();
-	await summary(page).click();
+	await page.getByRole("navigation").getByRole("link").first().click();
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText("Salons");
+	await page.goBack();
 	await expect(boxes(page)).toHaveCount(5);
-	await expect(header(page).getByRole("alert")).toHaveCount(0);
+	await expect(section(page).getByRole("alert")).toHaveCount(0);
 	expect(errors).toEqual([]);
 });

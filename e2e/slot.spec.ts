@@ -18,10 +18,19 @@ async function useLocale(page: Page, locale: "en" | "fr") {
 async function noHorizontalScroll(page: Page) {
 	expect(
 		await page.evaluate(
-			() => document.documentElement.scrollWidth <= window.innerWidth,
+			() =>
+				document.documentElement.scrollWidth <= innerWidth &&
+				[
+					...document.querySelectorAll("[data-scroll-restoration-id=page]"),
+				].every((el) => el.scrollWidth <= el.clientWidth),
 		),
 	).toBe(true);
 }
+
+const toOverview = (page: Page) =>
+	page
+		.getByRole("navigation")
+		.getByRole("link", { name: /^(Room overview|Vue d'ensemble)/ });
 
 function list(page: Page, heading: RegExp) {
 	return page.getByRole("region", { name: heading }).getByRole("listitem");
@@ -39,7 +48,10 @@ test("your slots open their page, and others' get an alert", async ({
 		page.getByRole("link", { name: "Ash", exact: true }),
 	).toHaveCount(0);
 
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Emerald" }),
@@ -48,25 +60,29 @@ test("your slots open their page, and others' get an alert", async ({
 	// One page: no tabs, and no goal to choose.
 	for (const role of ["tab", "combobox", "textbox"] as const)
 		await expect(page.getByRole("main").getByRole(role)).toHaveCount(0);
-	await expect(list(page, /^Received items/).first()).toHaveText(
-		/Acro Bike\s*×1/,
-	);
-	const missing = list(page, /^Missing locations/);
-	await expect(missing.first()).toContainText("In logic");
-	await expect(missing.last()).toContainText("Out of logic");
+	await expect(list(page, /^Items received/).first()).toContainText("Surf");
+	const checks = list(page, /^Checks$/);
+	await expect(checks.first()).toContainText("In logic");
+	await expect(checks.last()).toContainText("In logic");
+	await show(page, "All left");
+	await expect(checks.first()).toContainText("In logic");
+	await expect(checks.last()).toContainText("Out of logic");
 	await expect(page.getByText("No logic")).toHaveCount(0);
 	await noHorizontalScroll(page);
 
-	await page.getByRole("link", { name: "Back to the room" }).click();
+	await toOverview(page).click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 
-	await page.getByRole("link", { name: "Gravi_Zelda" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Zelda" })
+		.click();
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Zelda" }),
 	).toBeVisible();
 	await expect(page.getByText("The goal is in logic")).toBeVisible();
-	await expect(list(page, /^Received items/)).toHaveCount(3);
-	await expect(missing.getByText("In logic", { exact: true })).toHaveCount(3);
+	await expect(list(page, /^Items received/)).toHaveCount(5);
+	await expect(checks.getByText("In logic", { exact: true })).toHaveCount(3);
 	await noHorizontalScroll(page);
 
 	await page.goto("/room/room-1/slot/Ash");
@@ -79,23 +95,20 @@ test("slot page in French", async ({ page }) => {
 	await useLocale(page, "fr");
 	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
 	await expect(
 		page.getByText("L'objectif n'est pas encore en logique"),
 	).toBeVisible();
 	await expect(
 		page.getByRole("heading", { name: "Objets reçus" }),
 	).toBeVisible();
-	await expect(list(page, /^Emplacements manquants/).first()).toContainText(
-		"Dans la logique",
-	);
-	await expect(
-		page.getByRole("link", { name: "Retour au salon" }),
-	).toBeVisible();
-
-	await expect(list(page, /^Emplacements manquants/).last()).toContainText(
-		"Hors logique",
-	);
+	const checks = list(page, /^Vérifications$/);
+	await expect(checks.first()).toContainText("En logique");
+	await show(page, "Restantes");
+	await expect(checks.last()).toContainText("Hors logique");
 
 	await page.goto("/room/room-1/slot/Gravi_Zelda");
 	await expect(page.getByText("L'objectif est en logique")).toBeVisible();
@@ -112,7 +125,7 @@ test("slot page in French", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
-test("without a ready logic the page says why, and no location has a badge", async ({
+test("without a ready logic the page says why, and no check has a mark", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
@@ -126,9 +139,9 @@ test("without a ready logic the page says why, and no location has a badge", asy
 		);
 		await expect(page.getByText(status)).toBeVisible();
 		await expect(page.getByText(/^The goal/)).toHaveCount(0);
-		const missing = list(page, /^Missing locations/);
-		await expect(missing.first()).toBeVisible();
-		await expect(missing.filter({ hasText: /logic/ })).toHaveCount(0);
+		const checks = list(page, /^Checks$/);
+		await expect(checks.first()).toBeVisible();
+		await expect(checks.filter({ hasText: /logic/ })).toHaveCount(0);
 		await noHorizontalScroll(page);
 	}
 	expect(errors).toEqual([]);
@@ -141,14 +154,19 @@ test("an old link to a tab opens the page", async ({ page }) => {
 		await page.goto(
 			`/room/room-1/slot/Gravi_Emerald?view=${view}&mockRooms=1&mockActive=1`,
 		);
-		await expect(
-			page.getByRole("checkbox", { name: "Silence this slot" }),
-		).toBeVisible();
-		await expect(list(page, /^Received items/)).toHaveCount(4);
-		await expect(list(page, /^Missing locations/).first()).toBeVisible();
+		await expect(muteButton(page)).toBeVisible();
+		await expect(list(page, /^Items received/)).toHaveCount(5);
+		await expect(list(page, /^Checks$/).first()).toBeVisible();
 	}
 	expect(errors).toEqual([]);
 });
+
+/** By its name only, or also by its state. */
+const muteButton = (page: Page, pressed?: boolean) =>
+	page.getByRole("button", {
+		name: /^(Silence|Couper les) notifications$/,
+		pressed,
+	});
 
 type Call = { cmd: string; args: Record<string, unknown> };
 type Invoke = (cmd: string, ...rest: unknown[]) => Promise<unknown>;
@@ -173,25 +191,29 @@ function calls(page: Page, cmd: string) {
 	);
 }
 
-const missingSection = (page: Page) =>
-	page.getByRole("region", { name: /^(Missing locations|Emplacements manq)/ });
+const checksSection = (page: Page) =>
+	page.getByRole("region", { name: /^(Checks|Vérifications)$/ });
 
-/** A region of the missing locations by its exact name. */
+const viewButton = (page: Page, name: string) =>
+	checksSection(page)
+		.getByRole("group", { name: /^(Checks shown|Vérifications affichées)$/ })
+		.getByRole("button", { name, exact: true });
+/** Switches to one of the three views. */
+const show = (page: Page, name: string) => viewButton(page, name).click();
+
+/** A region of the checks by its exact name. */
 const region = (page: Page, name: string) =>
-	missingSection(page).getByRole("group", { name, exact: true });
+	checksSection(page).getByRole("group", { name, exact: true });
 
 const tick = (page: Page) =>
 	page.evaluate(() => (window as unknown as MockWindow).__mockTick());
 
-/** The checks in logic, added up from the regions' counts. */
+/** The checks in logic, added up from the bars of the regions shown. */
 async function inLogicTotal(page: Page) {
-	const counts = await missingSection(page)
-		.locator("summary")
-		.allTextContents();
-	return counts.reduce(
-		(n, t) => n + Number(/(\d+) (in logic|dans la logique)/.exec(t)?.[1]),
-		0,
-	);
+	const bars = await checksSection(page)
+		.locator("summary [role=img]")
+		.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label") ?? ""));
+	return bars.reduce((n, t) => n + Number(/(\d+) in logic/.exec(t)?.[1]), 0);
 }
 
 /** Holds the next answer of `cmd`, already made; call the result to let it go and the page draw it. */
@@ -223,7 +245,7 @@ async function holdNext(page: Page, cmd: string) {
 
 /** One overview event, and the page drawn with the data it reloaded (one more check in logic). */
 async function tickAndReload(page: Page) {
-	await expect(missingSection(page).locator("summary").first()).toBeVisible();
+	await expect(checksSection(page).locator("summary").first()).toBeVisible();
 	const before = await inLogicTotal(page);
 	await page.evaluate(() => (window as unknown as MockWindow).__mockTick());
 	await expect.poll(() => inLogicTotal(page)).toBeGreaterThan(before);
@@ -234,10 +256,23 @@ test("checks are grouped by region, with counts and rows only when open", async 
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
-	// Gravi_Zelda's 3 checks in logic never change.
-	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
-	const missing = missingSection(page);
-	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
+	// A tick gets one of Gravi_Zelda's checks done.
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockTicks=0",
+	);
+	const checks = checksSection(page);
+	const names = checks.getByRole("heading", { level: 3 });
+	// Only the regions with something in logic.
+	await expect(viewButton(page, "In logic")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(names).toHaveText(["Granite Cave"]);
+	await expect(region(page, "Granite Cave")).toContainText("3 in logic");
+	await expect(checks.locator("li")).toHaveCount(3);
+
+	await show(page, "All left");
+	await expect(names).toHaveText([
 		"Granite Cave",
 		"Meteor Falls",
 		"Mt. Chimney",
@@ -248,17 +283,18 @@ test("checks are grouped by region, with counts and rows only when open", async 
 		"Safari Zone",
 		"Other checks",
 	]);
-	await expect(region(page, "Granite Cave")).toContainText(
-		"3 in logic, 3 left",
+	const bar = (name: string) => region(page, name).getByRole("img");
+	await expect(region(page, "Granite Cave")).toContainText("3 left");
+	await expect(bar("Granite Cave")).toHaveAccessibleName(
+		"3 done, 3 in logic, 6 in total",
 	);
-	await expect(region(page, "Safari Zone")).toContainText("0 in logic, 2 left");
-	await expect(region(page, "Other checks")).toContainText(
-		"0 in logic, 1 left",
-	);
+	await expect(region(page, "Safari Zone")).toContainText("2 left");
+	await expect(bar("Safari Zone")).toHaveAccessibleName(/ 0 in logic/);
+	await expect(region(page, "Other checks")).toContainText("1 left");
 	expect(await inLogicTotal(page)).toBe(3);
 
 	// Only the region with checks in logic starts open; closed ones have no rows in the page.
-	await expect(missing.locator("li")).toHaveCount(3);
+	await expect(checks.locator("li")).toHaveCount(3);
 	const safari = region(page, "Safari Zone");
 	await safari.getByRole("heading").click();
 	await expect(safari.getByRole("listitem")).toHaveCount(2);
@@ -268,6 +304,16 @@ test("checks are grouped by region, with counts and rows only when open", async 
 	await page.keyboard.press("Space");
 	await expect(safari.getByRole("listitem")).toHaveCount(2);
 	await expect(safari.locator("summary")).toBeFocused();
+
+	await show(page, "Done");
+	await expect(region(page, "Granite Cave")).toContainText("3 done");
+	await expect(region(page, "Granite Cave").locator("li")).toHaveText([
+		"Granite Cave - Hidden Item 1",
+		"Granite Cave - Hidden Item 2",
+		"Granite Cave - Hidden Item 3",
+	]);
+	await expect(region(page, "Safari Zone")).toHaveCount(0);
+	expect(await inLogicTotal(page)).toBe(3);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
@@ -276,11 +322,10 @@ test("the filter and the open regions survive an update", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(EMERALD);
-	const missing = missingSection(page);
-	const filter = missing.getByRole("searchbox", {
-		name: "Filter by location or region",
-	});
-	const status = missing.getByRole("status");
+	const checks = checksSection(page);
+	const filter = checks.getByRole("searchbox", { name: "Filter checks" });
+	await show(page, "All left");
+	const status = checks.getByRole("status");
 	await expect(status).toBeEmpty();
 	await region(page, "Granite Cave").getByRole("heading").click();
 	await region(page, "Safari Zone").getByRole("heading").click();
@@ -288,13 +333,13 @@ test("the filter and the open regions survive an update", async ({ page }) => {
 	// A region's name keeps its checks; its count stays the whole region's.
 	await filter.fill("ROUTE");
 	await expect(status).toHaveText("Results: 6 of 24");
-	await expect(missing.getByRole("heading", { level: 4 })).toHaveText([
+	await expect(checks.getByRole("heading", { level: 3 })).toHaveText([
 		"Route 104",
 		"Route 110",
 	]);
-	await expect(missing.getByRole("listitem")).toHaveCount(6);
+	await expect(checks.getByRole("listitem")).toHaveCount(6);
 	await region(page, "Route 110").getByRole("heading").click();
-	await expect(missing.locator("li")).toHaveCount(3);
+	await expect(checks.locator("li")).toHaveCount(3);
 
 	await filter.focus();
 	// Enough updates to bring Route 104 into logic.
@@ -302,20 +347,22 @@ test("the filter and the open regions survive an update", async ({ page }) => {
 		for (let i = 0; i < 8; i++)
 			await (window as unknown as MockWindow).__mockTick();
 	});
-	await expect(region(page, "Route 104")).toContainText(/[1-3] in logic/);
+	await expect(region(page, "Route 104").getByRole("img")).toHaveAccessibleName(
+		/ [1-3] in logic/,
+	);
 	await expect(filter).toBeFocused();
 	await expect(filter).toHaveValue("ROUTE");
-	await expect(missing.locator("li")).toHaveCount(3);
+	await expect(checks.locator("li")).toHaveCount(3);
 
 	// Part of a check's name.
 	await filter.fill("route 104 - item 2");
 	await expect(status).toHaveText("Results: 1 of 24");
-	await expect(missing.getByRole("listitem")).toHaveCount(1);
+	await expect(checks.getByRole("listitem")).toHaveCount(1);
 	await expect(region(page, "Route 104")).toContainText("3 left");
 
 	await filter.fill("zzz");
-	await expect(status).toHaveText("No location or region matches this filter");
-	await expect(missing.locator("li")).toHaveCount(0);
+	await expect(status).toHaveText("No check in this view matches the filter");
+	await expect(checks.locator("li")).toHaveCount(0);
 
 	// Cleared: what you opened and closed before is back, also after another update.
 	await filter.clear();
@@ -331,19 +378,21 @@ test("a new check in logic raises its region's count without opening it", async 
 	page,
 }) => {
 	await useLocale(page, "en");
-	await page.goto(EMERALD);
+	await page.goto(QUIET);
+	await show(page, "All left");
 	const chimney = region(page, "Mt. Chimney");
-	await expect(chimney).toContainText("0 in logic, 3 left");
+	const bar = chimney.getByRole("img");
+	await expect(bar).toHaveAccessibleName("0 done, 0 in logic, 3 in total");
 	await tickAndReload(page);
 	await tickAndReload(page);
-	await expect(chimney).toContainText(/[1-3] in logic, 3 left/);
+	await expect(bar).toHaveAccessibleName("0 done, 1 in logic, 3 in total");
 	await expect(chimney.locator("li")).toHaveCount(0);
 });
 
 /** Opens the slot without ticks, and waits for the read that follows the loader's. */
 async function openQuiet(page: Page, params = "") {
 	await page.goto(`${QUIET}${params}`);
-	await expect(missingSection(page)).toBeVisible();
+	await expect(checksSection(page)).toBeVisible();
 	await expect.poll(async () => (await calls(page, "get_slot")).length).toBe(2);
 }
 
@@ -358,7 +407,9 @@ test("what changes while the page opens is shown without another event", async (
 }) => {
 	await useLocale(page, "en");
 	await page.goto("/room/room-1?mockRooms=1&mockActive=1&mockTicks=0");
-	const link = page.getByRole("link", { name: "Gravi_Emerald" });
+	const link = page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" });
 	await expect(link).toBeVisible();
 	const letGo = await holdNext(page, "get_slot");
 	await link.click();
@@ -433,12 +484,18 @@ test("a failed read and another room's event change nothing", async ({
 test("an update keeps the scroll position", async ({ page }) => {
 	await useLocale(page, "en");
 	await page.goto(`${EMERALD}&mockRegions=700`);
+	await show(page, "All left");
 	await region(page, "Region 300").getByRole("heading").click();
-	const top = await page.evaluate(() => window.scrollY);
+	const scrollTop = () =>
+		page.evaluate(
+			() =>
+				document.querySelector("[data-scroll-restoration-id=page]")?.scrollTop,
+		);
+	const top = await scrollTop();
 	expect(top).toBeGreaterThan(1000);
 	await tickAndReload(page);
 	await tickAndReload(page);
-	expect(await page.evaluate(() => window.scrollY)).toBe(top);
+	expect(await scrollTop()).toBe(top);
 	await expect(region(page, "Region 300").locator("li")).toHaveCount(4);
 });
 
@@ -448,15 +505,15 @@ test("without a logic the list is flat and the filter works", async ({
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(`${EMERALD}&mockLogic=no_apworld`);
-	const missing = missingSection(page);
-	await expect(missing.getByRole("listitem")).toHaveCount(24);
-	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(0);
-	await missing.getByRole("searchbox").fill("cave");
-	await expect(missing.getByRole("listitem")).toHaveCount(3);
-	await expect(missing.getByRole("status")).toHaveText("Results: 3 of 24");
-	await missing.getByRole("searchbox").fill("zzz");
-	await expect(missing.getByRole("status")).toHaveText(
-		"No location or region matches this filter",
+	const checks = checksSection(page);
+	await expect(checks.getByRole("listitem")).toHaveCount(24);
+	await expect(checks.getByRole("heading", { level: 3 })).toHaveCount(0);
+	await checks.getByRole("searchbox").fill("cave");
+	await expect(checks.getByRole("listitem")).toHaveCount(3);
+	await expect(checks.getByRole("status")).toHaveText("Results: 3 of 24");
+	await checks.getByRole("searchbox").fill("zzz");
+	await expect(checks.getByRole("status")).toHaveText(
+		"No check in this view matches the filter",
 	);
 	expect(errors).toEqual([]);
 });
@@ -467,30 +524,30 @@ test("700 regions: closed ones have no rows, and long names fit, in French", asy
 	const errors = trackErrors(page);
 	await useLocale(page, "fr");
 	await page.goto(
-		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockRegions=700",
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
 	);
-	const missing = missingSection(page);
-	await expect(missing.getByRole("heading", { level: 4 })).toHaveCount(700);
-	await expect(missing.locator("li")).toHaveCount(5);
-	await expect(region(page, "Region 700")).toContainText(
-		"0 dans la logique, 4 restants",
-	);
+	const checks = checksSection(page);
+	await show(page, "Restantes");
+	await expect(checks.getByRole("heading", { level: 3 })).toHaveCount(700);
+	await expect(checks.locator("li")).toHaveCount(5);
+	await expect(region(page, "Region 700")).toContainText("4 restantes");
 	await noHorizontalScroll(page);
-	await missing
-		.getByRole("searchbox", { name: "Filtrer par emplacement ou région" })
+	await checks
+		.getByRole("searchbox", { name: "Filtrer les vérifications" })
 		.fill("region 700");
-	await expect(missing.getByRole("status")).toHaveText(
-		"Résultats : 4 sur 2860",
-	);
-	await expect(missing.getByRole("listitem")).toHaveCount(4);
-	await missing.getByRole("searchbox").fill("zzz");
-	await expect(missing.getByRole("status")).toHaveText(
-		"Aucun emplacement ni aucune région ne correspond à ce filtre",
+	await expect(checks.getByRole("status")).toHaveText("Résultats : 4 sur 2860");
+	await expect(checks.getByRole("listitem")).toHaveCount(4);
+	await checks.getByRole("searchbox").fill("zzz");
+	await expect(checks.getByRole("status")).toHaveText(
+		"Aucune vérification de cette vue ne correspond au filtre",
 	);
 
-	await page.goto("/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockTicks=0",
+	);
+	await show(page, "Restantes");
 	await expect(region(page, "Autres vérifications")).toContainText(
-		"0 dans la logique, 1 restant",
+		"1 restante",
 	);
 	expect(errors).toEqual([]);
 });
@@ -501,44 +558,43 @@ test("silence a slot: kept after leaving the page and after a reload, EN then FR
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(EMERALD);
-	const section = page.getByRole("region", { name: "Notifications" });
-	const silence = section.getByRole("checkbox", { name: "Silence this slot" });
-	await expect(silence).not.toBeChecked();
+	const silence = muteButton(page);
+	await expect(silence).toHaveAttribute("aria-pressed", "false");
 	await silence.focus();
 	await page.keyboard.press("Space");
-	await expect(silence).toBeChecked();
+	await expect(silence).toHaveAttribute("aria-pressed", "true");
 	await expect(silence).toBeFocused();
 	expect(await calls(page, "set_slot_muted")).toEqual([
 		{ name: "Gravi_Emerald", muted: true },
 	]);
 
-	await page.getByRole("link", { name: "Back to the room" }).click();
-	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
-	await expect(silence).toBeChecked();
+	await toOverview(page).click();
+	await page
+		.getByRole("main")
+		.getByRole("link", { name: "Gravi_Emerald" })
+		.click();
+	await expect(silence).toHaveAttribute("aria-pressed", "true");
 
 	await page.addInitScript(() =>
 		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
 	);
 	await page.reload();
-	const silenceFr = section.getByRole("checkbox", {
-		name: "Mettre cet emplacement en sourdine",
-	});
-	await expect(silenceFr).toBeChecked();
-	await silenceFr.click();
-	await expect(silenceFr).not.toBeChecked();
+	await expect(silence).toHaveAttribute("aria-pressed", "true");
+	await silence.click();
+	await expect(silence).toHaveAttribute("aria-pressed", "false");
 	await page.reload();
-	await expect(silenceFr).not.toBeChecked();
+	await expect(silence).toHaveAttribute("aria-pressed", "false");
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
 
-test("the silence checkbox doesn't flicker back when the page reloads during the save", async ({
+test("the mute button doesn't flicker back when the page reloads during the save", async ({
 	page,
 }) => {
 	await useLocale(page, "en");
 	await page.goto(EMERALD);
-	const silence = page.getByRole("checkbox", { name: "Silence this slot" });
-	await expect(silence).not.toBeChecked();
+	const silence = muteButton(page);
+	await expect(silence).toHaveAttribute("aria-pressed", "false");
 	// Holds the save until `__finishSave`.
 	await page.evaluate(() => {
 		const w = window as unknown as MockWindow;
@@ -553,13 +609,13 @@ test("the silence checkbox doesn't flicker back when the page reloads during the
 	});
 	await silence.click();
 	await tickAndReload(page);
-	expect(await silence.isChecked()).toBe(true);
+	expect(await silence.getAttribute("aria-pressed")).toBe("true");
 	await page.evaluate(() => (window as unknown as MockWindow).__finishSave());
 	await expect
 		.poll(async () => (await calls(page, "set_slot_muted")).length)
 		.toBe(1);
 	await tickAndReload(page);
-	expect(await silence.isChecked()).toBe(true);
+	expect(await silence.getAttribute("aria-pressed")).toBe("true");
 });
 
 test("a failed silence save shows an alert and restores the control, EN and FR", async ({
@@ -568,23 +624,22 @@ test("a failed silence save shows an alert and restores the control, EN and FR",
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(`${EMERALD}&mockSetPrefsError=1`);
-	const section = page.getByRole("region", { name: "Notifications" });
-	const silence = section.getByRole("checkbox");
+	const silence = muteButton(page);
 	await silence.click();
-	await expect(section.getByRole("alert")).toHaveText(
+	await expect(page.getByRole("main").getByRole("alert")).toHaveText(
 		"Could not save the silence setting: mock: set_slot_muted failed",
 	);
-	await expect(silence).not.toBeChecked();
+	await expect(silence).toHaveAttribute("aria-pressed", "false");
 
 	await page.addInitScript(() =>
 		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
 	);
 	await page.reload();
 	await silence.click();
-	await expect(section.getByRole("alert")).toHaveText(
-		"Impossible d'enregistrer la mise en sourdine : mock: set_slot_muted failed",
+	await expect(page.getByRole("main").getByRole("alert")).toHaveText(
+		"Impossible de couper ou de rétablir les notifications : mock: set_slot_muted failed",
 	);
-	await expect(silence).not.toBeChecked();
+	await expect(silence).toHaveAttribute("aria-pressed", "false");
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
@@ -640,7 +695,7 @@ for (const locale of ["en", "fr"] as const)
 			);
 			// A code is translated, not shown.
 			await expect(logicSection(page).locator("details")).toHaveCount(0);
-			await expect(missingSection(page).getByRole("listitem")).toHaveCount(24);
+			await expect(checksSection(page).getByRole("listitem")).toHaveCount(24);
 			await noHorizontalScroll(page);
 		}
 		expect(errors).toEqual([]);
@@ -772,11 +827,9 @@ test("a reason stays silent while it doesn't change, and nothing else is blocked
 		),
 	).toBe(0);
 	await expect(details.getByText("boom")).toBeVisible();
-	await page.getByRole("checkbox", { name: "Silence this slot" }).click();
-	await expect(
-		page.getByRole("checkbox", { name: "Silence this slot" }),
-	).toBeChecked();
-	await expect(list(page, /^Received items/)).toHaveCount(4);
+	await muteButton(page).click();
+	await expect(muteButton(page, true)).toBeVisible();
+	await expect(list(page, /^Items received/)).toHaveCount(5);
 });
 
 test("the detail is plain text, apart from the reason, and fits", async ({
@@ -809,7 +862,7 @@ test("setting logic up in Settings gives the open room its logic", async ({
 	await expect(page).toHaveURL(/\/settings$/);
 	await page.getByRole("button", { name: "Set up" }).click();
 	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
-	await page.getByRole("button", { name: "Back" }).click();
+	await page.getByRole("banner").getByLabel("Back").click();
 	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald/);
 	await tick(page);
 	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
@@ -826,7 +879,7 @@ test("setting logic up in Settings gives the open room its logic", async ({
 	);
 	await page.getByRole("button", { name: "Check again" }).click();
 	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
-	await page.getByRole("button", { name: "Back" }).click();
+	await page.getByRole("banner").getByLabel("Back").click();
 	await tick(page);
 	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
 	expect(errors).toEqual([]);
@@ -976,7 +1029,691 @@ test("another YAML is offered only where it can change the logic", async ({
 	}
 	for (const url of [EMERALD, `${EMERALD}&mockLogic=generator`]) {
 		await page.goto(url);
-		await expect(missingSection(page)).toBeVisible();
+		await expect(checksSection(page)).toBeVisible();
 		await expect(button).toHaveCount(0);
 	}
+});
+
+/** What the header says of the checks, in one line. */
+const legend = (page: Page) =>
+	page.getByRole("main").getByRole("list").first().getByRole("listitem");
+
+test("the header counts the checks like the sidebar, with and without logic, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	const zelda = "/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1";
+	await page.goto(`${zelda}&mockTicks=0`);
+	await expect(legend(page)).toHaveText([
+		"7 done",
+		"3 in logic",
+		"21 out of logic",
+	]);
+	await expect(
+		page.getByRole("navigation").getByRole("link", { name: /^Gravi_Zelda/ }),
+	).toHaveAccessibleName(/7 done, 3 in logic, 31 in total$/);
+	// Its bars, in the sidebar and on this page, then on the overview: as wide as the numbers say.
+	const bars = page.locator(
+		'[role=img][aria-label="7 done, 3 in logic, 31 in total"]',
+	);
+	const parts = () =>
+		bars.evaluateAll((all) =>
+			all.map((bar) =>
+				[".bg-done", ".bg-ok"].map((part) => {
+					const el = bar.querySelector(part);
+					const width = (e: Element) =>
+						Number.parseFloat(getComputedStyle(e).width);
+					return el && (width(el) / width(bar)).toFixed(2);
+				}),
+			),
+		);
+	const drawn = [(7 / 31).toFixed(2), (3 / 31).toFixed(2)];
+	expect(await parts()).toEqual([drawn, drawn]);
+	await page.keyboard.press("Alt+0");
+	await expect(page.getByRole("table")).toHaveCount(2);
+	expect(await parts()).toEqual([drawn, drawn]);
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(legend(page)).toHaveCount(3);
+	await tick(page);
+	await expect(legend(page)).toHaveText([
+		"8 done",
+		"3 in logic",
+		"20 out of logic",
+	]);
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
+		"Gravi_Zelda",
+	);
+
+	for (const logic of ["stopped", "Loading"]) {
+		await page.goto(`${QUIET}&mockLogic=${logic}`);
+		await expect(legend(page)).toHaveText(["0 done", "24 left"]);
+	}
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.goto(`${zelda}&mockTicks=0&mockLogic=stopped`);
+	await expect(legend(page)).toHaveText(["7 faites", "24 restantes"]);
+	expect(errors).toEqual([]);
+});
+
+test("a connection problem shows under the game's name", async ({ page }) => {
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockChatDown=1`);
+	const main = page.getByRole("main");
+	await expect(main.getByText("Pokemon Emerald")).toBeVisible();
+	await expect(main.getByText(/^Reconnecting in \ds$/)).toBeVisible();
+	await page.goto(QUIET);
+	await expect(main.getByText("Pokemon Emerald")).toBeVisible();
+	await expect(main.getByText(/^Reconnecting/)).toHaveCount(0);
+});
+
+test("a hinted check says who needs what, until the item is found, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(QUIET);
+	await show(page, "All left");
+	await region(page, "Route 104").getByRole("heading").click();
+	const item = (n: number) =>
+		region(page, "Route 104")
+			.getByRole("listitem")
+			.filter({ hasText: `Route 104 - Item ${n}` });
+	await expect(item(2)).toContainText("Hinted: Ash needs Morph Ball here");
+	await expect(item(1)).not.toContainText("Hinted");
+
+	await page.evaluate(async () => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		type Found = { hints: { found: boolean }[] };
+		const o = (await invoke("get_overview")) as Found;
+		const payload = {
+			...o,
+			hints: o.hints.map((h) => ({ ...h, found: true })),
+		};
+		await invoke("plugin:event|emit", { event: "overview", payload });
+	});
+	await expect(checksSection(page).getByText("Hinted")).toHaveCount(0);
+	await expect(item(2)).toBeVisible();
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.goto(`${QUIET}&mockLogic=no_apworld`);
+	await expect(
+		checksSection(page).getByText("Indice : Morph Ball est ici, pour Ash"),
+	).toBeVisible();
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("the newest items say their kind, who sent them and when, and all are counted on demand", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(QUIET);
+	const items = page.getByRole("region", { name: "Items received" });
+	const newest = items.getByRole("list").first().getByRole("listitem");
+	await expect(newest).toHaveText([
+		"Surf (progression) from Ash",
+		"Potion (filler) from yourself",
+		"Stone Badge (progression) from Misty",
+		"Potion (filler) from the server",
+		"Acro Bike (useful) from Ash",
+	]);
+	await expect(items.getByRole("time")).toHaveCount(0);
+
+	const all = items.locator("details");
+	const summary = all.locator("summary");
+	await expect(summary).toHaveText("See all 7");
+	const column = page.locator("[data-scroll-restoration-id=page]");
+	await summary.scrollIntoViewIfNeeded();
+	await summary.focus();
+	const top = await column.evaluate((el) => el.scrollTop);
+	await page.keyboard.press("Enter");
+	await expect(all.getByRole("listitem")).toHaveText([
+		"Acro Bike ×1",
+		"Potion ×4",
+		"Stone Badge ×1",
+		"Surf ×1",
+	]);
+	expect(await column.evaluate((el) => el.scrollTop)).toBe(top);
+
+	// The mock sends this game its first item at the 11th tick.
+	for (let i = 0; i < 11; i++) await tick(page);
+	await expect(newest).toHaveCount(5);
+	await expect(newest.first()).toHaveText("Rupee (filler) from Lucas now");
+	await expect(summary).toHaveText("See all 8");
+	await expect(summary).toBeFocused();
+	await expect(all.getByRole("listitem")).toHaveCount(5);
+	await page.keyboard.press("Enter");
+	await expect(all.getByRole("listitem")).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+/** Sends the page the room's overview with these hints. */
+const sendHints = (page: Page, hints: object[]) =>
+	page.evaluate(async (hints) => {
+		const { invoke } = (window as unknown as MockWindow).__TAURI_INTERNALS__;
+		const o = (await invoke("get_overview")) as object;
+		await invoke("plugin:event|emit", {
+			event: "overview",
+			payload: { ...o, hints },
+		});
+	}, hints);
+
+test("the game's hints to find are sentences, for it then against it, with its points, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	const hints = (name: string) => page.getByRole("region", { name });
+	const own = {
+		receiving: "Gravi_Emerald",
+		finding: "Gravi_Emerald",
+		item: "Surf",
+		location: "Route 110 - Item 1",
+		entrance: "",
+		found: false,
+		status: 0,
+		item_flags: 1,
+	};
+	await useLocale(page, "en");
+	await page.goto(QUIET);
+	const en = hints("Hints");
+	await expect(en).toContainText("12 points, one costs 5");
+	// Not the one already found.
+	await expect(en.getByRole("listitem")).toHaveText([
+		"Your Mach Bike (progression) is in Link's world, at Route 119 - Hidden Item",
+		"Ash needs Morph Ball (progression) from you, at Route 104 - Item 2",
+		"Gravi_Zelda needs Progressive Glove (progression) from you, at Rusturf Tunnel - Item 1",
+	]);
+	// Another of your games has your colour.
+	const colour = (name: string) =>
+		en
+			.getByText(name, { exact: true })
+			.evaluate((el) => getComputedStyle(el).color);
+	expect(await colour("Gravi_Zelda")).not.toBe(await colour("Ash"));
+	await sendHints(page, [own]);
+	await expect(en.getByRole("listitem")).toHaveText([
+		"Your Surf (progression) is in your own world, at Route 110 - Item 1",
+	]);
+	await sendHints(page, [{ ...own, found: true }]);
+	await expect(en).toContainText("No hints left to find");
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.goto(QUIET);
+	const fr = hints("Indices");
+	await expect(fr).toContainText("12 points, 5 par indice");
+	await expect(fr.getByRole("listitem")).toHaveText([
+		"Votre Mach Bike (progression) est chez Link, à Route 119 - Hidden Item",
+		"Ash attend Morph Ball (progression), qui est chez vous, à Route 104 - Item 2",
+		"Gravi_Zelda attend Progressive Glove (progression), qui est chez vous, à Rusturf Tunnel - Item 1",
+	]);
+	await sendHints(page, [own]);
+	await expect(fr.getByRole("listitem")).toHaveText([
+		"Votre Surf (progression) est dans votre propre monde, à Route 110 - Item 1",
+	]);
+	await page.goto(`${QUIET}&mockHints=0`);
+	await expect(fr).toContainText("Aucun indice à trouver");
+	expect(errors).toEqual([]);
+});
+
+test("items and hints stay beside the checks, whole, EN and FR", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	for (const locale of ["en", "fr"]) {
+		if (locale === "fr")
+			await page.addInitScript(() =>
+				localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+			);
+		await page.goto(QUIET);
+		const checks = checksSection(page);
+		const items = page.getByRole("region", {
+			name: /^(Items received|Objets reçus)$/,
+		});
+		await expect(items).toBeVisible();
+		await sendHints(page, [
+			{
+				receiving: "Gravi_Emerald",
+				finding: "Ash",
+				item: "ProgressiveItem".repeat(4),
+				location: "LongPlaceName".repeat(6),
+				entrance: "",
+				found: false,
+				status: 0,
+				item_flags: 1,
+			},
+		]);
+		const hints = page.getByRole("region", { name: /^(Hints|Indices)$/ });
+		await expect(hints.getByRole("listitem")).toHaveCount(1);
+		await page.evaluate(() => document.fonts.ready);
+		const [a, b] = [await checks.boundingBox(), await items.boundingBox()];
+		if (!a || !b) throw new Error("not shown");
+		expect(b.x).toBeGreaterThanOrEqual(a.x + a.width);
+		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
+		// In their column.
+		for (const s of [checks, items, hints])
+			expect(await s.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+				true,
+			);
+		await noHorizontalScroll(page);
+	}
+});
+
+test("/ goes to the filter from anywhere on a game's page, and is typed in a field", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(QUIET);
+	const filter = checksSection(page).getByRole("searchbox");
+	await expect(filter).toBeVisible();
+	await page.keyboard.press("/");
+	await expect(filter).toBeFocused();
+	await expect(filter).toHaveValue("");
+	await page.keyboard.type("a/b");
+	await expect(filter).toHaveValue("a/b");
+	await page.keyboard.press("Alt+c");
+	await page.keyboard.type("/");
+	await expect(page.locator("#chat-input")).toHaveValue("/");
+
+	// Not behind an open dialog, nor on a page without the filter.
+	await page.keyboard.press("Escape");
+	await page.keyboard.press("?");
+	await page.keyboard.press("/");
+	await expect(filter).not.toBeFocused();
+	await expect(page.getByRole("dialog")).toBeVisible();
+	await page.keyboard.press("Alt+0");
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await page.keyboard.press("/");
+	await expect(page.locator("input:focus")).toHaveCount(0);
+	expect(errors).toEqual([]);
+});
+
+test("each view says when it is empty, EN and FR", async ({ page }) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockLogic=Stuck`);
+	const status = checksSection(page).getByRole("status");
+	await expect(status).toHaveText("Nothing is in logic right now");
+	await show(page, "Done");
+	await expect(status).toHaveText("No check is done yet");
+	await show(page, "All left");
+	await expect(status).toBeEmpty();
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	// Also in the other language: the view is in the address.
+	await page.reload();
+	await expect(viewButton(page, "Restantes")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await show(page, "En logique");
+	await expect(status).toHaveText("Rien n'est en logique pour le moment");
+	await show(page, "Faites");
+	await expect(status).toHaveText("Aucune vérification n'est encore faite");
+	expect(errors).toEqual([]);
+});
+
+/** Answers every `get_slot` with the check `id` done. */
+const finish = (page: Page, ...ids: number[]) =>
+	page.evaluate((ids) => {
+		const w = window as unknown as MockWindow;
+		const { invoke } = w.__TAURI_INTERNALS__;
+		type Slot = {
+			logic: { detail: { in_logic: number } };
+			missing: { id: number; in_logic: boolean }[];
+			done: object[];
+		};
+		w.__TAURI_INTERNALS__.invoke = async (cmd, ...rest) => {
+			const answer = await invoke(cmd, ...rest);
+			if (cmd !== "get_slot") return answer;
+			const s = answer as Slot;
+			const now = s.missing.filter((c) => ids.includes(c.id));
+			s.missing = s.missing.filter((c) => !ids.includes(c.id));
+			s.done.push(...now.map(({ in_logic: _, ...c }) => c));
+			s.logic.detail.in_logic = s.missing.filter((c) => c.in_logic).length;
+			return s;
+		};
+	}, ids);
+
+test("a check that gets done moves to Done, and the focus stays in the list when its region goes", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const names = checksSection(page).getByRole("heading", { level: 3 });
+	await expect(names).toHaveText(["Granite Cave", "Meteor Falls"]);
+	const granite = region(page, "Granite Cave");
+	await granite.locator("summary").focus();
+	await finish(page, 1001);
+	await tick(page);
+	await expect(granite.locator("li")).toHaveCount(2);
+	await expect(granite.locator("summary")).toBeFocused();
+
+	// Its last ones: the next region takes its place and the focus.
+	await finish(page, 1002, 1003);
+	await tick(page);
+	await expect(names).toHaveText(["Meteor Falls", "Mt. Chimney"]);
+	await expect(region(page, "Meteor Falls").locator("summary")).toBeFocused();
+
+	await show(page, "Done");
+	await expect(names).toHaveText(["Granite Cave"]);
+	await expect(granite).toContainText("3 done");
+	expect(errors).toEqual([]);
+});
+
+test("the view stays through updates, also while the logic loads again", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockLogic=stopped`);
+	await expect(viewButton(page, "In logic")).toHaveCount(0);
+	await expect(viewButton(page, "All left")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+	await expect(checksSection(page).locator("details")).toHaveCount(0);
+	await show(page, "Done");
+	await page.getByRole("button", { name: "Retry" }).click();
+	await tick(page);
+	await expect(viewButton(page, "In logic")).toBeVisible();
+	await expect(viewButton(page, "Done")).toHaveAttribute(
+		"aria-pressed",
+		"true",
+	);
+});
+
+const hintDialog = (page: Page) =>
+	page.getByRole("dialog", {
+		name: /^(Request a hint|Demander un indice) (for|pour) Gravi_\w+$/,
+	});
+const hintName = (page: Page) => hintDialog(page).getByLabel(/^(Name|Nom)$/);
+const sendHint = (page: Page) =>
+	hintDialog(page).getByRole("button", {
+		name: /^(Request hint|Demander l'indice)$/,
+	});
+/** The button at the end of a check's row. */
+const bulb = (page: Page, check: string) =>
+	checksSection(page).getByRole("button", {
+		name: `Request a hint for ${check}`,
+		exact: true,
+	});
+
+test("Alt+R asks for an item: Enter sends it once, and the hint appears on the page", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const mute = muteButton(page);
+	await mute.focus();
+	await page.keyboard.press("Alt+r");
+	await expect(hintDialog(page)).toContainText("12 points, one costs 5");
+	await expect(hintName(page)).toBeFocused();
+	await expect(hintName(page)).toHaveValue("");
+	await page.keyboard.press("Enter");
+	await page.keyboard.type("Surf");
+	await expect(sendHint(page)).toBeEnabled();
+	expect(await calls(page, "request_hint")).toEqual([]);
+
+	// Again before the answer, then after it.
+	const answer = await holdNext(page, "request_hint");
+	await page.keyboard.press("Enter");
+	await page.keyboard.press("Enter");
+	await answer();
+	await page.keyboard.press("Enter");
+	const status = hintDialog(page).getByRole("status");
+	await expect(status).toHaveText(
+		"Hint requested: it appears in Gravi_Emerald's hints when the server answers.",
+	);
+	expect(await calls(page, "request_hint")).toEqual([
+		{ name: "Gravi_Emerald", kind: "Item", target: "Surf" },
+	]);
+	await tick(page);
+	await expect(hintDialog(page)).toContainText("7 points, one costs 5");
+	await page.keyboard.press("Escape");
+	await expect(hintDialog(page)).toBeHidden();
+	await expect(mute).toBeFocused();
+	await expect(page.getByRole("region", { name: "Hints" })).toContainText(
+		"Your Surf",
+	);
+
+	// Opened again, it is empty.
+	await page
+		.getByRole("button", { name: "Request a hint", exact: true })
+		.click();
+	await expect(status).toBeEmpty();
+	await hintDialog(page).getByRole("button", { name: "Close" }).click();
+	await expect(hintDialog(page)).toBeHidden();
+	expect(errors).toEqual([]);
+});
+
+test("a check's bulb only opens the form, filled in; once hinted, the next bulb has the focus", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	await show(page, "All left");
+	await region(page, "Route 104").getByRole("heading").click();
+	// Hinted already.
+	await expect(bulb(page, "Route 104 - Item 2")).toHaveCount(0);
+
+	// Held down, Enter repeats: none of them may send.
+	await bulb(page, "Route 104 - Item 1").focus();
+	for (let i = 0; i < 4; i++) await page.keyboard.down("Enter");
+	await page.keyboard.up("Enter");
+	await expect(hintDialog(page)).toBeVisible();
+	await expect(hintDialog(page).getByLabel("About")).toHaveValue("Location");
+	await expect(hintName(page)).toHaveValue("Route 104 - Item 1");
+	await expect(sendHint(page)).toBeEnabled();
+	await page.keyboard.press("Enter");
+	// The second half of a double click on a bulb that is where the form then has this button.
+	const box = await sendHint(page).boundingBox();
+	if (!box) throw new Error("no box");
+	await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+	await page.mouse.down({ clickCount: 2 });
+	await page.mouse.up({ clickCount: 2 });
+	expect(await calls(page, "request_hint")).toEqual([]);
+
+	await sendHint(page).dblclick();
+	await expect(hintDialog(page).getByRole("status")).toContainText(
+		"Hint requested",
+	);
+	expect(await calls(page, "request_hint")).toEqual([
+		{
+			name: "Gravi_Emerald",
+			kind: "Location",
+			target: "Route 104 - Item 1",
+		},
+	]);
+	await tick(page);
+	await expect(
+		region(page, "Route 104").getByText("Hinted:", { exact: false }),
+	).toHaveCount(2);
+	await expect(sendHint(page)).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(bulb(page, "Route 104 - Item 1")).toHaveCount(0);
+	await expect(bulb(page, "Route 104 - Item 3")).toBeFocused();
+	expect(errors).toEqual([]);
+});
+
+test("closing the hint form gives the focus to what took the place of a check that got done meanwhile", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const granite = region(page, "Granite Cave");
+	const [first, second] = await granite
+		.getByRole("button")
+		.evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")));
+	await granite.getByRole("button", { name: first ?? "" }).click();
+	await expect(hintDialog(page)).toBeVisible();
+	await finish(page, 1001);
+	await tick(page);
+	await expect(granite.locator("li")).toHaveCount(2);
+	await expect(hintDialog(page)).toBeVisible();
+	await page.keyboard.press("Escape");
+	await expect(
+		granite.getByRole("button", { name: second ?? "" }),
+	).toBeFocused();
+
+	await show(page, "Done");
+	await expect(granite.locator("li")).toHaveCount(1);
+	await expect(granite.getByRole("button")).toHaveCount(0);
+});
+
+test("the hint form of a game says why it can't send, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	const status = hintDialog(page).getByRole("status");
+	const ask = page.getByRole("button", {
+		name: /^(Request a hint|Demander un indice)$/,
+	});
+	await page.goto(`${QUIET}&mockChatDown=1`);
+	await ask.click();
+	await expect(status).toHaveText(
+		"Not sent: Gravi_Emerald isn't connected to the room.",
+	);
+	await expect(sendHint(page)).toBeDisabled();
+
+	await page.goto(QUIET.replace("Emerald", "Zelda"));
+	await ask.click();
+	await expect(hintDialog(page)).toContainText("2 points, one costs 6");
+	await expect(status).toHaveText(
+		"Not enough hint points: Gravi_Zelda can't pay for a hint yet.",
+	);
+	await hintName(page).fill("Hookshot");
+	await page.keyboard.press("Enter");
+	expect(await calls(page, "request_hint")).toEqual([]);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.goto(`${QUIET}&mockHintError=NotEnoughPoints`);
+	await ask.click();
+	await hintName(page).fill("Surf");
+	await sendHint(page).click();
+	await expect(status).toHaveText(
+		"Pas assez de points d'indice : Gravi_Emerald ne peut pas encore payer un indice.",
+	);
+	await expect(hintName(page)).toHaveValue("Surf");
+	await expect(hintDialog(page)).toBeInViewport({ ratio: 1 });
+	expect(errors).toEqual([]);
+});
+
+test("Alt+R works on a game's page only, and going to another game closes the form", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await openQuiet(page);
+	const dialogs = page.locator("dialog[open]");
+	await page.keyboard.press("Alt+r");
+	await hintName(page).fill("Surf");
+	await page.keyboard.press("Alt+2");
+	const main = page.getByRole("main");
+	await expect(
+		main.getByRole("heading", { name: "Gravi_Zelda" }),
+	).toBeVisible();
+	await expect(dialogs).toHaveCount(0);
+	await page.keyboard.press("Alt+r");
+	await expect(
+		page.getByRole("dialog", { name: "Request a hint for Gravi_Zelda" }),
+	).toBeVisible();
+	await expect(hintName(page)).toHaveValue("");
+
+	for (const [keys, title] of [
+		["Alt+h", "Hints"],
+		["Alt+0", "Room overview"],
+	]) {
+		await page.keyboard.press(keys);
+		await expect(main.getByRole("heading", { name: title })).toBeVisible();
+		await page.keyboard.press("Alt+r");
+		await expect(dialogs).toHaveCount(0);
+	}
+	expect(errors).toEqual([]);
+});
+
+for (const [state, en, fr] of [
+	["Connecting", "Connecting", "Connexion…"],
+	["Refused", "Refused: InvalidSlot", "Refusé : InvalidSlot"],
+])
+	test(`a game that never connected claims nothing it doesn't know: ${state}, EN and FR`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		const params = `mockRooms=1&mockActive=1&mockTicks=0&mockNeverConnected=${state}`;
+		const main = page.getByRole("main");
+		for (const [locale, why, not, done] of [
+			["en", en, "Not connected", "Done"],
+			["fr", fr, "Non connecté", "Faites"],
+		] as const) {
+			await page.addInitScript(
+				(l) => localStorage.setItem("PARAGLIDE_LOCALE", l),
+				locale,
+			);
+			await page.goto(`/room/room-1/slot/Gravi_Emerald?${params}`);
+			const status = checksSection(page).getByRole("status");
+			await expect(main.getByText(why, { exact: true })).toBeVisible();
+			await expect(status).toHaveText(not);
+			await show(page, done);
+			await expect(status).toHaveText(not);
+			const items = page.getByRole("region", {
+				name: /^(Items received|Objets reçus)$/,
+			});
+			await expect(items.getByText(not)).toBeVisible();
+			const hints = page.getByRole("region", { name: /^(Hints|Indices)$/ });
+			// Another of your games knows of this one.
+			await expect(hints.getByRole("listitem")).toHaveCount(1);
+			await expect(main).not.toContainText(
+				/\b0\b|Loading|Chargement|No items|Aucun/,
+			);
+			await noHorizontalScroll(page);
+
+			await page.goto(`/?${params}`);
+			const row = main.getByRole("row", { name: /^Gravi_Emerald/ });
+			await expect(row.getByRole("rowheader")).toHaveText(
+				`Gravi_Emerald ${why}`,
+			);
+			// Checks, logic, hints, last item.
+			await expect(row.getByRole("cell")).toHaveText(["—", "—", "1", "—"]);
+			await expect(
+				page.getByRole("navigation").getByRole("link", { name: /^Gravi_E/ }),
+			).toHaveAccessibleName(
+				// The strip's panel also has the game.
+				new RegExp(`^Gravi_Emerald ${not} Alt 1( Pokemon Emerald)?$`),
+			);
+		}
+
+		// What isn't known isn't "not received" either.
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("surf");
+		await expect(page.getByRole("dialog").getByRole("status")).toHaveText(
+			"Aucun résultat",
+		);
+		expect(errors).toEqual([]);
+	});
+
+test("the hint form of a game that never connected gives no points", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockNeverConnected=Connecting`);
+	await expect(checksSection(page)).toBeVisible();
+	await page.keyboard.press("Alt+r");
+	await expect(hintDialog(page).getByRole("status")).toHaveText(
+		"Not sent: Gravi_Emerald isn't connected to the room.",
+	);
+	await expect(hintDialog(page)).not.toContainText("points");
 });

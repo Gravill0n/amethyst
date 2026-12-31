@@ -12,7 +12,7 @@ const sentLocales = (page: Page) =>
 			.map((c) => c.args.locale),
 	);
 
-test("language switch moves the header to French and survives a reload", async ({
+test("choosing a language changes the app and its notifications, in place, and survives a restart", async ({
 	page,
 }) => {
 	const errors: string[] = [];
@@ -26,26 +26,43 @@ test("language switch moves the header to French and survives a reload", async (
 		Object.defineProperty(navigator, "languages", { get: () => ["en-US"] });
 	});
 
-	await page.goto("/");
-	await expect(page.getByRole("group", { name: "Language" })).toBeVisible();
+	await page.goto("/settings?mockRooms=1&mockActive=1");
+	const english = page.getByRole("combobox", { name: "Language" });
+	await expect(english).toHaveValue("en");
+	await expect(english).toHaveAccessibleDescription(
+		"Changes the app and its notifications.",
+	);
 	await expect(page.locator("html")).toHaveAttribute("lang", "en");
 	expect(await sentLocales(page)).toEqual(["en"]);
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	await english.focus();
+	const top = (await english.boundingBox())?.y ?? 0;
 
-	await page.getByRole("button", { name: "FR" }).click();
+	await english.selectOption("Français");
 
-	const french = page.getByRole("group", { name: "Langue" });
-	await expect(french).toBeVisible();
-	await expect(page.getByRole("button", { name: "FR" })).toHaveAttribute(
-		"aria-pressed",
-		"true",
-	);
+	const french = page.getByRole("combobox", { name: "Langue" });
+	await expect(french).toHaveValue("fr");
+	await expect(french).toBeFocused();
+	await expect(french).toBeInViewport({ ratio: 1 });
+	await expect(page).toHaveURL(/\/settings\b/);
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
 	expect(await sentLocales(page)).toEqual(["fr"]);
+	// The texts above it may wrap differently.
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	const moved = ((await french.boundingBox())?.y ?? 0) - top;
+	expect(Math.abs(moved)).toBeLessThan(100);
 
 	await page.reload();
-	await expect(french).toBeVisible();
+	await expect(french).toHaveValue("fr");
 	await expect(page.locator("html")).toHaveAttribute("lang", "fr");
 	expect(await sentLocales(page)).toEqual(["fr"]);
+	// Only a change of language takes the focus.
+	await expect(french).not.toBeFocused();
+
+	await french.selectOption("English");
+	await expect(english).toBeFocused();
+	await expect(page.locator("html")).toHaveAttribute("lang", "en");
+	expect(await sentLocales(page)).toEqual(["en"]);
 
 	expect(errors).toEqual([]);
 });

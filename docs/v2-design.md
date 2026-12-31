@@ -1,7 +1,7 @@
 # v2 design: apworld logic, new screens, notifications in the app
 
 Decided 2026-12-30, after the proof of concept (M0–M5). This is the spec for M6, M7 and M8 of the
-[roadmap](../ROADMAP.md). M6 is built; M7 and M8 are not yet.
+[roadmap](../ROADMAP.md). M6 and M7 are built; M8 is not yet.
 
 ## Why
 - PopTracker packs caused large bugs and slowness, and many games have no pack.
@@ -131,19 +131,22 @@ Mockups were drawn for 12 screens and are kept outside this public repo, in `tas
 - **Top bar:** back, forward, the "Go to a game, check, item or player" box, and (M8) the bell with its unread count.
 - **Chat** on the right, with the name it sends as. Room chat in M7, per game in M8.
 - With no room connected there are no games and no chat.
+- **Below 1360 px wide** (the default window included) the sidebar is a narrow strip: short game names with their
+  count, the full name on hover or focus. The chat is always visible.
+- **Going back never connects a room:** its page says that it isn't connected and has a Connect button.
 
 | Screen | Content |
 |---|---|
-| Room overview | Your games, then the other players: checks done, in logic, hints, last item, status. Sort and filters as today |
-| Game page | Progress bar (done, in logic, out of logic), goal in or out of logic, Request a hint, mute bell. Checks by region with In logic / All left / Done and a filter; items received; hints. Regions with nothing in logic start closed |
+| Room overview | Your games: checks done, in logic, hints, last item received; connection and goal only when there is something to say. Then the other players: checks done, status, last item sent. Sort and filters as before |
+| Game page | Progress bar (done, in logic, out of logic), goal in or out of logic, Request a hint, mute bell. Checks by region with In logic / All left / Done and a filter; items received; hints. "In logic" lists only the regions with something in logic. Item times are not kept after a restart |
 | Game page without logic | The reason and its action ("Choose the YAML"), then a flat list of checks |
 | Hints | What you need, then what others need from you. Request form with points and cost. Filters by game and To find / Found / All |
 | Notification center | Panel from the bell, see M8 |
 | Go to anything | Ctrl+K: games, checks, items, pages, actions |
 | Keyboard shortcuts | List opened with `?` |
-| Settings | Logic (Archipelago, apworlds, YAML folder, each with its state), notifications, language, shortcuts |
-| Rooms, Edit a room | Same features as today |
-| Add a room | Two steps with no sidebar. The second shows whether logic is ready for each game |
+| Settings | Logic (Archipelago, the helper, Universal Tracker, and the apworld and YAML folders with their file counts; Archipelago decides where these two are), notifications, language, shortcuts |
+| Rooms, Edit a room | Same features as before. Save checks a changed server or password first. A saved password never goes to another host |
+| Add a room | Two steps with no sidebar. After "Add room" the page stays and shows each game's logic as it loads: the server gives what it needs only to a real connection. A room link that can't be read stops both forms |
 
 **Look**
 - Background `#221C33`, sidebar `#1B1629`, panels `#2B2440`, raised `#3A3056`, lines `#463B66`; text `#F1EDFA`,

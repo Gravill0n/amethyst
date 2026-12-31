@@ -1,23 +1,8 @@
-import { getRouteApi, Link, useNavigate } from "@tanstack/react-router";
-import {
-	ArrowDown,
-	ArrowUp,
-	Info,
-	OctagonPause,
-	TriangleAlert,
-	Unplug,
-	X,
-} from "lucide-react";
-import { useEffect, useState } from "react";
-import {
-	activateRoom,
-	type ConnState,
-	disconnectRoom,
-	getOverview,
-	type Overview,
-	onOverview,
-	type SlotRow,
-} from "../ipc.ts";
+import { getRouteApi, Link, useRouterState } from "@tanstack/react-router";
+import { ArrowDown, ArrowUp, Flag, Info, TriangleAlert, X } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import type { ConnState, Overview, ReceivedItem, SlotRow } from "../ipc.ts";
+import { connect, currentOverview, useOverview } from "../live.ts";
 import {
 	FILTERS,
 	type Filter,
@@ -25,6 +10,9 @@ import {
 	loadFilter,
 	loadSort,
 	logicCell,
+	logicOf,
+	neverConnected,
+	openHints,
 	type Sort,
 	type SortKey,
 	saveFilter,
@@ -33,59 +21,108 @@ import {
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
-import { ChatPanel } from "./chat-panel.tsx";
+import { PageHeader, PressedGroup, ProgressBar, useKeptFocus } from "../ui.tsx";
+import { Part } from "./chat-panel.tsx";
+import { Alert, primary, secondary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id");
 
-const button =
-	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium";
+/** The overview's `?player=`: another player, whose row gets the focus. */
+export const validateRoomSearch = ({
+	player,
+}: Record<string, unknown>): { player?: string } => ({
+	player: typeof player === "string" && player ? player : undefined,
+});
 
-/** Opens room `id`: shows it if it's the live one, else activates it first. */
-export async function loadOverview(id: string): Promise<Overview> {
-	const live = await getOverview();
-	if (live?.room_id === id) return live;
-	await activateRoom(id);
-	const o = await getOverview();
-	if (!o) throw new Error(`room ${id} did not activate`);
-	return o;
+/** Connects room `id`; `error` says why it isn't connected after all. */
+function useConnect(id: string) {
+	const [pending, setPending] = useState(false);
+	const [error, setError] = useState<string | null>(null);
+
+	async function run() {
+		if (pending) return;
+		setPending(true);
+		setError(null);
+		try {
+			await connect(id);
+			if (currentOverview()?.banner === "PasswordUnavailable")
+				setError(m.overview_password_still());
+		} catch {
+			setError(m.rooms_connect_failed());
+		} finally {
+			setPending(false);
+		}
+	}
+	return { pending, error, run };
+}
+
+/** What a page of room `id` shows while that room isn't the connected one: going back in the history
+ * must not connect it by itself. */
+export function NotConnected({ id }: { id: string }) {
+	const { pending, error, run } = useConnect(id);
+	const main = useRef<HTMLElement>(null);
+	// Once connected, the room's page takes the place of this one and of its button: the page column
+	// gets the focus, as on any new page.
+	useEffect(() => {
+		const column = main.current?.parentElement;
+		return () => {
+			if (document.activeElement === document.body) column?.focus();
+		};
+	}, []);
+	return (
+		<main ref={main} className={page}>
+			<PageHeader title={m.not_connected_heading()} />
+			<p className="text-dim">{m.not_connected_body()}</p>
+			<Alert text={error} />
+			<div className="flex items-center gap-4">
+				<button
+					type="button"
+					onClick={run}
+					aria-disabled={pending}
+					aria-busy={pending}
+					className={`${primary} aria-disabled:opacity-50`}
+				>
+					{m.rooms_connect()}
+				</button>
+				<Link to="/" className="underline">
+					{m.rooms_back()}
+				</Link>
+			</div>
+		</main>
+	);
 }
 
 /** `ClientStatus` 0/5/10/20/30; null or anything else is Unknown. */
 export function goalLabel(status: number | null): string {
 	switch (status) {
+		case 0:
+			return m.overview_goal_offline();
 		case 5:
 			return m.overview_goal_connected();
 		case 10:
 			return m.overview_goal_ready();
 		case 20:
 			return m.overview_goal_playing();
-		case 30:
+		case GOAL:
 			return m.overview_goal_goal();
 		default:
 			return m.overview_goal_unknown();
 	}
 }
 
-export function stateText(
-	state: ConnState,
-	now: number,
-	locale: string = getLocale(),
-): string {
+/** What is wrong with a connection, null if nothing is. */
+export function trouble(state: ConnState, now: number): string | null {
 	switch (state.kind) {
 		case "Connecting":
 			return m.overview_state_connecting();
-		case "Connected":
-			return m.overview_state_connected();
 		case "Reconnecting":
 			return m.overview_state_reconnecting({
 				seconds: Math.max(0, Math.ceil((state.detail.retry_at - now) / 1000)),
 			});
 		case "Refused":
 			return m.overview_state_refused({ reason: state.detail.join(", ") });
-		case "WebTracker":
-			return m.overview_state_web_tracker({
-				ago: relativeTime(state.detail.updated_at, now, locale),
-			});
+		default:
+			return null;
 	}
 }
 
@@ -95,87 +132,68 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 	["minute", 60],
 ];
 
-/** "—" when null, else "5 minutes ago" in `locale`. */
+/** The time, every second. */
+export function useNow(): number {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		const t = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(t);
+	}, []);
+	return now;
+}
+
+/** "5 min. ago" in `locale`, "now" under a minute. */
 export function relativeTime(
-	then: number | null,
+	then: number,
 	now: number,
-	locale: string,
+	locale: string = getLocale(),
 ): string {
-	if (then === null) return "—";
 	const secs = Math.round((then - now) / 1000);
-	const fmt = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+	const fmt = new Intl.RelativeTimeFormat(locale, {
+		numeric: "auto",
+		style: "short",
+	});
 	for (const [unit, size] of UNITS)
 		if (Math.abs(secs) >= size)
 			return fmt.format(Math.round(secs / size), unit);
-	return fmt.format(secs, "second");
+	return fmt.format(0, "second");
 }
 
-function SortHeader(props: {
-	k: SortKey;
-	label: string;
-	title?: string;
-	sort: Sort;
-	onSort: (k: SortKey) => void;
-}) {
-	const active = props.sort.key === props.k;
-	const Arrow = props.sort.dir === "asc" ? ArrowUp : ArrowDown;
-	return (
-		<th
-			scope="col"
-			aria-sort={
-				active
-					? props.sort.dir === "asc"
-						? "ascending"
-						: "descending"
-					: "none"
-			}
-			className="p-2 font-medium"
-		>
-			<button
-				type="button"
-				title={props.title}
-				onClick={() => props.onSort(props.k)}
-				className="inline-flex items-center gap-1 rounded hover:text-neutral-900"
-			>
-				{props.label}
-				{active && <Arrow aria-hidden size={14} />}
-			</button>
-		</th>
+/** "301 checks in logic across your 8 games. Gravi_Emerald is stuck." */
+function summary(o: Overview, now: number): string {
+	const mine = o.slots.filter((s) => s.mine);
+	const counts = mine.flatMap((s) =>
+		s.logic?.kind === "Ready" ? s.logic.detail.in_logic : [],
 	);
-}
-
-function LogicCell({ slot }: { slot: SlotRow }) {
-	const { text, why } = logicCell(slot.logic);
-	const tone =
-		slot.logic?.kind === "Ready" ? "tabular-nums" : "text-neutral-500";
-	return (
-		<span className="inline-flex items-center gap-1">
-			<span title={why} className={tone}>
-				{text}
-				{why && <span className="sr-only"> ({why})</span>}
-			</span>
-			{slot.stuck && (
-				<span
-					title={m.overview_logic_stuck_title()}
-					className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
-				>
-					<OctagonPause aria-hidden size={12} />
-					{m.overview_logic_stuck()}
-				</span>
-			)}
-		</span>
+	const checks = counts.reduce((a, b) => a + b, 0);
+	const stuck = mine.filter((s) => s.stuck);
+	// All of them come from the same reading of the tracker.
+	const tracked = o.slots.flatMap((s) =>
+		s.state.kind === "WebTracker" ? s.state.detail.updated_at : [],
 	);
+	return [
+		counts.length === 0
+			? m.rooms_games({ count: mine.length, seed: o.seed_name })
+			: counts.length < mine.length
+				? m.overview_summary_partial({
+						checks,
+						ready: counts.length,
+						total: mine.length,
+					})
+				: m.overview_summary({ checks, games: mine.length }),
+		stuck.length === 1 && m.overview_summary_stuck_one({ name: stuck[0].name }),
+		stuck.length > 1 && m.overview_summary_stuck({ count: stuck.length }),
+		tracked.length > 0 &&
+			m.overview_summary_web_tracker({
+				count: tracked.length,
+				ago: relativeTime(Math.max(...tracked), now),
+			}),
+	]
+		.filter(Boolean)
+		.join(" ");
 }
 
-const BADGE: Record<ConnState["kind"], string> = {
-	Connected: "bg-emerald-100 text-emerald-800",
-	Connecting: "bg-amber-100 text-amber-800",
-	Reconnecting: "bg-amber-100 text-amber-800",
-	Refused: "bg-red-100 text-red-800",
-	WebTracker: "bg-slate-100 text-slate-800",
-};
-
-const BANNER: Record<NonNullable<Overview["banner"]>, () => string> = {
+export const BANNER: Record<NonNullable<Overview["banner"]>, () => string> = {
 	PasswordRejected: m.overview_banner_password_rejected,
 	PasswordUnavailable: m.overview_banner_password_unavailable,
 	WebTrackerUnavailable: m.overview_banner_web_tracker_unavailable,
@@ -187,40 +205,287 @@ const FILTER_LABEL: Record<Filter, () => string> = {
 	stuck: m.overview_filter_stuck,
 };
 
+const GOAL = 30;
+
+const page = "max-w-5xl space-y-4.5 p-4 leading-5.5 outline-none";
+export const head =
+	"px-2.5 py-1.5 text-left font-normal tight:px-1.5 tight:text-[13px]";
+export const cell = "h-11.5 px-2.5 py-1 tight:px-1.5";
+/** The second line of a cell. */
+export const small = "block text-[13px] leading-4.5";
+
+type Sorting = { sort: Sort; onSort: (k: SortKey) => void };
+
+/** A column that sorts by its value, or by either of the two that its cells show. */
+function SortHeader(
+	props: Sorting & {
+		width: string;
+		by: { k: SortKey; label: string; title?: string }[];
+	},
+) {
+	const { sort, onSort, width, by } = props;
+	const Arrow = sort.dir === "asc" ? ArrowUp : ArrowDown;
+	const active = by.some(({ k }) => k === sort.key);
+	return (
+		<th
+			scope="col"
+			aria-sort={
+				!active ? "none" : sort.dir === "asc" ? "ascending" : "descending"
+			}
+			className={`${head} ${width}`}
+		>
+			<span className="flex flex-wrap gap-x-3">
+				{by.map(({ k, label, title }) => (
+					<button
+						key={k}
+						type="button"
+						title={title}
+						// Which of the two it is.
+						aria-current={(by.length > 1 && k === sort.key) || undefined}
+						onClick={() => onSort(k)}
+						className="flex min-h-6 flex-wrap items-center gap-x-1 rounded text-left leading-4.5 hover:text-ink"
+					>
+						{label}
+						{k === sort.key && (
+							<Arrow aria-hidden size={14} className="shrink-0" />
+						)}
+					</button>
+				))}
+			</span>
+		</th>
+	);
+}
+
+/** One of a page's two tables, each with its own columns. */
+export function Table(props: {
+	caption: string;
+	headers: ReactNode;
+	children: ReactNode;
+}) {
+	return (
+		<table className="w-full table-fixed wrap-anywhere">
+			<caption className="sr-only">{props.caption}</caption>
+			<thead className="border-b border-line align-bottom text-sm text-dim">
+				<tr>{props.headers}</tr>
+			</thead>
+			<tbody className="divide-y divide-raised border-b border-raised">
+				{props.children}
+			</tbody>
+		</table>
+	);
+}
+
+export function Trouble({ state, now }: { state: ConnState; now: number }) {
+	const text = trouble(state, now);
+	return (
+		text && (
+			<span
+				className={`${small} ${state.kind === "Refused" ? "text-danger" : "text-warn"}`}
+			>
+				{text}
+			</span>
+		)
+	);
+}
+
+function ChecksCell({ s }: { s: SlotRow }) {
+	if (neverConnected(s)) return <td className={`${cell} text-dim`}>—</td>;
+	return (
+		<td className={cell}>
+			<span className="block text-sm leading-4 tabular-nums">
+				{s.checked}{" "}
+				<span className="text-dim">
+					{m.overview_of_total({ total: s.total })}
+				</span>
+			</span>
+			{/* The numbers say it. */}
+			<span aria-hidden className="mt-1.25 block pr-3 tight:pr-1">
+				<ProgressBar
+					height="h-1.5"
+					done={s.checked}
+					inLogic={s.logic?.kind === "Ready" ? s.logic.detail.in_logic : null}
+					total={s.total}
+				/>
+			</span>
+		</td>
+	);
+}
+
+function Logic({ s }: { s: SlotRow }) {
+	if (s.stuck)
+		return (
+			<span
+				title={m.overview_logic_stuck_title()}
+				className="font-bold text-warn"
+			>
+				{m.overview_logic_stuck()}
+			</span>
+		);
+	const logic = logicOf(s);
+	const { text, why } = logicCell(logic);
+	const tone =
+		logic?.kind === "Ready" && logic.detail.in_logic > 0
+			? "text-[17px] font-bold text-ok tabular-nums"
+			: "text-dim";
+	return (
+		<span title={why} className={tone}>
+			{logic?.kind === "Loading" ? (
+				<>
+					<span className="text-sm tight:sr-only">{text}</span>
+					<span aria-hidden className="hidden tight:inline">
+						…
+					</span>
+				</>
+			) : (
+				text
+			)}
+			{why && <span className="sr-only"> ({why})</span>}
+		</span>
+	);
+}
+
+/** Who found an item that your game `owner` received. */
+export const senderText = ({ sender }: ReceivedItem, owner: string) =>
+	sender === null
+		? m.overview_item_from_server()
+		: sender === owner
+			? m.slot_items_from_yourself()
+			: m.overview_item_from({ name: sender });
+
+function LastItem(props: { item: ReceivedItem; owner: string; now: number }) {
+	const { item, owner, now } = props;
+	return (
+		<>
+			<Part p={{ kind: "item", text: item.name, flags: item.flags }} />
+			<span className={`${small} text-dim`}>
+				{senderText(item, owner)}
+				{item.time !== null && (
+					<>
+						{" · "}
+						<time dateTime={new Date(item.time).toISOString()}>
+							{relativeTime(item.time, now)}
+						</time>
+					</>
+				)}
+			</span>
+		</>
+	);
+}
+
+/** One of your games: its connection takes the place of its game's name when something is wrong. */
+function MyRow(props: {
+	room: string;
+	s: SlotRow;
+	hints: number;
+	now: number;
+}) {
+	const { room, s, hints, now } = props;
+	return (
+		<tr>
+			<th scope="row" className={`${cell} text-left font-normal`}>
+				<Link
+					to="/room/$id/slot/$slot"
+					params={{ id: room, slot: s.name }}
+					className="font-semibold text-accent underline"
+				>
+					{s.name}
+				</Link>{" "}
+				{s.goal_status === GOAL && (
+					<span className="inline-flex items-center gap-1 text-[13px] leading-4.5 text-accent">
+						<Flag aria-hidden size={13} className="shrink-0" />
+						{goalLabel(GOAL)}
+					</span>
+				)}
+				{trouble(s.state, now) ? (
+					<Trouble state={s.state} now={now} />
+				) : (
+					<span className={`${small} text-dim`}>{s.game}</span>
+				)}
+			</th>
+			<ChecksCell s={s} />
+			<td className={cell}>
+				<Logic s={s} />
+			</td>
+			<td className={`${cell} tabular-nums ${hints ? "" : "text-dim"}`}>
+				{hints || !neverConnected(s) ? hints : "—"}
+			</td>
+			<td className={cell}>
+				{s.last_item ? (
+					<LastItem item={s.last_item} owner={s.name} now={now} />
+				) : (
+					<span className="text-dim">—</span>
+				)}
+			</td>
+		</tr>
+	);
+}
+
+const STATUS_CLASS: Record<number, string> = {
+	0: "text-warn",
+	[GOAL]: "font-semibold text-accent",
+};
+
+function OtherRow(props: {
+	s: SlotRow;
+	now: number;
+	/** The visit that asks for this row, if any: each one gives it the focus. */
+	visit: string | undefined;
+}) {
+	const { s, now, visit } = props;
+	const row = useRef<HTMLTableRowElement>(null);
+	useEffect(() => {
+		if (!visit) return;
+		row.current?.focus({ preventScroll: true });
+		row.current?.scrollIntoView({ block: "center" });
+	}, [visit]);
+	return (
+		<tr
+			ref={row}
+			tabIndex={visit ? -1 : undefined}
+			className="-outline-offset-2"
+		>
+			<th scope="row" className={`${cell} text-left font-semibold text-other`}>
+				{s.name}
+			</th>
+			<td className={cell}>{s.game}</td>
+			<ChecksCell s={s} />
+			<td className={cell}>
+				<span className={STATUS_CLASS[s.goal_status ?? -1]}>
+					{goalLabel(s.goal_status)}
+				</span>
+				<Trouble state={s.state} now={now} />
+				{s.last_sent !== null && (
+					<time
+						dateTime={new Date(s.last_sent).toISOString()}
+						className={`${small} text-dim`}
+					>
+						{m.overview_last_sent({ ago: relativeTime(s.last_sent, now) })}
+					</time>
+				)}
+			</td>
+		</tr>
+	);
+}
+
 export function RoomOverview() {
 	const { id } = route.useParams();
-	const loaded = route.useLoaderData();
-	const navigate = useNavigate();
-	const [live, setLive] = useState<Overview | null>(null);
-	const [now, setNow] = useState(Date.now);
-	const [error, setError] = useState<string | null>(null);
+	const { player } = route.useSearch();
+	const navigate = route.useNavigate();
+	// Known once the page is shown and scrolled, and only then: leaving the page isn't a visit.
+	const visit = useRouterState({
+		select: (s) => s.resolvedLocation?.state.__TSR_key,
+	});
+	const o = useOverview(id);
+	const main = useRef<HTMLElement>(null);
+	const now = useNow();
 	const [sort, setSort] = useState(() => loadSort());
-	const [filter, setFilter] = useState(() => loadFilter());
+	const [chosen, setFilter] = useState(() => loadFilter());
+	// The other filters are about your games: they hide every other player.
+	const filter = player ? "all" : chosen;
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
-	// Events are newer than the loader's snapshot; ignore another room's.
-	const o = live?.room_id === id ? live : loaded;
-
-	useEffect(() => {
-		const unlisten = onOverview(setLive);
-		return () => {
-			unlisten.then((f) => f());
-		};
-	}, []);
-
-	useEffect(() => {
-		const t = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(t);
-	}, []);
-
-	async function disconnect() {
-		try {
-			await disconnectRoom();
-			await navigate({ to: "/" });
-		} catch {
-			setError(m.overview_disconnect_failed());
-		}
-	}
+	const { pending, error, run } = useConnect(id);
+	const keepFocus = useKeptFocus(main);
 
 	function onSort(key: SortKey) {
 		const next: Sort = {
@@ -231,94 +496,95 @@ export function RoomOverview() {
 		saveSort(next);
 	}
 
-	const locale = getLocale();
+	async function onTryAgain() {
+		await run();
+		// The button that had the focus went with the banner.
+		if (currentOverview()?.banner !== "PasswordUnavailable")
+			main.current?.focus({ preventScroll: true });
+	}
+
+	if (!o) return <NotConnected id={id} />;
+
 	const notice =
 		o.notice && o.notice.detail.server !== dismissed ? o.notice : null;
-	const sorted = filterRows(sortRows(o.slots, sort.key, sort.dir), filter);
-	const groups = [
-		{ label: m.overview_group_mine(), rows: sorted.filter((s) => s.mine) },
-		{ label: m.overview_group_others(), rows: sorted.filter((s) => !s.mine) },
-	].filter((g) => g.rows.length > 0);
-	const sortable = { sort, onSort };
-	const connected = o.slots.filter((s) => s.state.kind === "Connected").length;
-	// Web tracker rows aren't connections: count them apart.
-	const tracked = o.slots.filter((s) => s.state.kind === "WebTracker").length;
-	const stuck = o.slots.filter((s) => s.stuck).length;
-	const summary = [
-		m.overview_summary({ connected, total: o.slots.length - tracked }),
-		tracked > 0 && m.overview_summary_web_tracker({ count: tracked }),
-		stuck > 0 && m.overview_summary_stuck({ count: stuck }),
-	]
-		.filter(Boolean)
-		.join(" · ");
+	const rows = filterRows(
+		sortRows(o.slots, sort.key, sort.dir, o.hints),
+		filter,
+	);
+	const mine = rows.filter((s) => s.mine);
+	const others = rows.filter((s) => !s.mine);
+	const sorting = { sort, onSort };
+	const checks = [{ k: "percent" as const, label: m.overview_col_checks() }];
 
 	return (
-		<main className="mx-auto max-w-screen-2xl p-4">
-			<div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-				<div>
-					<h2 className="text-xl font-semibold">
-						{m.overview_heading({ seed: o.seed_name })}
-					</h2>
-					<p className="text-sm text-neutral-600">{summary}</p>
-				</div>
-				<div className="flex items-center gap-3">
-					<Link to="/" className="text-sm underline">
-						{m.rooms_back()}
-					</Link>
-					<Link
-						to="/room/$id/hints"
-						params={{ id }}
-						className="text-sm underline"
-					>
-						{m.hints_link({ count: o.hints.filter((h) => !h.found).length })}
-					</Link>
-					<Link
-						to="/room/$id/edit"
-						params={{ id }}
-						search={{ from: "room" }}
-						className="text-sm underline"
-					>
-						{m.overview_edit()}
-					</Link>
-					<button
-						type="button"
-						onClick={disconnect}
-						className={`${button} border border-neutral-300 hover:bg-neutral-100`}
-					>
-						<Unplug aria-hidden size={16} />
-						{m.overview_disconnect()}
-					</button>
-				</div>
-			</div>
+		<main ref={main} tabIndex={-1} className={page} {...keepFocus}>
+			<PageHeader
+				title={m.sidebar_overview()}
+				sub={o.slots.length > 0 ? summary(o, now) : undefined}
+			>
+				{o.slots.length > 0 && (
+					<PressedGroup
+						label={m.overview_filter_label()}
+						options={FILTERS.map((f) => [f, FILTER_LABEL[f]()])}
+						value={filter}
+						onChange={(f) => {
+							setFilter(f);
+							saveFilter(f);
+							if (player)
+								navigate({ search: {}, replace: true, resetScroll: false });
+						}}
+					/>
+				)}
+			</PageHeader>
 
-			{[o.banner && BANNER[o.banner](), error].map(
-				(text) =>
-					text && (
-						<p
-							key={text}
-							role="alert"
-							className="mb-4 flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm"
+			{o.banner && (
+				<div
+					role="alert"
+					className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded border border-warn bg-panel p-3"
+				>
+					<p className="flex flex-1 basis-70 items-center gap-2">
+						<TriangleAlert aria-hidden size={16} className="shrink-0" />
+						{BANNER[o.banner]()}
+					</p>{" "}
+					{o.banner === "PasswordRejected" && (
+						<Link to="/room/$id/edit" params={{ id }} className={secondary}>
+							{m.overview_edit()}
+						</Link>
+					)}
+					{o.banner === "PasswordUnavailable" && (
+						<button
+							type="button"
+							onClick={onTryAgain}
+							aria-disabled={pending}
+							aria-busy={pending}
+							className={`${secondary} aria-disabled:opacity-50`}
 						>
-							<TriangleAlert aria-hidden size={16} />
-							{text}
-						</p>
-					),
+							{m.overview_try_again()}
+						</button>
+					)}
+				</div>
 			)}
+			{o.banner === "PasswordUnavailable" && <Alert text={error} />}
 
-			<div role="status" aria-live="polite">
+			{/* Always there, so that a notice is announced; takes no room while empty. */}
+			<div role="status" aria-live="polite" className="empty:absolute">
 				{notice && (
-					<p className="mb-4 flex items-center gap-2 rounded border border-sky-300 bg-sky-50 p-3 text-sm">
-						<Info aria-hidden size={16} />
-						<span className="grow">
+					<p className="flex items-center gap-2 rounded border border-accent bg-panel p-3">
+						<Info aria-hidden size={16} className="shrink-0" />
+						<span className="min-w-0 grow">
 							{m.overview_notice_port_changed({
 								server: notice.detail.server,
 							})}
 						</span>
 						<button
 							type="button"
-							onClick={() => setDismissed(notice.detail.server)}
+							onClick={() => {
+								setDismissed(notice.detail.server);
+								// The button goes with its notice.
+								main.current?.focus({ preventScroll: true });
+							}}
 							aria-label={m.overview_notice_dismiss()}
-							className="rounded p-1 hover:bg-sky-100"
+							className="rounded p-1 hover:bg-raised"
 						>
 							<X aria-hidden size={16} />
 						</button>
@@ -326,139 +592,108 @@ export function RoomOverview() {
 				)}
 			</div>
 
-			<div className="grid gap-4 min-[1100px]:grid-cols-[minmax(0,1fr)_24rem] min-[1100px]:items-start">
-				<div className="min-w-0 overflow-x-auto">
-					<div className="mb-2 flex items-center gap-2 text-sm">
-						<label htmlFor="overview-filter">{m.overview_filter_label()}</label>
-						<select
-							id="overview-filter"
-							className="rounded border border-neutral-300 px-2 py-1.5"
-							value={filter}
-							onChange={(e) => {
-								const next = e.target.value as Filter;
-								setFilter(next);
-								saveFilter(next);
-							}}
-						>
-							{FILTERS.map((f) => (
-								<option key={f} value={f}>
-									{FILTER_LABEL[f]()}
-								</option>
-							))}
-						</select>
-					</div>
-					{groups.length === 0 && o.slots.length > 0 ? (
-						<p className="p-2 text-sm text-neutral-600">
-							{m.overview_filter_empty()}
-						</p>
-					) : (
-						<table className="w-full text-left text-sm">
-							<thead className="border-b border-neutral-300 text-neutral-600">
-								<tr>
-									<SortHeader
-										k="player"
-										label={m.overview_col_player()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="game"
-										label={m.overview_col_game()}
-										{...sortable}
-									/>
-									<th scope="col" className="p-2 font-medium">
-										{m.overview_col_state()}
-									</th>
-									<SortHeader
-										k="percent"
-										label={m.overview_col_checks()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="logic"
-										label={m.overview_col_logic()}
-										title={m.overview_col_logic_title()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="goal"
-										label={m.overview_col_status()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="activity"
-										label={m.overview_col_last_sent()}
-										title={m.overview_col_last_sent_title()}
-										{...sortable}
-									/>
-								</tr>
-							</thead>
-							<tbody className="divide-y divide-neutral-200">
-								{groups.map((g) => [
-									<tr key={`group-${g.label}`} className="bg-neutral-50">
-										<th
-											scope="colgroup"
-											colSpan={7}
-											className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
-										>
-											{g.label}
-										</th>
-									</tr>,
-									...g.rows.map((s) => (
-										<tr key={s.name}>
-											<th scope="row" className="p-2 font-medium">
-												{s.mine ? (
-													<Link
-														to="/room/$id/slot/$slot"
-														params={{ id, slot: s.name }}
-														className="underline"
-													>
-														{s.name}
-													</Link>
-												) : (
-													s.name
-												)}
-											</th>
-											<td className="p-2">{s.game}</td>
-											<td className="p-2">
-												<span
-													className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
-												>
-													{stateText(s.state, now)}
-												</span>
-											</td>
-											<td className="p-2">
-												<span className="tabular-nums">
-													{s.checked}/{s.total}
-												</span>
-												<progress
-													aria-hidden
-													value={s.checked}
-													max={s.total || 1}
-													className="block h-1.5 w-24 accent-emerald-600"
-												/>
-											</td>
-											<td className="p-2">
-												<LogicCell slot={s} />
-											</td>
-											<td className="p-2">{goalLabel(s.goal_status)}</td>
-											<td className="p-2">
-												{s.last_sent === null ? (
-													"—"
-												) : (
-													<time dateTime={new Date(s.last_sent).toISOString()}>
-														{relativeTime(s.last_sent, now, locale)}
-													</time>
-												)}
-											</td>
-										</tr>
-									)),
-								])}
-							</tbody>
-						</table>
-					)}
-				</div>
-				<ChatPanel overview={o} now={now} />
-			</div>
+			{rows.length === 0 && o.slots.length > 0 && (
+				<p className="text-dim">{m.overview_filter_empty()}</p>
+			)}
+
+			{mine.length > 0 && (
+				<Table
+					caption={m.sidebar_games()}
+					headers={
+						<>
+							<SortHeader
+								{...sorting}
+								width="w-[27%]"
+								by={[{ k: "player", label: m.sidebar_games() }]}
+							/>
+							<SortHeader
+								{...sorting}
+								width="w-[22%] tight:w-[21%]"
+								by={checks}
+							/>
+							<SortHeader
+								{...sorting}
+								width="w-[14%] tight:w-[15%]"
+								by={[
+									{
+										k: "logic",
+										label: m.overview_col_logic(),
+										title: m.overview_col_logic_title(),
+									},
+								]}
+							/>
+							<SortHeader
+								{...sorting}
+								width="w-[12%] tight:w-[14%]"
+								by={[
+									{
+										k: "hints",
+										label: m.overview_col_hints(),
+										title: m.overview_col_hints_title(),
+									},
+								]}
+							/>
+							<th scope="col" className={head}>
+								<span className="inline-flex min-h-6 items-center leading-4.5">
+									{m.overview_col_last_item()}
+								</span>
+							</th>
+						</>
+					}
+				>
+					{mine.map((s) => (
+						<MyRow
+							key={s.name}
+							room={id}
+							s={s}
+							hints={openHints(o.hints, s.name).length}
+							now={now}
+						/>
+					))}
+				</Table>
+			)}
+
+			{others.length > 0 && (
+				<Table
+					caption={m.overview_group_others()}
+					headers={
+						<>
+							<SortHeader
+								{...sorting}
+								width="w-[28%]"
+								by={[{ k: "player", label: m.overview_group_others() }]}
+							/>
+							<SortHeader
+								{...sorting}
+								width="w-[24%]"
+								by={[{ k: "game", label: m.overview_col_game() }]}
+							/>
+							<SortHeader {...sorting} width="w-[22%]" by={checks} />
+							<SortHeader
+								{...sorting}
+								width="w-[26%]"
+								by={[
+									{ k: "goal", label: m.overview_col_status() },
+									{
+										k: "activity",
+										label: m.overview_col_last_sent(),
+										title: m.overview_col_last_sent_title(),
+									},
+								]}
+							/>
+						</>
+					}
+				>
+					{others.map((s) => (
+						<OtherRow
+							key={s.name}
+							s={s}
+							now={now}
+							visit={s.name === player ? visit : undefined}
+						/>
+					))}
+				</Table>
+			)}
 		</main>
 	);
 }

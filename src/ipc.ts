@@ -63,6 +63,12 @@ export const LogicSetup = z.object({
 	helper: z.enum(["Missing", "Outdated", "Ready"]),
 	/** Universal Tracker is installed. */
 	tracker: z.boolean(),
+	/** How many apworlds are in `worlds`, without our helper; null: no such folder, or unreadable. */
+	apworlds: z.number().nullable(),
+	/** Its folder for the players' YAMLs. */
+	players: z.string(),
+	/** How many YAMLs are in `players`; null as for `apworlds`. */
+	yamls: z.number().nullable(),
 });
 export type LogicSetup = z.infer<typeof LogicSetup>;
 
@@ -133,6 +139,17 @@ export const SlotLogic = z.discriminatedUnion("kind", [
 ]);
 export type SlotLogic = z.infer<typeof SlotLogic>;
 
+/** An item one of your slots received (ap/slot.rs `ReceivedItem`). */
+export const ReceivedItem = z.object({
+	name: z.string(),
+	/** The slot that found it; null for one the server itself gave, like the start inventory. */
+	sender: z.string().nullable(),
+	flags: z.int(),
+	/** Unix ms of its arrival; null if Amethyst wasn't connected then. */
+	time: z.int().nullable(),
+});
+export type ReceivedItem = z.infer<typeof ReceivedItem>;
+
 export const SlotRow = z.object({
 	name: z.string(),
 	game: z.string(),
@@ -143,6 +160,8 @@ export const SlotRow = z.object({
 	goal_status: z.int().nullable(),
 	/** Unix ms of the slot's last item send (self-finds included), null until seen. */
 	last_sent: z.int().nullable(),
+	/** The newest item your slot received; null before any, and for the others' slots. */
+	last_item: ReceivedItem.nullable(),
 	/** Your slots' logic; null for the others'. */
 	logic: SlotLogic.nullable(),
 	/** Your slots' hint points and what one hint costs; null for the others'. */
@@ -170,6 +189,8 @@ export type HintRow = z.infer<typeof HintRow>;
 
 export const Overview = z.object({
 	room_id: z.string(),
+	/** The saved name. */
+	room_name: z.string(),
 	/** The runner's id, new on every (re)start, 0 with none. Chat ids restart per runner. */
 	runner: z.int(),
 	seed_name: z.string(),
@@ -217,6 +238,17 @@ export const SlotDetail = z.object({
 			in_logic: z.boolean().nullable(),
 		}),
 	),
+	/** Checked locations sorted by name; none of them is in `missing`. */
+	done: z.array(
+		z.object({
+			id: z.int(),
+			name: z.string(),
+			/** See `missing`. */
+			region: z.string().nullable(),
+		}),
+	),
+	/** The 5 newest received items, newest first. */
+	recent: z.array(ReceivedItem),
 });
 export type SlotDetail = z.infer<typeof SlotDetail>;
 
