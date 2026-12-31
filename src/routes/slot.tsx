@@ -15,6 +15,7 @@ import { NotConnected, Trouble, useNow } from "./room.tsx";
 import { Alert, secondary } from "./room-form.tsx";
 import { SlotChecks } from "./slot-checks.tsx";
 import { Logic } from "./slot-logic.tsx";
+import { SlotHints, SlotItems } from "./slot-side.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
@@ -203,25 +204,7 @@ export function SlotPage() {
 				<Logic key={s.name} slot={s} hold={hold} />
 			</div>
 
-			<div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-6 tight:grid-cols-1">
-				<section aria-labelledby="slot-items">
-					<h2 id="slot-items" className="mb-2 font-semibold">
-						{m.slot_items_heading()}
-					</h2>
-					{s.items.length === 0 ? (
-						<p className="text-sm text-dim">{m.slot_items_empty()}</p>
-					) : (
-						<ul className="divide-y divide-raised text-sm">
-							{s.items.map((it) => (
-								<li key={it.name} className="flex justify-between gap-2 py-1">
-									<span className="break-words">{it.name}</span>
-									<span className="tabular-nums text-dim">×{it.count}</span>
-								</li>
-							))}
-						</ul>
-					)}
-				</section>
-
+			<div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-7 tight:grid-cols-[minmax(0,1fr)_11.5rem] tight:gap-4">
 				<SlotChecks
 					key={s.name}
 					slot={s}
@@ -231,6 +214,10 @@ export function SlotPage() {
 						navigate({ search: { view }, replace: true, resetScroll: false })
 					}
 				/>
+				<div className="space-y-5.5">
+					<SlotItems key={s.name} slot={s} />
+					<SlotHints name={s.name} overview={overview} />
+				</div>
 			</div>
 		</main>
 	);

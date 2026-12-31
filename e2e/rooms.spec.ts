@@ -252,7 +252,7 @@ test("going back to a disconnected room offers Connect and connects nothing", as
 	await expect(
 		page.getByRole("heading", { name: "Gravi_Emerald" }),
 	).toBeVisible();
-	await expect(page.getByText("Acro Bike")).toBeVisible();
+	await expect(page.getByText("Acro Bike (useful)")).toBeVisible();
 	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald$/);
 	expect(await connected(page)).toEqual(["room-1"]);
 	expect(errors).toEqual([]);

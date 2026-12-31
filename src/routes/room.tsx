@@ -588,7 +588,7 @@ export function RoomOverview() {
 							key={s.name}
 							room={id}
 							s={s}
-							hints={openHints(o.hints, s.name)}
+							hints={openHints(o.hints, s.name).length}
 							now={now}
 						/>
 					))}

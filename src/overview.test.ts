@@ -207,8 +207,8 @@ test("open hints: those not found that a game receives or holds, also as a sort"
 		hint("Ada", "Misty"),
 		hint("Misty", "Ash", true),
 	];
-	expect(openHints(hints, "Ada")).toBe(4);
-	expect(openHints(hints, "Misty")).toBe(1);
+	expect(openHints(hints, "Ada")).toHaveLength(4);
+	expect(openHints(hints, "Misty")).toHaveLength(1);
 	// Ash's are only those with your games: not a count of his own.
 	expect(names(sortRows(rows, "hints", "asc", hints))).toEqual([
 		"Misty",

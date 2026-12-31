@@ -333,7 +333,7 @@ export function SlotChecks(props: {
 					value={view}
 					onChange={props.onChoose}
 				/>
-				<label className="flex min-h-10 min-w-0 flex-1 basis-64 items-center gap-2.5 rounded-lg border border-line bg-deep px-2.5 text-dim outline-offset-2 outline-accent has-focus-visible:outline-2 tight:basis-full">
+				<label className="flex min-h-10 min-w-0 flex-1 basis-64 items-center gap-2.5 rounded-lg border border-line bg-deep px-2.5 text-dim outline-offset-2 outline-accent has-focus-visible:outline-2 tight:basis-full tight:gap-1.5 tight:px-2">
 					<Search aria-hidden size={16} className="shrink-0" />
 					<input
 						ref={input}

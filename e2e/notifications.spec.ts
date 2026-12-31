@@ -170,7 +170,7 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	// From a slot's page too.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(
-		page.getByRole("heading", { name: "Received items" }),
+		page.getByRole("heading", { name: "Items received" }),
 	).toBeVisible();
 	await openSettings(page);
 	await summary(page).click();

@@ -239,6 +239,26 @@
 	"slot_help_crash": "L'apworld du jeu ou Universal Tracker a rencontré une erreur. Réessayez pour relancer le calcul.",
 	"slot_items_heading": "Objets reçus",
 	"slot_items_empty": "Aucun objet pour l'instant",
+	"slot_items_from_yourself": "par vous-même",
+	"slot_items_all": "Tout voir ({count})",
+	"slot_hints_points": [
+		{
+			"declarations": [
+				"input points",
+				"input cost",
+				"local pointsPlural = points: plural"
+			],
+			"selectors": ["pointsPlural"],
+			"match": {
+				"pointsPlural=one": "{points} point, {cost} par indice",
+				"pointsPlural=other": "{points} points, {cost} par indice"
+			}
+		}
+	],
+	"slot_hints_empty": "Aucun indice à trouver",
+	"slot_hint_for_you": "Votre {#item/} est chez {#player/}, à {#location/}",
+	"slot_hint_own": "Votre {#item/} est dans votre propre monde, à {#location/}",
+	"slot_hint_from_you": "{#player/} attend {#item/}, qui est chez vous, à {#location/}",
 	"slot_checks_heading": "Vérifications",
 	"slot_view_label": "Vérifications affichées",
 	"slot_view_left": "Restantes",

@@ -14,8 +14,7 @@ export type Sort = { key: SortKey; dir: SortDir };
 
 /** The hints not found yet that `game`, one of yours, receives or holds. */
 export const openHints = (hints: HintRow[], game: string) =>
-	hints.filter((h) => !h.found && (h.receiving === game || h.finding === game))
-		.length;
+	hints.filter((h) => !h.found && (h.receiving === game || h.finding === game));
 
 const VALUE: Record<
 	SortKey,
@@ -27,7 +26,7 @@ const VALUE: Record<
 	goal: (r) => r.goal_status,
 	activity: (r) => r.last_sent,
 	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
-	hints: (r, hints) => (r.mine ? openHints(hints, r.name) : null),
+	hints: (r, hints) => (r.mine ? openHints(hints, r.name).length : null),
 };
 
 /** Short, without a full stop. */
