@@ -439,11 +439,7 @@ test("what needs no loading works at once, and what loads later doesn't move the
 
 for (const [locale, box, hint] of [
 	["en", "Go to a game, check, item or player Ctrl K", "Loading"],
-	[
-		"fr",
-		"Aller à un jeu, une vérification, un objet ou un joueur Ctrl K",
-		"Ch",
-	],
+	["fr", "Aller à : jeu, vérification, objet, joueur Ctrl K", "Ch"],
 ] as const)
 	test(`the box says its key and opens the dialog, whole in the window, ${locale}`, async ({
 		page,

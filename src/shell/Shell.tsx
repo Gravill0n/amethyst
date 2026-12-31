@@ -47,7 +47,7 @@ export function Shell() {
 			data-scroll-restoration-id="shell"
 			className="relative flex h-screen [&:has(main_h1)>h1]:hidden"
 		>
-			{/* For the pages whose title isn't an h1 yet. */}
+			{/* For a page that couldn't load, which has no title of its own. */}
 			<h1 className="sr-only">{m.app_title()}</h1>
 			<div className={side}>
 				<Sidebar />

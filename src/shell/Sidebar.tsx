@@ -39,7 +39,7 @@ export function Sidebar() {
 			<Link
 				to="/"
 				activeOptions={exact}
-				className={`${entry} mb-2 min-h-12 items-center gap-2.5`}
+				className={`${entry} mb-2 min-h-12 items-center gap-2.5 py-1 strip:py-0`}
 			>
 				<span className="relative shrink-0">
 					<Crystal />
@@ -187,20 +187,25 @@ function Game(props: {
 			className={`${entry} min-h-13 flex-col justify-center gap-1.75`}
 		>
 			<span className={label}>
-				<span className="flex items-center gap-2">
-					<span className="min-w-0 flex-1 truncate strip:whitespace-normal strip:wrap-anywhere">
+				{/* A name that a long state would cut keeps its line: the state goes under it. */}
+				<span className="flex flex-wrap items-center gap-x-2 strip:flex-nowrap">
+					<span className="min-w-0 flex-auto truncate strip:whitespace-normal strip:wrap-anywhere">
 						{s.name}
 					</span>{" "}
-					<span
-						aria-hidden={!!full && full !== brief}
-						className={`${tone} ${full === brief ? "" : "strip:hidden"}`}
-					>
-						{brief}
+					<span className="ml-auto flex items-center gap-2">
+						<span
+							aria-hidden={!!full && full !== brief}
+							className={`${tone} ${full === brief ? "" : "strip:hidden"}`}
+						>
+							{brief}
+						</span>
+						{full && full !== brief && (
+							<span className={`${tone} sr-only strip:not-sr-only`}>
+								{full}
+							</span>
+						)}{" "}
+						<Kbd id={keys} />
 					</span>
-					{full && full !== brief && (
-						<span className={`${tone} sr-only strip:not-sr-only`}>{full}</span>
-					)}{" "}
-					<Kbd id={keys} />
 				</span>
 				<span className="hidden text-[13px] leading-4.25 text-dim strip:block">
 					{s.game}

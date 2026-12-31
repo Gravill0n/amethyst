@@ -133,7 +133,7 @@ function ChatInput(props: {
 
 	async function submit(e: React.FormEvent) {
 		e.preventDefault();
-		if (busy.current) return;
+		if (busy.current || !props.connected) return;
 		const check = checkSay(text);
 		if (!check) return;
 		if (!check.ok) return setError(check.error);
@@ -183,7 +183,10 @@ function ChatInput(props: {
 					autoComplete="off"
 					maxLength={MAX_SAY}
 					value={text}
-					disabled={!props.connected}
+					// Not `disabled`, which drops the focus: a connection can be lost while you type, and the
+					// rest would go to the page and its shortcuts.
+					readOnly={!props.connected}
+					aria-disabled={!props.connected}
 					aria-describedby="chat-note"
 					aria-invalid={error !== null}
 					placeholder={m.chat_input_placeholder()}
@@ -191,14 +194,14 @@ function ChatInput(props: {
 						setText(e.target.value);
 						setError(null);
 					}}
-					className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-deep px-3 disabled:bg-raised"
+					className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-deep px-3 aria-disabled:bg-raised"
 				/>
 				<button
 					type="submit"
-					disabled={!props.connected || sending}
+					aria-disabled={!props.connected || sending}
 					aria-label={m.chat_send()}
 					title={m.chat_send()}
-					className="grid size-11 shrink-0 place-items-center rounded-lg bg-accent text-deep hover:bg-accent/90 disabled:opacity-50"
+					className="grid size-11 shrink-0 place-items-center rounded-lg bg-accent text-deep hover:bg-accent/90 aria-disabled:opacity-50"
 				>
 					<SendHorizontal aria-hidden size={18} />
 				</button>

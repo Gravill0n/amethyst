@@ -58,8 +58,17 @@ function useConnect(id: string) {
  * must not connect it by itself. */
 export function NotConnected({ id }: { id: string }) {
 	const { pending, error, run } = useConnect(id);
+	const main = useRef<HTMLElement>(null);
+	// Once connected, the room's page takes the place of this one and of its button: the page column
+	// gets the focus, as on any new page.
+	useEffect(() => {
+		const column = main.current?.parentElement;
+		return () => {
+			if (document.activeElement === document.body) column?.focus();
+		};
+	}, []);
 	return (
-		<main className={page}>
+		<main ref={main} className={page}>
 			<PageHeader title={m.not_connected_heading()} />
 			<p className="text-dim">{m.not_connected_body()}</p>
 			<Alert text={error} />
@@ -557,7 +566,11 @@ export function RoomOverview() {
 						</span>
 						<button
 							type="button"
-							onClick={() => setDismissed(notice.detail.server)}
+							onClick={() => {
+								setDismissed(notice.detail.server);
+								// The button goes with its notice.
+								main.current?.focus({ preventScroll: true });
+							}}
 							aria-label={m.overview_notice_dismiss()}
 							className="rounded p-1 hover:bg-raised"
 						>
