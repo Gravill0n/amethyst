@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { hold } from "./hold.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -363,4 +364,24 @@ test("French pass shows no English", async ({ page }) => {
 	for (const word of ENGLISH) expect(text).not.toContain(word);
 
 	expect(errors).toEqual([]);
+});
+
+test("a room that connects after you went elsewhere doesn't pull you to its page", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/settings?mockRooms=2&mockActive=1&mockTicks=0");
+	const rooms = page.getByRole("link", { name: /switch room$/ });
+	await rooms.click();
+	const answer = await hold(page, "activate_room");
+	await page.getByRole("button", { name: "Connect to Room 2" }).click();
+	await page.keyboard.press("Control+,");
+	const settings = page.getByRole("heading", { level: 1, name: "Settings" });
+	await expect(settings).toBeVisible();
+	await answer();
+	await expect(rooms).toContainText("Room 2");
+	// Time for the page that must not open.
+	await page.waitForTimeout(200);
+	await expect(page).toHaveURL((u) => u.pathname === "/settings");
+	await expect(settings).toBeVisible();
 });

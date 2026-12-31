@@ -97,6 +97,8 @@ export type MockState = {
 	adding?: string[];
 	/** Retried: the slots without logic load until the next tick. */
 	retrying?: boolean;
+	/** `mockNeverConnected`: the state of your first slot, which has no data yet. */
+	neverConnected?: "Connecting" | "Refused";
 	/** `mockGoalDone`: your first slot reached its goal. */
 	goalDone?: boolean;
 	/** `mockYamlOptions`, or a YAML was chosen: your first slot uses one, also for its options. */
@@ -426,6 +428,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
+ * `mockNeverConnected=Connecting|Refused`: your first slot hasn't connected since the room opened, so
+ * like Rust it has no checks, items, names, points or hints of its own, and its logic is Loading.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
  * Logic: your slots are Ready. Your first one's in_logic is 5 and grows with ticks, its goal out of
  * logic; the other's stays at 3, its goal in logic. Others' rows have none. `mockLogic=Loading`,
@@ -484,6 +488,7 @@ export function seedMock(params: URLSearchParams): MockState {
 	const banner = params.get("mockBanner") as Overview["banner"];
 	const now = Date.now();
 	const logic = MOCK_LOGIC.find((l) => l === params.get("mockLogic")) ?? null;
+	const never = params.get("mockNeverConnected");
 	return {
 		rooms,
 		active: params.get("mockActive") === "1" && rooms[0] ? rooms[0].id : null,
@@ -508,6 +513,8 @@ export function seedMock(params: URLSearchParams): MockState {
 		logic,
 		detail: params.get("mockDetail"),
 		retryFails: params.get("mockRetry") === "fail",
+		neverConnected:
+			never === "Connecting" || never === "Refused" ? never : undefined,
 		goalDone: params.get("mockGoalDone") === "1",
 		yamlOptions: params.get("mockYamlOptions") === "1",
 		yamls: (params.get("mockYaml") ?? "wrong_game,ok").split(","),
@@ -574,6 +581,10 @@ export function createMock(
 		if (s.chat.length > 500) s.chat.shift();
 	}
 
+	/** The state of a slot that never connected, else undefined. */
+	const never = (room: MockRoom, name: string) =>
+		name === room.my_slots[0] ? s.neverConnected : undefined;
+
 	const goalStatus = (i: number) =>
 		i === 7 ? null : i === 5 || (i === 0 && s.goalDone) ? 30 : 20;
 
@@ -614,6 +625,20 @@ export function createMock(
 		const i = room.slots.findIndex((x) => x.name === name);
 		if (i < 0 || !room.my_slots.includes(name)) return null;
 		const { game } = room.slots[i];
+		if (never(room, name))
+			return {
+				name,
+				game,
+				logic: { kind: "Loading" },
+				goal_status: null,
+				options_from_yaml: false,
+				uses_yaml: false,
+				muted: s.muted?.[name] ?? false,
+				items: [],
+				missing: [],
+				done: [],
+				recent: [],
+			};
 		const first = name === room.my_slots[0];
 		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
 		const left = s.regions ? manyMissing(s.regions) : MISSING;
@@ -687,7 +712,9 @@ export function createMock(
 		const chat = chatSlot(room);
 		const unreadable = s.banner === "PasswordUnavailable";
 		const about = (h: HintRow) =>
-			room.my_slots.includes(h.receiving) || room.my_slots.includes(h.finding);
+			[h.receiving, h.finding].some(
+				(n) => room.my_slots.includes(n) && !never(room, n),
+			);
 		return {
 			room_id: room.id,
 			room_name: room.name,
@@ -707,12 +734,16 @@ export function createMock(
 					detail?.done.length ?? Math.min(total, i * 7 + s.ticks * (i % 3));
 				const goal_status = goalStatus(i);
 				const logic = detail?.logic ?? null;
+				const off = never(room, slot.name);
 				return {
 					name: slot.name,
 					game: slot.game,
 					mine,
-					state:
-						s.chatDown && slot.name === chat
+					state: off
+						? off === "Refused"
+							? { kind: off, detail: ["InvalidSlot"] }
+							: { kind: off }
+						: s.chatDown && slot.name === chat
 							? {
 									kind: "Reconnecting",
 									detail: { attempt: 1, retry_at: now + 3000 },
@@ -729,12 +760,16 @@ export function createMock(
 										: { kind: "Connected" },
 					checked,
 					total,
-					goal_status,
+					goal_status: off ? null : goal_status,
 					last_sent: s.lastSent[slot.name] ?? null,
 					last_item: detail?.recent[0] ?? null,
 					logic,
-					hint_points: mine ? (s.hintPoints?.[slot.name] ?? 0) : null,
-					hint_cost: mine ? (HINT_COST[slot.name] ?? 1) : null,
+					hint_points: mine
+						? off
+							? 0
+							: (s.hintPoints?.[slot.name] ?? 0)
+						: null,
+					hint_cost: mine ? (off ? 0 : (HINT_COST[slot.name] ?? 1)) : null,
 					stuck: isStuck(logic, goal_status, checked, total),
 				};
 			}),
@@ -916,7 +951,7 @@ export function createMock(
 				// `\p{Cc}` is what Rust `char::is_control` tests.
 				if (!t || /\p{Cc}/u.test(t) || [...t].length > 2000) throw "Invalid";
 				const slot = chatSlot(room);
-				if (!slot || s.chatDown) throw "NotConnected";
+				if (!slot || s.chatDown || never(room, slot)) throw "NotConnected";
 				addChat(plain("Chat", `${slot}: ${t}`));
 				if (t.startsWith("!"))
 					addChat(plain("CommandResult", `Mock reply to ${t}`));
@@ -926,6 +961,7 @@ export function createMock(
 				const room = activeRoom();
 				const slot = room?.slots.find((x) => x.name === a.name);
 				if (!room || !slot || !room.my_slots.includes(slot.name)) return null;
+				if (never(room, slot.name)) return { items: [], locations: [] };
 				return HINT_NAMES[slot.game] ?? { items: [], locations: [] };
 			}
 			case "request_hint":

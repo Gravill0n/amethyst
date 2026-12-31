@@ -1,4 +1,10 @@
-import type { ReactNode } from "react";
+import {
+	type FocusEvent,
+	type ReactNode,
+	type RefObject,
+	useLayoutEffect,
+	useRef,
+} from "react";
 import { m } from "./paraglide/messages.js";
 import { SHORTCUTS, type ShortcutId } from "./shortcuts.ts";
 
@@ -71,8 +77,8 @@ export function ProgressBar(props: Checks & { height?: string }) {
 	const width = (n: number) => `${(100 * n) / (total || 1)}%`;
 	return (
 		<span
-			role="img"
-			aria-label={progressText(props)}
+			// Without checks it says nothing: a game that never connected has none yet.
+			{...(total > 0 && { role: "img", "aria-label": progressText(props) })}
 			className={`flex w-full -skew-x-24 gap-0.5 ${props.height ?? "h-1"}`}
 		>
 			{done > 0 && <span className="bg-done" style={{ width: width(done) }} />}
@@ -83,4 +89,40 @@ export function ProgressBar(props: Checks & { height?: string }) {
 			<span className="flex-1 bg-raised group-hover:bg-line group-aria-[current=page]:bg-line" />
 		</span>
 	);
+}
+
+/** Keeps the focus in `box` when an update removes what had it, or what an open dialog will give it
+ * back to: what took its place gets it. Give the result to `box`. */
+export function useKeptFocus(box: RefObject<HTMLElement | null>) {
+	const focused = useRef<{ el: Element; at: number } | null>(null);
+	const places = () => [
+		...(box.current?.querySelectorAll<HTMLElement>(
+			"a, button, input, summary",
+		) ?? []),
+	];
+	useLayoutEffect(() => {
+		// Without `box` there is another page, which decides itself.
+		if (!box.current) focused.current = null;
+		const f = focused.current;
+		if (!f) return;
+		const all = places();
+		if (f.el.isConnected) f.at = all.indexOf(f.el as HTMLElement);
+		// Not from what you gave it to since, on leaving a dialog.
+		else if (document.activeElement?.matches("body, dialog, dialog *"))
+			all[Math.min(f.at, all.length - 1)]?.focus({ preventScroll: true });
+	});
+	return {
+		onFocus: (e: FocusEvent) => {
+			const el = e.target as HTMLElement;
+			focused.current = { el, at: places().indexOf(el) };
+		},
+		// Not told of what React removes. When the window loses the focus, its element keeps its own.
+		onBlur: (e: FocusEvent) => {
+			if (
+				document.activeElement !== e.target &&
+				!document.querySelector("dialog[open]")
+			)
+				focused.current = null;
+		},
+	};
 }

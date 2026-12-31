@@ -16,6 +16,15 @@ export type Sort = { key: SortKey; dir: SortDir };
 export const openHints = (hints: HintRow[], game: string) =>
 	hints.filter((h) => !h.found && (h.receiving === game || h.finding === game));
 
+/** A game that hasn't connected since its room opened: its checks, items, names and hints are unknown,
+ * though they come as none. */
+export const neverConnected = (s: Pick<SlotRow, "state" | "total">) =>
+	s.total === 0 && s.state.kind !== "Connected";
+
+/** Null when nothing can say anything about it: the logic of a game loads once it has connected. */
+export const logicOf = (s: SlotRow) =>
+	s.logic?.kind === "Loading" && neverConnected(s) ? null : s.logic;
+
 const VALUE: Record<
 	SortKey,
 	(r: SlotRow, hints: HintRow[]) => string | number | null

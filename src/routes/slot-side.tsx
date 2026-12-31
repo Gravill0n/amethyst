@@ -5,7 +5,7 @@ import { openHints } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import type { MessagePart } from "../paraglide/runtime.js";
 import { Part } from "./chat-panel.tsx";
-import { relativeTime, useNow } from "./room.tsx";
+import { relativeTime, senderText, useNow } from "./room.tsx";
 
 function Section(props: {
 	title: string;
@@ -30,6 +30,8 @@ function Section(props: {
 /** The slot's newest items, then all of them, counted, on demand. */
 export function SlotItems(props: {
 	slot: SlotDetail;
+	/** The game never connected. */
+	unknown: boolean;
 	all: boolean;
 	onAll: (all: boolean) => void;
 }) {
@@ -38,7 +40,11 @@ export function SlotItems(props: {
 	const total = slot.items.reduce((n, it) => n + it.count, 0);
 	return (
 		<Section title={m.slot_items_heading()}>
-			{total === 0 && <p className="text-dim">{m.slot_items_empty()}</p>}
+			{total === 0 && (
+				<p className="text-dim">
+					{props.unknown ? m.sidebar_not_connected() : m.slot_items_empty()}
+				</p>
+			)}
 			<ul className="space-y-1">
 				{slot.recent.map((it, i) => (
 					<li
@@ -51,11 +57,7 @@ export function SlotItems(props: {
 								<Part p={{ kind: "item", text: it.name, flags: it.flags }} />
 							</span>{" "}
 							<span className="text-[13px] text-dim">
-								{it.sender === null
-									? m.overview_item_from_server()
-									: it.sender === slot.name
-										? m.slot_items_from_yourself()
-										: m.overview_item_from({ name: it.sender })}
+								{senderText(it, slot.name)}
 							</span>
 						</span>{" "}
 						{it.time !== null && (
@@ -109,9 +111,12 @@ export const fill = (message: MessagePart[], parts: Record<string, ChatPart>) =>
 /** The hints not found yet that the slot receives, then those it holds for others. */
 export function SlotHints({
 	name,
+	unknown,
 	overview: o,
 }: {
 	name: string;
+	/** The game never connected. */
+	unknown: boolean;
 	overview: Overview;
 }) {
 	const row = o.slots.find((s) => s.name === name);
@@ -120,12 +125,20 @@ export function SlotHints({
 	return (
 		<Section
 			title={m.hints_heading()}
-			note={m.slot_hints_points({
-				points: row?.hint_points ?? 0,
-				cost: row?.hint_cost ?? 0,
-			})}
+			note={
+				unknown
+					? undefined
+					: m.slot_hints_points({
+							points: row?.hint_points ?? 0,
+							cost: row?.hint_cost ?? 0,
+						})
+			}
 		>
-			{open.length === 0 && <p className="text-dim">{m.slot_hints_empty()}</p>}
+			{open.length === 0 && (
+				<p className="text-dim">
+					{unknown ? m.sidebar_not_connected() : m.slot_hints_empty()}
+				</p>
+			)}
 			<ul className="space-y-3 leading-5">
 				{[...open.filter(forYou), ...open.filter((h) => !forYou(h))].map(
 					(h) => {

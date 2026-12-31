@@ -4,7 +4,6 @@ import {
 	memo,
 	useDeferredValue,
 	useId,
-	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -13,7 +12,7 @@ import type { HintRow, SlotDetail } from "../ipc.ts";
 import { fold } from "../jump.ts";
 import { m } from "../paraglide/messages.js";
 import { useShortcut } from "../shortcuts.ts";
-import { Kbd, PressedGroup, ProgressBar } from "../ui.tsx";
+import { Kbd, PressedGroup, ProgressBar, useKeptFocus } from "../ui.tsx";
 
 const VIEWS = ["in_logic", "left", "done"] as const;
 export type View = (typeof VIEWS)[number];
@@ -235,6 +234,7 @@ const EMPTY: Record<View, () => string> = {
 /** What the view and the filter keep, by region when the logic gives them. */
 const Shown = memo(function Shown(props: {
 	slot: SlotDetail;
+	unknown: boolean;
 	view: View;
 	filter: string;
 	needed: Needed;
@@ -254,7 +254,7 @@ const Shown = memo(function Shown(props: {
 			{/* Always there, so that it is announced; takes no room while empty. */}
 			<p role="status" className="px-2 text-dim empty:absolute">
 				{total === 0
-					? EMPTY[view]()
+					? (props.unknown ? m.sidebar_not_connected : EMPTY[view])()
 					: query &&
 						(shown
 							? m.slot_filter_count({ shown, total })
@@ -289,40 +289,11 @@ const Shown = memo(function Shown(props: {
 	);
 });
 
-/** Keeps the focus in `box` when an update removes what had it, or what an open dialog will give it
- * back to: what took its place gets it. Give the result to `box`. */
-function useKeptFocus(box: React.RefObject<HTMLElement | null>) {
-	const focused = useRef<{ el: Element; at: number } | null>(null);
-	const places = () => [
-		...(box.current?.querySelectorAll<HTMLElement>("button, input, summary") ??
-			[]),
-	];
-	useLayoutEffect(() => {
-		const f = focused.current;
-		if (!f) return;
-		const all = places();
-		if (f.el.isConnected) f.at = all.indexOf(f.el as HTMLElement);
-		else all[Math.min(f.at, all.length - 1)]?.focus({ preventScroll: true });
-	});
-	return {
-		onFocus: (e: React.FocusEvent) => {
-			const el = e.target as HTMLElement;
-			focused.current = { el, at: places().indexOf(el) };
-		},
-		// Not told of what React removes. When the window loses the focus, its element keeps its own.
-		onBlur: (e: React.FocusEvent) => {
-			if (
-				document.activeElement !== e.target &&
-				!document.querySelector("dialog[open]")
-			)
-				focused.current = null;
-		},
-	};
-}
-
 /** The slot's checks: in logic, left or done, by region, with a filter. */
 export function SlotChecks(props: {
 	slot: SlotDetail;
+	/** The game never connected: having no checks says nothing. */
+	unknown: boolean;
 	/** The room's. */
 	hints: HintRow[];
 	/** The view you chose. Until then, what is in logic as soon as that is known. */
@@ -410,6 +381,7 @@ export function SlotChecks(props: {
 			</div>
 			<Shown
 				slot={slot}
+				unknown={props.unknown}
 				view={view}
 				filter={deferred}
 				needed={needed}

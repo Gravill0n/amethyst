@@ -7,6 +7,7 @@ import {
 	requestHint,
 	type SlotRow,
 } from "../ipc.ts";
+import { neverConnected } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { useShortcut } from "../shortcuts.ts";
 import { modal, primary, secondary } from "./room-form.tsx";
@@ -53,12 +54,18 @@ export function RequestHint(props: {
 }) {
 	const { slots, dialog } = props;
 	const ids = useId();
-	const [slot, setSlot] = useState(dialog ? slots[0].name : "");
+	const [form, setForm] = useState({
+		slot: dialog ? slots[0].name : "",
+		kind: dialog?.asked.kind ?? "Item",
+		target: dialog?.asked.name ?? "",
+	});
+	const { slot, kind, target } = form;
 	const [names, setNames] = useState<HintNames | null>(null);
-	const [kind, setKind] = useState<HintKind>(dialog?.asked.kind ?? "Item");
-	const [target, setTarget] = useState(dialog?.asked.name ?? "");
-	// The backend's answer to the last request: an error, or "sent".
-	const [result, setResult] = useState<HintError | "sent" | null>(null);
+	/** The backend's answer to the last request, which can come after you chose something else. */
+	const [result, setResult] = useState<{
+		sent: typeof form;
+		error: HintError | null;
+	} | null>(null);
 	const [sending, setSending] = useState(false);
 	const row = slots.find((s) => s.name === slot);
 
@@ -78,6 +85,11 @@ export function RequestHint(props: {
 	const block = row ? hintBlock(row, list, target) : null;
 	const blocked = !row || block !== null || sending;
 
+	function change(to: Partial<typeof form>) {
+		setForm((f) => ({ ...f, ...to }));
+		setResult(null);
+	}
+
 	async function submit(e: React.FormEvent) {
 		e.preventDefault();
 		// A second click or Enter sees what the first one did: React draws between two events. Once
@@ -87,10 +99,11 @@ export function RequestHint(props: {
 		setResult(null);
 		try {
 			const res = await requestHint(row.name, kind, target);
-			if (res.ok) setTarget("");
-			setResult(res.ok ? "sent" : res.error);
+			// Not what you typed since.
+			if (res.ok) setForm((f) => (f === form ? { ...f, target: "" } : f));
+			setResult({ sent: form, error: res.ok ? null : res.error });
 		} catch {
-			setResult("NotConnected");
+			setResult({ sent: form, error: "NotConnected" });
 		} finally {
 			setSending(false);
 		}
@@ -101,11 +114,13 @@ export function RequestHint(props: {
 		block && !(block === "UnknownName" && (!target || !names))
 			? HINT_ERROR[block]({ slot, kind })
 			: null;
-	const note =
-		reason ??
-		(result === "sent"
-			? m.hints_request_sent({ slot })
-			: result && HINT_ERROR[result]({ slot, kind }));
+	const answer =
+		result &&
+		(result.error
+			? HINT_ERROR[result.error](result.sent)
+			: m.hints_request_sent(result.sent));
+	/** The answer isn't about what is chosen now: `reason` doesn't take its place. */
+	const late = result?.sent.slot !== slot || result.sent.kind !== kind;
 
 	return (
 		<form
@@ -123,9 +138,7 @@ export function RequestHint(props: {
 						className={field}
 						value={slot}
 						onChange={(e) => {
-							setSlot(e.target.value);
-							setTarget("");
-							setResult(null);
+							change({ slot: e.target.value, target: "" });
 						}}
 					>
 						<option value="">{m.hints_request_choose_slot()}</option>
@@ -151,9 +164,7 @@ export function RequestHint(props: {
 					className={field}
 					value={kind}
 					onChange={(e) => {
-						setKind(e.target.value as HintKind);
-						setTarget("");
-						setResult(null);
+						change({ kind: e.target.value as HintKind, target: "" });
 					}}
 				>
 					<option value="Item">{m.hints_request_item()}</option>
@@ -163,7 +174,7 @@ export function RequestHint(props: {
 			<div className="flex min-w-0 flex-[1_1_180px] flex-col gap-1.5">
 				<div className={`flex justify-between gap-2 ${label}`}>
 					<label htmlFor={`${ids}-name`}>{m.hints_request_name()}</label>
-					{row && (
+					{row && !neverConnected(row) && (
 						<span id={`${ids}-cost`}>
 							{m.slot_hints_points({
 								points: row.hint_points ?? 0,
@@ -187,8 +198,7 @@ export function RequestHint(props: {
 					aria-invalid={reason !== null && block === "UnknownName"}
 					aria-describedby={`${ids}-cost ${ids}-note`}
 					onChange={(e) => {
-						setTarget(e.target.value);
-						setResult(null);
+						change({ target: e.target.value });
 					}}
 				/>
 				<datalist id={`${ids}-names`}>
@@ -201,9 +211,14 @@ export function RequestHint(props: {
 			<p
 				id={`${ids}-note`}
 				role="status"
-				className={`basis-full wrap-anywhere ${dialog ? "min-h-11" : "order-last empty:absolute"} ${result === "sent" && !reason ? "text-ok" : "text-danger"}`}
+				className={`basis-full wrap-anywhere text-danger ${dialog ? "min-h-11" : "order-last empty:absolute"}`}
 			>
-				{note}
+				{answer && (late || !reason) && (
+					<span className={`block ${result.error ? "" : "text-ok"}`}>
+						{answer}
+					</span>
+				)}
+				{reason}
 			</p>
 			<div
 				className={dialog ? "flex basis-full justify-end gap-2" : "contents"}

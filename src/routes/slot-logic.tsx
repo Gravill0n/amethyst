@@ -122,9 +122,12 @@ export function useYaml(
 /** Whether the goal is in logic, or why nothing is and what to do about it. */
 export function Logic({
 	slot,
+	unknown,
 	hold,
 }: {
 	slot: SlotDetail;
+	/** The game never connected: its logic doesn't load yet. */
+	unknown: boolean;
 	/** `true`: the slot's data stays as it is, until `false` reads it again. */
 	hold: (on: boolean) => void;
 }) {
@@ -188,7 +191,7 @@ export function Logic({
 			)}
 			<div className={`min-w-0 space-y-2 ${wide ? "flex-1 basis-70" : ""}`}>
 				<div role="status" aria-label={m.settings_logic_heading()}>
-					{logic.kind === "Loading" && (
+					{logic.kind === "Loading" && !unknown && (
 						<p className="text-dim">{m.slot_logic_loading()}</p>
 					)}
 					{goal && (

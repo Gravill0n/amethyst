@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { hold } from "./hold.ts";
 import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
@@ -543,4 +544,54 @@ test("a backend error shows its reason in FR", async ({ page }) => {
 		0,
 	);
 	expect(errors).toEqual([]);
+});
+
+test("an answer that comes after you chose something else is about what was sent", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useEnglish(page);
+	await openHints(page);
+	const slot = page.getByLabel("Request a hint for");
+	const name = nameInput(page);
+	const note = form(page).getByRole("status");
+	const sent =
+		"Hint requested: it appears in Gravi_Emerald's hints when the server answers.";
+	await slot.selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	await name.fill("Surf");
+	let answer = await hold(page, "request_hint");
+	await sendButton(page).click();
+	await kind(page).selectOption("A check");
+	await name.fill("Route 104 - Item 1");
+	await answer();
+	await expect(note).toContainText(sent);
+	await expect(name).toHaveValue("Route 104 - Item 1");
+
+	// Another game, which can't pay: both are said.
+	answer = await hold(page, "request_hint");
+	await sendButton(page).click();
+	await slot.selectOption("Gravi_Zelda");
+	await name.fill("Sanct");
+	await answer();
+	await expect(note).toContainText(sent);
+	await expect(note).toContainText("Gravi_Zelda can't pay");
+	await expect(name).toHaveValue("Sanct");
+	expect(errors).toEqual([]);
+});
+
+test("a late refusal names the game it was for", async ({ page }) => {
+	await useEnglish(page);
+	await openHints(page, "&mockHintError=NotConnected");
+	const slot = page.getByLabel("Request a hint for");
+	await slot.selectOption("Gravi_Emerald");
+	await expect.poll(() => suggestions(page)).toContain("Surf");
+	await nameInput(page).fill("Surf");
+	const answer = await hold(page, "request_hint");
+	await sendButton(page).click();
+	await slot.selectOption("Gravi_Zelda");
+	await answer();
+	await expect(form(page).getByRole("status")).toContainText(
+		"Not sent: Gravi_Emerald isn't connected to the room.",
+	);
 });

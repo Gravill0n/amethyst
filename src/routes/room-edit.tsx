@@ -21,6 +21,7 @@ import {
 	updateRoom,
 } from "../ipc.ts";
 import { fold } from "../jump.ts";
+import { focusAfter, leaveAfter, useLeft } from "../leave.ts";
 import { loadOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader } from "../ui.tsx";
@@ -68,6 +69,7 @@ function EditForm({ room }: { room: RoomEdit }) {
 	const router = useRouter();
 	const navigate = useNavigate();
 	const back = useBack();
+	const start = useLeft();
 	const [name, setName] = useState(room.name);
 	const [server, setServer] = useState(room.server);
 	const [password, setPassword] = useState("");
@@ -116,21 +118,14 @@ function EditForm({ room }: { room: RoomEdit }) {
 	async function onSave(e: FormEvent) {
 		e.preventDefault();
 		if (busy || mine.size === 0) return;
-		const entry = router.latestLocation.state.__TSR_key;
-		/** You went to another page: this one no longer decides where you are. */
-		const left = () => router.latestLocation.state.__TSR_key !== entry;
+		const left = start();
 		setErrors({});
 		setPending("save");
 		let saved = false;
 		try {
 			// Enter in the link field skips its blur, and a click may not wait for it.
-			const link = await page.resolve(page.roomUrl);
-			if (left()) return;
-			if (page.roomUrl.trim() && !link.page) {
-				// It says why itself. Saving would lose the link without a word.
-				document.getElementById("room-url")?.focus();
-				return;
-			}
+			const link = await page.ready();
+			if (!link || left()) return;
 			const to = link.server.trim();
 			let { slots, team } = players;
 			let seed_name = room.seed_name;
@@ -210,7 +205,7 @@ function EditForm({ room }: { room: RoomEdit }) {
 			if (left()) await router.invalidate();
 			else if (res.value.keyring_unavailable)
 				setWarning({ text: m.edit_keyring_warning(), leave: back });
-			else await back();
+			else await leaveAfter(back);
 		} catch {
 			setErrors({ form: m.setup_error_unexpected() });
 		} finally {
@@ -350,10 +345,12 @@ function EditForm({ room }: { room: RoomEdit }) {
 			<DeleteRoom
 				room={deleting}
 				onClose={() => setDeleting(null)}
-				onDeleted={(text) => {
+				onDeleted={(text, left) => {
 					const leave = () => navigate({ to: "/" });
-					if (text) setWarning({ text, leave });
-					else leave();
+					// The list of rooms may be the page now.
+					if (left) router.invalidate();
+					else if (text) setWarning({ text, leave });
+					else leaveAfter(leave);
 				}}
 			/>
 		</main>
@@ -364,7 +361,7 @@ function EditForm({ room }: { room: RoomEdit }) {
 function Warning(props: { name: string; text: string; leave: () => unknown }) {
 	const page = useRef<HTMLElement>(null);
 	// Not the button: a second Enter would close it unread.
-	useEffect(() => page.current?.focus(), []);
+	useEffect(() => focusAfter(page.current), []);
 	return (
 		<main ref={page} tabIndex={-1} className={`${main} outline-none`}>
 			<PageHeader title={props.name} />

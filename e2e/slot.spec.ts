@@ -1622,3 +1622,76 @@ test("Alt+R works on a game's page only, and going to another game closes the fo
 	}
 	expect(errors).toEqual([]);
 });
+
+for (const [state, en, fr] of [
+	["Connecting", "Connecting", "Connexion…"],
+	["Refused", "Refused: InvalidSlot", "Refusé : InvalidSlot"],
+])
+	test(`a game that never connected claims nothing it doesn't know: ${state}, EN and FR`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		const params = `mockRooms=1&mockActive=1&mockTicks=0&mockNeverConnected=${state}`;
+		const main = page.getByRole("main");
+		for (const [locale, why, not, done] of [
+			["en", en, "Not connected", "Done"],
+			["fr", fr, "Non connecté", "Faites"],
+		] as const) {
+			await page.addInitScript(
+				(l) => localStorage.setItem("PARAGLIDE_LOCALE", l),
+				locale,
+			);
+			await page.goto(`/room/room-1/slot/Gravi_Emerald?${params}`);
+			const status = checksSection(page).getByRole("status");
+			await expect(main.getByText(why, { exact: true })).toBeVisible();
+			await expect(status).toHaveText(not);
+			await show(page, done);
+			await expect(status).toHaveText(not);
+			const items = page.getByRole("region", {
+				name: /^(Items received|Objets reçus)$/,
+			});
+			await expect(items.getByText(not)).toBeVisible();
+			const hints = page.getByRole("region", { name: /^(Hints|Indices)$/ });
+			// Another of your games knows of this one.
+			await expect(hints.getByRole("listitem")).toHaveCount(1);
+			await expect(main).not.toContainText(
+				/\b0\b|Loading|Chargement|No items|Aucun/,
+			);
+			await noHorizontalScroll(page);
+
+			await page.goto(`/?${params}`);
+			const row = main.getByRole("row", { name: /^Gravi_Emerald/ });
+			await expect(row.getByRole("rowheader")).toHaveText(
+				`Gravi_Emerald ${why}`,
+			);
+			// Checks, logic, hints, last item.
+			await expect(row.getByRole("cell")).toHaveText(["—", "—", "1", "—"]);
+			await expect(
+				page.getByRole("navigation").getByRole("link", { name: /^Gravi_E/ }),
+			).toHaveAccessibleName(
+				// The strip's panel also has the game.
+				new RegExp(`^Gravi_Emerald ${not} Alt 1( Pokemon Emerald)?$`),
+			);
+		}
+
+		// What isn't known isn't "not received" either.
+		await page.keyboard.press("Control+k");
+		await page.keyboard.type("surf");
+		await expect(page.getByRole("dialog").getByRole("status")).toHaveText(
+			"Aucun résultat",
+		);
+		expect(errors).toEqual([]);
+	});
+
+test("the hint form of a game that never connected gives no points", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockNeverConnected=Connecting`);
+	await expect(checksSection(page)).toBeVisible();
+	await page.keyboard.press("Alt+r");
+	await expect(hintDialog(page).getByRole("status")).toHaveText(
+		"Not sent: Gravi_Emerald isn't connected to the room.",
+	);
+	await expect(hintDialog(page)).not.toContainText("points");
+});

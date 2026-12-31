@@ -223,6 +223,10 @@ export function SlotPage() {
 		);
 
 	const row = overview.slots.find((x) => x.name === s.name);
+	// Until its checks are here: the overview can say first that it connected.
+	const unknown =
+		s.done.length + s.missing.length === 0 &&
+		!(row?.state.kind === "Connected" && row.total === 0);
 	return (
 		<main className={page}>
 			<PageHeader
@@ -247,14 +251,15 @@ export function SlotPage() {
 			</PageHeader>
 
 			<div className="flex flex-wrap items-center gap-x-6 gap-y-3.5">
-				<Progress slot={s} />
-				<Logic key={s.name} slot={s} hold={hold} />
+				{!unknown && <Progress slot={s} />}
+				<Logic key={s.name} slot={s} unknown={unknown} hold={hold} />
 			</div>
 
 			<div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-7 tight:grid-cols-[minmax(0,1fr)_11.5rem] tight:gap-4">
 				<SlotChecks
 					key={s.name}
 					slot={s}
+					unknown={unknown}
 					hints={overview.hints}
 					chosen={view}
 					onChoose={(view) => show({ view })}
@@ -266,10 +271,11 @@ export function SlotPage() {
 					<SlotItems
 						key={s.name}
 						slot={s}
+						unknown={unknown}
 						all={items === "all"}
 						onAll={(all) => show({ items: all ? "all" : undefined })}
 					/>
-					<SlotHints name={s.name} overview={overview} />
+					<SlotHints name={s.name} unknown={unknown} overview={overview} />
 				</div>
 			</div>
 			{row && <RequestHintDialog slot={row} asked={asked} onAsk={setAsked} />}

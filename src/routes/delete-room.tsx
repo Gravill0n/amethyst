@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { deleteRoom } from "../ipc.ts";
+import { useLeft } from "../leave.ts";
 import { loadOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { Alert, button, modal, secondary } from "./room-form.tsx";
@@ -8,13 +9,14 @@ import { Alert, button, modal, secondary } from "./room-form.tsx";
 export function DeleteRoom(props: {
 	room: { id: string; name: string } | null;
 	onClose: () => void;
-	/** `warning`: what couldn't be deleted with it. */
-	onDeleted: (warning: string | null) => void;
+	/** `warning`: what couldn't be deleted with it. `left`: you went to another page meanwhile. */
+	onDeleted: (warning: string | null, left: boolean) => void;
 }) {
 	const { room } = props;
 	const dialog = useRef<HTMLDialogElement>(null);
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
+	const start = useLeft();
 
 	useEffect(() => {
 		if (room) dialog.current?.showModal();
@@ -22,6 +24,7 @@ export function DeleteRoom(props: {
 
 	async function onConfirm() {
 		if (!room || pending) return;
+		const left = start();
 		setPending(true);
 		setError(null);
 		try {
@@ -31,6 +34,7 @@ export function DeleteRoom(props: {
 			dialog.current?.close();
 			props.onDeleted(
 				res.keyring_unavailable ? m.rooms_delete_keyring_warning() : null,
+				left(),
 			);
 		} catch {
 			setError(m.rooms_delete_failed());

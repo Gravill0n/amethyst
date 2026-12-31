@@ -1,5 +1,6 @@
 import { Outlet, useMatch, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import { focusPage } from "../leave.ts";
 import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
@@ -26,9 +27,9 @@ export function Shell() {
 	// rest can't be focused.
 	useEffect(
 		() =>
-			router.subscribe("onBeforeLoad", ({ fromLocation, pathChanged }) => {
-				if (fromLocation && pathChanged) page.current?.focus();
-			}),
+			router.subscribe("onBeforeLoad", ({ fromLocation, pathChanged }) =>
+				focusPage(page.current, !!fromLocation && pathChanged),
+			),
 		[router],
 	);
 

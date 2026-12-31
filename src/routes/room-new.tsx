@@ -125,7 +125,9 @@ function SetupForm({ onAdded }: { onAdded: (added: Added) => void }) {
 		setErrors({});
 		try {
 			// Enter in the link field skips its blur: resolve what it holds now (no-op if already done).
-			const { server: target } = await page.resolve(page.roomUrl);
+			const link = await page.ready();
+			if (!link) return;
+			const target = link.server;
 			const missing = {
 				server: serverError(target),
 				slot: slot.trim() ? null : m.setup_required(),

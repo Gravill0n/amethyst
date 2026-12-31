@@ -15,6 +15,7 @@ import {
 	type SaveError,
 	type WebTrackerError,
 } from "../ipc.ts";
+import { useLeft } from "../leave.ts";
 import { m } from "../paraglide/messages.js";
 
 export const button =
@@ -165,6 +166,7 @@ export function useRoomPage(
 	setServer: (s: string) => void,
 	saved = "",
 ) {
+	const start = useLeft();
 	const [roomUrl, setRoomUrl] = useState("");
 	const [page, setPage] = useState<RoomPage | null>(null);
 	const [pageError, setPageError] = useState<WebTrackerError | null>(null);
@@ -189,6 +191,16 @@ export function useRoomPage(
 			reading.page = read(url, () => last.current === reading);
 		}
 		return { page: await last.current.page, server: latest.current };
+	}
+
+	/** For sending the form: `resolve` for the link typed, or null when it can't be read. It says why
+	 * itself, and gets the focus: going on would lose it without a word. */
+	async function ready() {
+		const left = start();
+		const link = await resolve(roomUrl);
+		if (!roomUrl.trim() || link.page) return link;
+		if (!left()) document.getElementById("room-url")?.focus();
+		return null;
 	}
 
 	/** `current`: only the latest link may land. */
@@ -231,7 +243,16 @@ export function useRoomPage(
 	}
 
 	const autoFilled = !!server && server === autoServer.current;
-	return { roomUrl, setRoomUrl, page, pageError, resolve, fill, autoFilled };
+	return {
+		roomUrl,
+		setRoomUrl,
+		page,
+		pageError,
+		resolve,
+		ready,
+		fill,
+		autoFilled,
+	};
 }
 
 export type RoomPageState = ReturnType<typeof useRoomPage>;

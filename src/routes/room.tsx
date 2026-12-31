@@ -10,6 +10,8 @@ import {
 	loadFilter,
 	loadSort,
 	logicCell,
+	logicOf,
+	neverConnected,
 	openHints,
 	type Sort,
 	type SortKey,
@@ -19,7 +21,7 @@ import {
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
-import { PageHeader, PressedGroup, ProgressBar } from "../ui.tsx";
+import { PageHeader, PressedGroup, ProgressBar, useKeptFocus } from "../ui.tsx";
 import { Part } from "./chat-panel.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
 
@@ -287,6 +289,7 @@ export function Trouble({ state, now }: { state: ConnState; now: number }) {
 }
 
 function ChecksCell({ s }: { s: SlotRow }) {
+	if (neverConnected(s)) return <td className={`${cell} text-dim`}>—</td>;
 	return (
 		<td className={cell}>
 			<span className="block text-sm leading-4 tabular-nums">
@@ -318,14 +321,15 @@ function Logic({ s }: { s: SlotRow }) {
 				{m.overview_logic_stuck()}
 			</span>
 		);
-	const { text, why } = logicCell(s.logic);
+	const logic = logicOf(s);
+	const { text, why } = logicCell(logic);
 	const tone =
-		s.logic?.kind === "Ready" && s.logic.detail.in_logic > 0
+		logic?.kind === "Ready" && logic.detail.in_logic > 0
 			? "text-[17px] font-bold text-ok tabular-nums"
 			: "text-dim";
 	return (
 		<span title={why} className={tone}>
-			{s.logic?.kind === "Loading" ? (
+			{logic?.kind === "Loading" ? (
 				<>
 					<span className="text-sm tight:sr-only">{text}</span>
 					<span aria-hidden className="hidden tight:inline">
@@ -340,14 +344,21 @@ function Logic({ s }: { s: SlotRow }) {
 	);
 }
 
-function LastItem({ item, now }: { item: ReceivedItem; now: number }) {
+/** Who found an item that your game `owner` received. */
+export const senderText = ({ sender }: ReceivedItem, owner: string) =>
+	sender === null
+		? m.overview_item_from_server()
+		: sender === owner
+			? m.slot_items_from_yourself()
+			: m.overview_item_from({ name: sender });
+
+function LastItem(props: { item: ReceivedItem; owner: string; now: number }) {
+	const { item, owner, now } = props;
 	return (
 		<>
 			<Part p={{ kind: "item", text: item.name, flags: item.flags }} />
 			<span className={`${small} text-dim`}>
-				{item.sender === null
-					? m.overview_item_from_server()
-					: m.overview_item_from({ name: item.sender })}
+				{senderText(item, owner)}
 				{item.time !== null && (
 					<>
 						{" · "}
@@ -396,11 +407,11 @@ function MyRow(props: {
 				<Logic s={s} />
 			</td>
 			<td className={`${cell} tabular-nums ${hints ? "" : "text-dim"}`}>
-				{hints}
+				{hints || !neverConnected(s) ? hints : "—"}
 			</td>
 			<td className={cell}>
 				{s.last_item ? (
-					<LastItem item={s.last_item} now={now} />
+					<LastItem item={s.last_item} owner={s.name} now={now} />
 				) : (
 					<span className="text-dim">—</span>
 				)}
@@ -474,6 +485,7 @@ export function RoomOverview() {
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
 	const { pending, error, run } = useConnect(id);
+	const keepFocus = useKeptFocus(main);
 
 	function onSort(key: SortKey) {
 		const next: Sort = {
@@ -505,7 +517,7 @@ export function RoomOverview() {
 	const checks = [{ k: "percent" as const, label: m.overview_col_checks() }];
 
 	return (
-		<main ref={main} tabIndex={-1} className={page}>
+		<main ref={main} tabIndex={-1} className={page} {...keepFocus}>
 			<PageHeader
 				title={m.sidebar_overview()}
 				sub={o.slots.length > 0 ? summary(o, now) : undefined}

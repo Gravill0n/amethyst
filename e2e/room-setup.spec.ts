@@ -808,3 +808,46 @@ test("added room: a double click on Add doesn't also open the room", async ({
 	await expect(page).toHaveURL(/\/rooms\/new\?room=room-\d+$/);
 	await openRoom(page);
 });
+
+test("setup: a link that can't be read stops Find players on its field", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/rooms/new");
+	const url = page.getByLabel("Room page link");
+	const find = page.getByRole("button", { name: "Find players" });
+	const probes = async () =>
+		(await mockCalls(page)).filter((c) => c.cmd === "probe_room").length;
+	await page.getByLabel("Server", { exact: true }).fill("localhost:38281");
+	await page.getByLabel("One of your slot names").fill("Gravi_Emerald");
+	for (const [link, error] of [
+		["notfound", /No room or tracker at this address\.$/],
+		["offline", /.+/],
+	] as const) {
+		await url.fill(`https://archipelago.gg/room/${link}`);
+		// Enter there, then the button.
+		await url.press("Enter");
+		await expect(url).toHaveAttribute("aria-invalid", "true");
+		await expect(url).toHaveAccessibleDescription(error);
+		await find.click();
+		await expect(url).toBeFocused();
+		await expect(find).toHaveAttribute("aria-disabled", "false");
+		await expect(url).toHaveAttribute("aria-invalid", "true");
+	}
+	expect(await probes()).toBe(0);
+
+	const pick = page.getByRole("heading", { name: "Pick your games" });
+	await url.fill("https://archipelago.gg/room/MOCKROOM");
+	await url.press("Enter");
+	await expect(pick).toBeVisible();
+	await page.getByRole("button", { name: "Back", exact: true }).last().click();
+	await url.fill("https://archipelago.gg/room/notfound");
+	await url.press("Enter");
+	await expect(url).toHaveAttribute("aria-invalid", "true");
+	await url.fill("");
+	await find.click();
+	await expect(pick).toBeVisible();
+	expect(await probes()).toBe(2);
+	expect(errors).toEqual([]);
+});

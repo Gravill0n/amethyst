@@ -91,7 +91,7 @@ const ICON: Record<JumpResult["kind"], LucideIcon> = {
 
 /** Which result it is, whatever its place in the list. */
 const keyOf = (r: JumpResult) =>
-	[r.kind, r.name, "slot" in r ? r.slot : ""].join("\n");
+	[r.kind, r.name, "slot" in r && r.slot, "id" in r && r.id].join("\n");
 
 /** What tells a result from others of the same name: its game and its state. */
 function detail(r: JumpResult, now: number): string {

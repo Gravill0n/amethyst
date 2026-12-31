@@ -618,3 +618,79 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 
 	expect(errors).toEqual([]);
 });
+
+/** An update of the room in which these games have so many checks in logic. */
+const update = (page: Page, inLogic: Record<string, number>) =>
+	page.evaluate(async (inLogic) => {
+		type Slot = { name: string; logic: unknown; stuck: boolean };
+		const { invoke } = (
+			window as unknown as {
+				__TAURI_INTERNALS__: {
+					invoke: (cmd: string, args?: object) => Promise<{ slots: Slot[] }>;
+				};
+			}
+		).__TAURI_INTERNALS__;
+		const payload = await invoke("get_overview");
+		for (const s of payload.slots) {
+			const in_logic = inLogic[s.name];
+			if (in_logic === undefined) continue;
+			s.logic = { kind: "Ready", detail: { in_logic, goal: false } };
+			s.stuck = in_logic === 0;
+		}
+		await invoke("plugin:event|emit", { event: "overview", payload });
+	}, inLogic);
+
+test("the focus stays on the page when an update empties what the filter shows", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	const filter = (name: string) =>
+		page
+			.getByRole("group", { name: "Filter games" })
+			.getByRole("button", { name, exact: true });
+	const game = (name: string) => mine(page).getByRole("link", { name });
+	await filter("In logic").click();
+	await expect(slotRows(page)).toHaveCount(2);
+	await game("Gravi_Emerald").focus();
+	await update(page, { Gravi_Emerald: 0 });
+	await expect(slotRows(page)).toHaveText([/^Gravi_Zelda/]);
+	await expect(game("Gravi_Zelda")).toBeFocused();
+
+	// The whole table goes, with the sort button that had the focus.
+	await header(mine(page), "Checks").getByRole("button").focus();
+	await update(page, { Gravi_Emerald: 0, Gravi_Zelda: 0 });
+	await expect(page.getByText("No game matches this filter")).toBeVisible();
+	await expect(filter("Stuck")).toBeFocused();
+	expect(errors).toEqual([]);
+});
+
+test("a row that goes while a dialog is open doesn't take the focus back later", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0&mockLogic=Stuck");
+	await page.getByRole("button", { name: "Stuck", exact: true }).click();
+	const game = mine(page).getByRole("link", { name: "Gravi_Emerald" });
+	await game.focus();
+	await page.keyboard.press("Control+k");
+	await page.keyboard.type("overview");
+	await update(page, { Gravi_Emerald: 1 });
+	await expect(game).toHaveCount(0);
+	// To the page already open.
+	await page.keyboard.press("Enter");
+	await expect(page.getByRole("dialog")).toHaveCount(0);
+	await update(page, { Gravi_Emerald: 0 });
+	await expect(game).toBeVisible();
+	await expect(page.locator("[data-scroll-restoration-id=page]")).toBeFocused();
+});
+
+test("a last item that a game found itself is from yourself, as on its page", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText("from Ash");
+	await expect(cell(page, /^Gravi_Zelda/, 3)).toContainText("from yourself");
+});

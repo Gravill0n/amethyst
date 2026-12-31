@@ -1,9 +1,9 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Lightbulb, List, Settings } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
-import type { Overview, SlotRow } from "../ipc.ts";
+import type { Overview, SlotLogic, SlotRow } from "../ipc.ts";
 import { useOverview } from "../live.ts";
-import { logicCell } from "../overview.ts";
+import { logicCell, logicOf } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { type ShortcutId, useShortcut } from "../shortcuts.ts";
 import { Kbd, ProgressBar, progressText } from "../ui.tsx";
@@ -164,15 +164,20 @@ function Game(props: {
 	keys: ShortcutId;
 }) {
 	const { room, s, keys } = props;
-	const ready = s.logic?.kind === "Ready";
+	const logic = logicOf(s);
+	const ready = logic?.kind === "Ready";
 	const tone = `${ready ? "font-bold" : ""} tabular-nums ${s.stuck ? "text-warn" : ready ? "text-ok" : "text-dim"}`;
-	const state = s.stuck ? m.overview_logic_stuck() : logicCell(s.logic).text;
-	const brief = briefState(s, state);
+	const state = s.stuck
+		? m.overview_logic_stuck()
+		: logic
+			? logicCell(logic).text
+			: m.sidebar_not_connected();
+	const brief = briefState(logic, state);
 	/** The strip's panel gives the count in words, and any state in full. */
 	const full = ready && !s.stuck ? "" : state;
 	const checks = {
 		done: s.checked,
-		inLogic: s.logic?.kind === "Ready" ? s.logic.detail.in_logic : null,
+		inLogic: ready ? logic.detail.in_logic : null,
 		total: s.total,
 	};
 	const to = {
@@ -211,7 +216,7 @@ function Game(props: {
 					{s.game}
 					{/* Read from the bar. */}
 					<span aria-hidden className="block">
-						{progressText(checks)}
+						{s.total > 0 && progressText(checks)}
 					</span>
 				</span>
 			</span>
@@ -227,9 +232,10 @@ function Game(props: {
 }
 
 /** `state` in the room that a name and its keys leave. */
-function briefState(s: SlotRow, state: string): string {
-	if (!s.logic || s.logic.kind === "Loading") return "…";
-	return s.logic.kind === "Unavailable" ? m.sidebar_logic_none_short() : state;
+function briefState(logic: SlotLogic | null, state: string): string {
+	if (!logic) return "—";
+	if (logic.kind === "Loading") return "…";
+	return logic.kind === "Unavailable" ? m.sidebar_logic_none_short() : state;
 }
 
 const SHORT = 7;
@@ -255,8 +261,8 @@ export function shortNames(names: string[]): string[] {
 	);
 }
 
-/** About your games only: the other players' connections don't stop you from playing. */
-/** How many of your games are connected, also shown on Rooms. */
+/** How many of your games are connected, also shown on Rooms. The other players' connections don't
+ * stop you from playing. */
 export function connection(o: Overview) {
 	const mine = o.slots.filter((s) => s.mine);
 	const total = mine.length;

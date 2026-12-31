@@ -26,6 +26,8 @@ export type JumpResult =
 	 * `left`. The state is null for one left without a ready logic. */
 	| {
 			kind: "check";
+			/** The location's: several can have the same name, "Unknown". */
+			id: number;
 			name: string;
 			slot: string;
 			state: "in_logic" | "out_of_logic" | "done" | null;
@@ -93,10 +95,11 @@ export function indexRoom(o: Overview | null): Entry[] {
 export function indexGame(slot: SlotDetail, names: HintNames | null): Entry[] {
 	const context = fold(slot.name);
 	const check = (
-		name: string,
+		{ id, name }: { id: number; name: string },
 		state: (JumpResult & { kind: "check" })["state"],
 		rank: Entry["rank"],
-	) => entry({ kind: "check", name, slot: slot.name, state }, context, rank);
+	) =>
+		entry({ kind: "check", id, name, slot: slot.name, state }, context, rank);
 	const item = (name: string, count: number) => {
 		const time = slot.recent.find((r) => r.name === name)?.time ?? null;
 		return entry(
@@ -111,12 +114,12 @@ export function indexGame(slot: SlotDetail, names: HintNames | null): Entry[] {
 		...(names?.items ?? [])
 			.filter((n) => !received.has(n))
 			.map((n) => item(n, 0)),
-		...slot.missing.map(({ name, in_logic }) =>
-			in_logic
-				? check(name, "in_logic", 0)
-				: check(name, in_logic === null ? null : "out_of_logic", 1),
+		...slot.missing.map((c) =>
+			c.in_logic
+				? check(c, "in_logic", 0)
+				: check(c, c.in_logic === null ? null : "out_of_logic", 1),
 		),
-		...slot.done.map(({ name }) => check(name, "done", 2)),
+		...slot.done.map((c) => check(c, "done", 2)),
 	];
 }
 

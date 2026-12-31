@@ -497,3 +497,39 @@ test("with no room, only pages and actions; another open dialog gives way", asyn
 	await expect(page).toHaveURL(/\/settings$/);
 	expect(errors).toEqual([]);
 });
+
+test("the arrows go through checks of the same name", async ({ page }) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	// Rust's name for every location that the game's data doesn't have.
+	await page.evaluate(() => {
+		type Slot = { missing: { name: string }[] };
+		const tauri = (
+			window as unknown as {
+				__TAURI_INTERNALS__: {
+					invoke: (cmd: string, ...rest: unknown[]) => Promise<Slot>;
+				};
+			}
+		).__TAURI_INTERNALS__;
+		const { invoke } = tauri;
+		tauri.invoke = async (cmd, ...rest) => {
+			const answer = await invoke(cmd, ...rest);
+			if (cmd === "get_slot")
+				for (const c of answer.missing.slice(0, 3)) c.name = "Unknown";
+			return answer;
+		};
+	});
+	await find(page, "unknown emerald");
+	const options = option(page, /^Unknown/);
+	await expect(options).toHaveCount(3);
+	for (const i of [0, 1, 2, 0]) {
+		await expect(options.nth(i)).toHaveAttribute("aria-selected", "true");
+		await expect(active(page)).toHaveCount(1);
+		await page.keyboard.press("ArrowDown");
+	}
+	const ids = await options.evaluateAll((all) => all.map((el) => el.id));
+	expect(new Set(ids).size).toBe(3);
+	expect(errors).toEqual([]);
+});

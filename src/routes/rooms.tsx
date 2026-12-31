@@ -7,6 +7,7 @@ import {
 import { Lock, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { useRef, useState } from "react";
 import type { RoomSummary } from "../ipc.ts";
+import { focusAfter, useLeft } from "../leave.ts";
 import { connect, disconnect, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { connection } from "../shell/Sidebar.tsx";
@@ -23,6 +24,7 @@ export function RoomList() {
 	const state = overview && connection(overview);
 	const router = useRouter();
 	const navigate = useNavigate();
+	const start = useLeft();
 	const main = useRef<HTMLElement>(null);
 	const [busy, setBusy] = useState(false);
 	const [toDelete, setToDelete] = useState<RoomSummary | null>(null);
@@ -44,15 +46,16 @@ export function RoomList() {
 	const onDisconnect = () => run(disconnect, m.rooms_disconnect_failed());
 	const onConnect = (id: string) =>
 		run(async () => {
+			const left = start();
 			await connect(id);
-			await navigate({ to: "/room/$id", params: { id } });
+			if (!left()) await navigate({ to: "/room/$id", params: { id } });
 		}, m.rooms_connect_failed());
 
 	async function onDeleted(warning: string | null) {
 		setNotice(warning);
 		await router.invalidate();
 		// The button that had the focus went with its room.
-		main.current?.focus({ preventScroll: true });
+		focusAfter(main.current);
 	}
 
 	const add = (

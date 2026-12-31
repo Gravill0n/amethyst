@@ -150,17 +150,18 @@ test("a check says its game and its state", () => {
 		}),
 		null,
 	);
-	const check = (name: string, state: string | null) => ({
+	const check = (id: number, name: string, state: string | null) => ({
 		kind: "check",
+		id,
 		name,
 		slot: "Gravi_Emerald",
 		state,
 	});
 	expect(all(search(index, "cave"))).toEqual([
-		check("Cave 1", "in_logic"),
-		check("Cave 2", "out_of_logic"),
-		check("Cave 3", null),
-		check("Cave 4", "done"),
+		check(0, "Cave 1", "in_logic"),
+		check(1, "Cave 2", "out_of_logic"),
+		check(2, "Cave 3", null),
+		check(1000, "Cave 4", "done"),
 	]);
 });
 
@@ -209,7 +210,13 @@ test("a game's name narrows its checks and items, but doesn't find them alone", 
 		),
 	];
 	expect(all(search(index, "cave zelda"))).toEqual([
-		{ kind: "check", name: "Cave", slot: "Gravi_Zelda", state: "in_logic" },
+		{
+			kind: "check",
+			id: 0,
+			name: "Cave",
+			slot: "Gravi_Zelda",
+			state: "in_logic",
+		},
 	]);
 	expect(kinds(search(index, "zelda"))).toEqual(["game"]);
 });
