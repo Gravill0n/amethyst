@@ -815,7 +815,7 @@ test("wrappers call the documented commands", async () => {
 	});
 	expect(saved.ok).toBe(true);
 	await deleteRoom("room-1");
-	expect((await getChat()).length).toBeGreaterThan(0); // the saved room is active
+	expect(await getChat()).toEqual([]); // the saved room is connected: a new chat
 	// It was saved with no slots, so it has no chat slot.
 	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
 	expect(await resolveRoomPage("https://h/room/x")).toMatchObject({ ok: true });

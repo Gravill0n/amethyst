@@ -69,6 +69,12 @@
 	--color-filler: #86d9e8;
 }
 
+/* The sidebar is a narrow strip in a window under 1360 px. */
+@custom-variant strip (@media (width < 1360px));
+/* The page column (see Shell) is narrow: under 640 px inside its 16 px margins, so in a window
+   under about 1080 px. */
+@custom-variant tight (@container (width < 672px));
+
 @layer base {
 	:root {
 		color-scheme: dark;

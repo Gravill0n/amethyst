@@ -26,7 +26,6 @@ import {
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
-import { ChatPanel } from "./chat-panel.tsx";
 import { Alert, primary } from "./room-form.tsx";
 
 const route = getRouteApi("/room/$id");
@@ -342,136 +341,133 @@ export function RoomOverview() {
 				)}
 			</div>
 
-			<div className="grid gap-4 min-[1348px]:grid-cols-[minmax(0,1fr)_24rem] min-[1348px]:items-start">
-				<div className="min-w-0 overflow-x-auto">
-					<div className="mb-2 flex items-center gap-2 text-sm">
-						<label htmlFor="overview-filter">{m.overview_filter_label()}</label>
-						<select
-							id="overview-filter"
-							className="rounded border border-line bg-deep px-2 py-1.5"
-							value={filter}
-							onChange={(e) => {
-								const next = e.target.value as Filter;
-								setFilter(next);
-								saveFilter(next);
-							}}
-						>
-							{FILTERS.map((f) => (
-								<option key={f} value={f}>
-									{FILTER_LABEL[f]()}
-								</option>
-							))}
-						</select>
-					</div>
-					{groups.length === 0 && o.slots.length > 0 ? (
-						<p className="p-2 text-sm text-dim">{m.overview_filter_empty()}</p>
-					) : (
-						<table className="w-full text-left text-sm">
-							<thead className="border-b border-line text-dim">
-								<tr>
-									<SortHeader
-										k="player"
-										label={m.overview_col_player()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="game"
-										label={m.overview_col_game()}
-										{...sortable}
-									/>
-									<th scope="col" className="p-2 font-medium">
-										{m.overview_col_state()}
-									</th>
-									<SortHeader
-										k="percent"
-										label={m.overview_col_checks()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="logic"
-										label={m.overview_col_logic()}
-										title={m.overview_col_logic_title()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="goal"
-										label={m.overview_col_status()}
-										{...sortable}
-									/>
-									<SortHeader
-										k="activity"
-										label={m.overview_col_last_sent()}
-										title={m.overview_col_last_sent_title()}
-										{...sortable}
-									/>
-								</tr>
-							</thead>
-							<tbody className="divide-y divide-raised">
-								{groups.map((g) => [
-									<tr key={`group-${g.label}`} className="bg-panel">
-										<th
-											scope="colgroup"
-											colSpan={7}
-											className="p-2 text-xs font-semibold uppercase tracking-wide text-dim"
-										>
-											{g.label}
-										</th>
-									</tr>,
-									...g.rows.map((s) => (
-										<tr key={s.name}>
-											<th scope="row" className="p-2 font-medium">
-												{s.mine ? (
-													<Link
-														to="/room/$id/slot/$slot"
-														params={{ id, slot: s.name }}
-														className="underline"
-													>
-														{s.name}
-													</Link>
-												) : (
-													s.name
-												)}
-											</th>
-											<td className="p-2">{s.game}</td>
-											<td className="p-2">
-												<span
-													className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
-												>
-													{stateText(s.state, now)}
-												</span>
-											</td>
-											<td className="p-2">
-												<span className="tabular-nums">
-													{s.checked}/{s.total}
-												</span>
-												<progress
-													aria-hidden
-													value={s.checked}
-													max={s.total || 1}
-													className="block h-1.5 w-24 appearance-none bg-raised [&::-webkit-progress-bar]:bg-raised [&::-webkit-progress-value]:bg-done"
-												/>
-											</td>
-											<td className="p-2">
-												<LogicCell slot={s} />
-											</td>
-											<td className="p-2">{goalLabel(s.goal_status)}</td>
-											<td className="p-2">
-												{s.last_sent === null ? (
-													"—"
-												) : (
-													<time dateTime={new Date(s.last_sent).toISOString()}>
-														{relativeTime(s.last_sent, now, locale)}
-													</time>
-												)}
-											</td>
-										</tr>
-									)),
-								])}
-							</tbody>
-						</table>
-					)}
+			<div className="overflow-x-auto">
+				<div className="mb-2 flex items-center gap-2 text-sm">
+					<label htmlFor="overview-filter">{m.overview_filter_label()}</label>
+					<select
+						id="overview-filter"
+						className="rounded border border-line bg-deep px-2 py-1.5"
+						value={filter}
+						onChange={(e) => {
+							const next = e.target.value as Filter;
+							setFilter(next);
+							saveFilter(next);
+						}}
+					>
+						{FILTERS.map((f) => (
+							<option key={f} value={f}>
+								{FILTER_LABEL[f]()}
+							</option>
+						))}
+					</select>
 				</div>
-				<ChatPanel overview={o} now={now} />
+				{groups.length === 0 && o.slots.length > 0 ? (
+					<p className="p-2 text-sm text-dim">{m.overview_filter_empty()}</p>
+				) : (
+					<table className="w-full text-left text-sm">
+						<thead className="border-b border-line text-dim">
+							<tr>
+								<SortHeader
+									k="player"
+									label={m.overview_col_player()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="game"
+									label={m.overview_col_game()}
+									{...sortable}
+								/>
+								<th scope="col" className="p-2 font-medium">
+									{m.overview_col_state()}
+								</th>
+								<SortHeader
+									k="percent"
+									label={m.overview_col_checks()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="logic"
+									label={m.overview_col_logic()}
+									title={m.overview_col_logic_title()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="goal"
+									label={m.overview_col_status()}
+									{...sortable}
+								/>
+								<SortHeader
+									k="activity"
+									label={m.overview_col_last_sent()}
+									title={m.overview_col_last_sent_title()}
+									{...sortable}
+								/>
+							</tr>
+						</thead>
+						<tbody className="divide-y divide-raised">
+							{groups.map((g) => [
+								<tr key={`group-${g.label}`} className="bg-panel">
+									<th
+										scope="colgroup"
+										colSpan={7}
+										className="p-2 text-xs font-semibold uppercase tracking-wide text-dim"
+									>
+										{g.label}
+									</th>
+								</tr>,
+								...g.rows.map((s) => (
+									<tr key={s.name}>
+										<th scope="row" className="p-2 font-medium">
+											{s.mine ? (
+												<Link
+													to="/room/$id/slot/$slot"
+													params={{ id, slot: s.name }}
+													className="underline"
+												>
+													{s.name}
+												</Link>
+											) : (
+												s.name
+											)}
+										</th>
+										<td className="p-2">{s.game}</td>
+										<td className="p-2">
+											<span
+												className={`rounded px-1.5 py-0.5 text-xs ${BADGE[s.state.kind]}`}
+											>
+												{stateText(s.state, now)}
+											</span>
+										</td>
+										<td className="p-2">
+											<span className="tabular-nums">
+												{s.checked}/{s.total}
+											</span>
+											<progress
+												aria-hidden
+												value={s.checked}
+												max={s.total || 1}
+												className="block h-1.5 w-24 appearance-none bg-raised [&::-webkit-progress-bar]:bg-raised [&::-webkit-progress-value]:bg-done"
+											/>
+										</td>
+										<td className="p-2">
+											<LogicCell slot={s} />
+										</td>
+										<td className="p-2">{goalLabel(s.goal_status)}</td>
+										<td className="p-2">
+											{s.last_sent === null ? (
+												"—"
+											) : (
+												<time dateTime={new Date(s.last_sent).toISOString()}>
+													{relativeTime(s.last_sent, now, locale)}
+												</time>
+											)}
+										</td>
+									</tr>
+								)),
+							])}
+						</tbody>
+					</table>
+				)}
 			</div>
 		</main>
 	);

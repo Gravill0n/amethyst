@@ -46,18 +46,23 @@ async function fits(page: Page) {
 
 test("shows the room, its pages and your games, and marks the current page", async ({
 	page,
-}) => {
+}, info) => {
 	const errors = trackErrors(page);
 	await inLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	// The strip's panel also names the game, which the page's title does in the full sidebar.
+	const [emerald, zelda] =
+		info.project.name === "narrow"
+			? ["Pokemon Emerald", "A Link to the Past"]
+			: ["5", "3"];
 	const links = sidebar(page).getByRole("link");
 	await expect(links).toHaveCount(6);
 	const names = [
 		/^Room 1 Connected, switch room$/,
 		/^Room overview$/,
 		/^Hints 5 to find$/,
-		/^Gravi_Emerald 5 0 done, 5 in logic, 100 in total$/,
-		/^Gravi_Zelda 3 7 done, 3 in logic, 110 in total$/,
+		new RegExp(`^Gravi_Emerald ${emerald} 0 done, 5 in logic, 100 in total$`),
+		new RegExp(`^Gravi_Zelda ${zelda} 7 done, 3 in logic, 110 in total$`),
 		/^Settings$/,
 	];
 	for (const [i, name] of names.entries())
@@ -199,4 +204,146 @@ test("renaming the connected room renames it in the sidebar", async ({
 	await page.getByLabel("Room name").fill("Friday multiworld");
 	await page.getByRole("button", { name: "Save changes" }).click();
 	await expect(entry(page, /^Friday multiworld/)).toBeVisible();
+});
+
+/** The strip's own text for a game; the rest of the link is its full label. */
+const shown = (page: Page, i: number) =>
+	sidebar(page)
+		.getByRole("listitem")
+		.nth(i)
+		.locator("a > [aria-hidden]:visible")
+		.allTextContents();
+
+test("under 1360 px the sidebar is a strip with short names and states", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.setViewportSize({ width: 1360, height: 800 });
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	const width = async () => (await sidebar(page).boundingBox())?.width;
+	await expect.poll(width).toBe(248);
+	await fits(page);
+	expect(await shown(page, 0)).toEqual([]);
+
+	await page.setViewportSize({ width: 1359, height: 800 });
+	await expect.poll(width).toBe(72);
+	await fits(page);
+	expect(await shown(page, 0)).toEqual(["Emerald", "5"]);
+	expect(await shown(page, 1)).toEqual(["Zelda", "3"]);
+	expect(errors).toEqual([]);
+});
+
+for (const [logic, en, fr] of [
+	["Stuck", "Stuck", "Bloqué"],
+	["needs_yaml", "No logic", "Sans log."],
+	["Loading", "…", "…"],
+])
+	test(`the strip says when a game is ${logic}, EN and FR`, async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 900, height: 600 });
+		for (const [locale, text] of [
+			["en", en],
+			["fr", fr],
+		] as const) {
+			await inLocale(page, locale);
+			await page.goto(
+				`/?mockRooms=1&mockActive=1&mockTicks=0&mockLogic=${logic}`,
+			);
+			await expect(entry(page, /^Gravi_Emerald/)).toBeVisible();
+			expect(await shown(page, 0)).toEqual(["Emerald", text]);
+			await fits(page);
+			// Whole in its place, not cut.
+			const cut = await sidebar(page)
+				.locator("a > [aria-hidden]:visible")
+				.evaluateAll((els) =>
+					els
+						.filter((el) => el.scrollWidth > el.clientWidth)
+						.map((el) => el.textContent),
+				);
+			expect(cut).toEqual([]);
+		}
+	});
+
+test("the strip shows 8 games at 900×600, and the full label on focus or hover", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await page.setViewportSize({ width: 900, height: 600 });
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockMine=8&mockTicks=0");
+	const games = sidebar(page).getByRole("listitem");
+	await expect(games).toHaveCount(8);
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	for (const link of await sidebar(page).getByRole("link").all())
+		await expect(link).toBeInViewport({ ratio: 1 });
+
+	await page.goto("/?mockRooms=1&mockActive=1&mockMine=12&mockTicks=0");
+	await expect(games).toHaveCount(12);
+	const last = entry(page, /^Lucas/);
+	await expect(last).not.toBeInViewport();
+	const label = last.locator("span").first();
+	await expect(label).toHaveCSS("opacity", "0");
+
+	// By keyboard to the 12th game.
+	await entry(page, /^Hints/).focus();
+	for (let i = 0; i < 12; i++) await page.keyboard.press("Tab");
+	await expect(last).toBeFocused();
+	await expect(last).toBeInViewport({ ratio: 1 });
+	await expect(entry(page, /^Settings/)).toBeInViewport({ ratio: 1 });
+	await expect(label).toHaveCSS("opacity", "1");
+	await expect(label).toContainText("Lucas");
+	await expect(label).toContainText("Super Metroid");
+	await expect(label).toContainText("3 in logic");
+	// Beside its entry, whole and on top of the page.
+	const place = await label.evaluate((el) => {
+		const r = el.getBoundingClientRect();
+		const a = el.closest("a")?.getBoundingClientRect() ?? r;
+		const spot = document.elementsFromPoint(r.right - 3, r.top + 3)[0];
+		return {
+			left: r.left,
+			whole: r.top >= 0 && r.bottom <= innerHeight && r.right <= innerWidth,
+			level: Math.abs(r.top + r.height / 2 - (a.top + a.height / 2)) < 2,
+			// It lets the mouse through to the page.
+			through: !el.contains(spot),
+		};
+	});
+	expect(place).toEqual({ left: 72, whole: true, level: true, through: true });
+	await page.keyboard.press("Enter");
+	await expect(page).toHaveURL(/\/slot\/Lucas$/);
+	await expect(current(page)).toHaveAccessibleName(/^Lucas/);
+	await expect(current(page)).toBeInViewport({ ratio: 1 });
+
+	const room = entry(page, /^Room 1/);
+	await room.hover();
+	const text = room.getByText("10 of 12 connected, switch room");
+	await expect(text.locator("..")).toHaveCSS("opacity", "1");
+	expect(errors).toEqual([]);
+});
+
+test("the list of games keeps its own position when going back", async ({
+	page,
+}) => {
+	await page.setViewportSize({ width: 900, height: 600 });
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockMine=12&mockTicks=0");
+	const list = sidebar(page).getByRole("list");
+	await expect(list.getByRole("listitem")).toHaveCount(12);
+	const scrollTo = (top: number) =>
+		list.evaluate(
+			(el, top) =>
+				new Promise<void>((done) => {
+					el.addEventListener("scroll", () => done(), { once: true });
+					el.scrollTop = top;
+				}),
+			top,
+		);
+	await scrollTo(100);
+	await entry(page, /^Hints/).click();
+	await expect(page).toHaveURL(/\/hints$/);
+	await scrollTo(30);
+	await page.goBack();
+	await expect(page.getByRole("table")).toBeVisible();
+	expect(await list.evaluate((el) => el.scrollTop)).toBe(30);
 });

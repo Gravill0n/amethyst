@@ -394,7 +394,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
  * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
- * update_room on the active room restarts it like Rust: a new `runner`, an empty chat, ids from 0.
+ * activate_room, save_room, and update_room on the active room, start the room like Rust: a new
+ * `runner`, an empty chat, ids from 0.
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
@@ -821,11 +822,13 @@ export function createMock(
 					team: input.team ?? 0,
 				});
 				s.active = id;
+				restart();
 				return id;
 			}
 			case "activate_room":
 				if (!s.rooms.some((r) => r.id === a.id)) throw `unknown room ${a.id}`; // a plain string, like Rust's
 				s.active = a.id as string;
+				restart();
 				return null;
 			case "disconnect_room":
 				s.active = null;

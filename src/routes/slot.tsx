@@ -549,7 +549,7 @@ export function SlotPage() {
 
 			<Notifications key={s.name} slot={s} />
 
-			<div className="grid gap-6 min-[800px]:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+			<div className="grid grid-cols-[minmax(0,1fr)_minmax(0,2fr)] gap-6 tight:grid-cols-1">
 				<section aria-labelledby="slot-items">
 					<h3 id="slot-items" className="mb-2 font-semibold">
 						{m.slot_items_heading()}

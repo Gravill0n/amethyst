@@ -1,29 +1,29 @@
 import { m } from "./paraglide/messages.js";
 
+type Checks = { done: number; inLogic: number | null; total: number };
+
+/** What a game's bar shows, in words. */
+export const progressText = ({ done, inLogic, total }: Checks) =>
+	inLogic === null
+		? m.progress_label_no_logic({ done, total })
+		: m.progress_label({ done, in_logic: inLogic, total });
+
 /** The slanted bar of a game's checks: done, then in logic (null when unknown), then the rest. */
-export function ProgressBar(props: {
-	done: number;
-	inLogic: number | null;
-	total: number;
-}) {
+export function ProgressBar(props: Checks) {
 	const { done, inLogic, total } = props;
 	const width = (n: number) => `${(100 * n) / (total || 1)}%`;
 	return (
 		<span
 			role="img"
-			aria-label={
-				inLogic === null
-					? m.progress_label_no_logic({ done, total })
-					: m.progress_label({ done, in_logic: inLogic, total })
-			}
+			aria-label={progressText(props)}
 			className="flex h-1 w-full -skew-x-24 gap-0.5"
 		>
 			{done > 0 && <span className="bg-done" style={{ width: width(done) }} />}
 			{!!inLogic && (
 				<span className="bg-ok" style={{ width: width(inLogic) }} />
 			)}
-			{/* The current sidebar entry has the track's usual colour. */}
-			<span className="flex-1 bg-raised group-aria-[current=page]:bg-line" />
+			{/* The current or hovered sidebar entry has the track's usual colour. */}
+			<span className="flex-1 bg-raised group-hover:bg-line group-aria-[current=page]:bg-line" />
 		</span>
 	);
 }

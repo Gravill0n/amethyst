@@ -242,11 +242,11 @@ test("French pass shows no English", async ({ page }) => {
 	await expect(
 		page.getByRole("dialog", { name: "Supprimer Room 1 ?" }),
 	).toBeVisible();
-	// Strip the mock's fixture data (room names) before looking for English.
-	text = ((await page.locator("body").textContent()) ?? "").replaceAll(
-		/Room \d/g,
-		"",
-	);
+	// Strip the mock's fixture data (room names, chat lines) before looking for English.
+	const chat = (await page.getByRole("log").textContent()) ?? "";
+	text = ((await page.locator("body").textContent()) ?? "")
+		.replace(chat, "")
+		.replaceAll(/Room \d/g, "");
 	for (const word of ENGLISH) expect(text).not.toContain(word);
 
 	expect(errors).toEqual([]);

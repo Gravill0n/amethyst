@@ -1,5 +1,5 @@
 import { SendHorizontal } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
 	type ChatEntry,
 	type ChatPart,
@@ -11,7 +11,6 @@ import {
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
-import { stateText } from "./room.tsx";
 
 const MAX_LINES = 500;
 const MAX_SAY = 2000;
@@ -87,9 +86,9 @@ const ITEM_LABEL = {
 export function partClass(p: ChatPart): string {
 	switch (p.kind) {
 		case "player":
-			return p.mine ? "font-medium text-mine" : "text-other";
+			return `font-semibold ${p.mine ? "text-mine" : "text-other"}`;
 		case "item":
-			return `font-medium ${ITEM_CLASS[itemKind(p.flags)]}`;
+			return `font-semibold ${ITEM_CLASS[itemKind(p.flags)]}`;
 		case "location":
 		case "entrance": // a place too
 			return "text-location";
@@ -155,9 +154,15 @@ function ChatInput(props: {
 		: error && SAY_ERROR[error]({ slot: props.slot });
 
 	return (
-		<form onSubmit={submit} className="border-t border-line p-2">
-			<label htmlFor="chat-input" className="sr-only">
-				{m.chat_input_label({ slot: props.slot })}
+		<form
+			onSubmit={submit}
+			className="flex flex-col gap-2 border-t border-line px-4.5 pt-3.5 pb-4.5"
+		>
+			<label htmlFor="chat-input" className="text-sm text-dim">
+				{m.chat_send_as()}{" "}
+				<span className="font-semibold wrap-anywhere text-mine">
+					{props.slot}
+				</span>
 			</label>
 			<div className="flex gap-2">
 				<input
@@ -174,22 +179,22 @@ function ChatInput(props: {
 						setText(e.target.value);
 						setError(null);
 					}}
-					className="min-w-0 flex-1 rounded border border-line bg-deep px-2 py-1 text-sm disabled:bg-raised"
+					className="h-11 min-w-0 flex-1 rounded-lg border border-line bg-deep px-3 disabled:bg-raised"
 				/>
 				<button
 					type="submit"
 					disabled={!props.connected || sending}
 					aria-label={m.chat_send()}
 					title={m.chat_send()}
-					className="rounded border border-line px-2 hover:bg-raised disabled:opacity-50"
+					className="grid size-11 shrink-0 place-items-center rounded-lg bg-accent text-deep hover:bg-accent/90 disabled:opacity-50"
 				>
-					<SendHorizontal aria-hidden size={16} />
+					<SendHorizontal aria-hidden size={18} />
 				</button>
 			</div>
 			<p
 				id="chat-note"
 				aria-live="polite"
-				className={`text-xs ${props.connected ? "text-danger" : "text-dim"} empty:hidden mt-1`}
+				className={`text-[13px] leading-4.25 ${props.connected ? "text-danger" : "text-dim"} empty:hidden`}
 			>
 				{note}
 			</p>
@@ -197,22 +202,52 @@ function ChatInput(props: {
 	);
 }
 
+/** Memoised: up to 500 lines, and the room's overview changes several times a second. */
+const Lines = memo(function Lines({ lines }: { lines: ChatEntry[] }) {
+	const locale = getLocale();
+	const time = new Intl.DateTimeFormat(locale, {
+		hour: "2-digit",
+		minute: "2-digit",
+		hourCycle: "h23",
+	});
+	const full = new Intl.DateTimeFormat(locale, {
+		dateStyle: "medium",
+		timeStyle: "medium",
+	});
+	return (
+		<ul className="mt-auto flex flex-col gap-2.5">
+			{lines.map((e) => (
+				<li key={e.id} data-kind={e.line.kind} className="flex gap-2.5">
+					<time
+						dateTime={new Date(e.time).toISOString()}
+						title={full.format(e.time)}
+						className="w-9.5 shrink-0 text-[13px] tabular-nums text-dim"
+					>
+						{time.format(e.time)}
+					</time>
+					<span className="min-w-0 wrap-anywhere">
+						{e.line.parts.map((p, i) => (
+							// Parts never reorder within a line.
+							// biome-ignore lint/suspicious/noArrayIndexKey: see above.
+							<Part key={i} p={p} />
+						))}
+					</span>
+				</li>
+			))}
+		</ul>
+	);
+});
+
 /** Within this many px of the end counts as "at the bottom". */
 const STICK_PX = 24;
 
-export function ChatPanel({
-	overview: o,
-	now,
-}: {
-	overview: Overview;
-	now: number;
-}) {
+export function ChatPanel({ overview: o }: { overview: Overview }) {
 	const [lines, setLines] = useState<ChatEntry[]>([]);
 	const logRef = useRef<HTMLDivElement>(null);
 	const atBottom = useRef(true);
 	const runner = o.runner;
 
-	// Ids restart per runner: start over whenever it changes (another room, or a restart).
+	// Ids restart per runner: start over after a restart.
 	useEffect(() => {
 		setLines([]);
 		atBottom.current = true;
@@ -225,32 +260,18 @@ export function ChatPanel({
 		if (el && atBottom.current) el.scrollTop = el.scrollHeight;
 	}, [lines]);
 
-	const locale = getLocale();
-	const time = new Intl.DateTimeFormat(locale, { timeStyle: "short" });
-	const full = new Intl.DateTimeFormat(locale, {
-		dateStyle: "medium",
-		timeStyle: "medium",
-	});
 	const slot = o.slots.find((s) => s.name === o.chat_slot);
 
 	return (
 		<section
 			aria-labelledby="chat-heading"
-			className="flex h-96 min-w-0 flex-col rounded border border-line bg-panel min-[1348px]:sticky min-[1348px]:top-4 min-[1348px]:h-[calc(100vh-10rem)] min-[1348px]:min-h-80"
+			className="flex w-84 flex-col bg-panel"
 		>
-			<div className="border-b border-line px-3 py-2">
-				<h3 id="chat-heading" className="font-semibold">
-					{m.chat_heading()}
-				</h3>
-				{o.chat_slot && (
-					<p className="truncate text-xs text-dim">
-						{o.chat_slot}
-						{slot && ` · ${stateText(slot.state, now)}`}
-					</p>
-				)}
-			</div>
+			<h2 id="chat-heading" className="px-4.5 pt-4.5 pb-3 text-lg">
+				{m.chat_heading()}
+			</h2>
 			{o.chat_slot === null ? (
-				<p className="p-3 text-sm text-dim">{m.chat_unavailable()}</p>
+				<p className="px-4.5 text-dim">{m.chat_unavailable()}</p>
 			) : (
 				<>
 					<div
@@ -258,6 +279,8 @@ export function ChatPanel({
 						role="log"
 						aria-live="polite"
 						aria-labelledby="chat-heading"
+						// Not restored by the router: see Shell.
+						data-scroll-restoration-id="shell"
 						// biome-ignore lint/a11y/noNoninteractiveTabindex: a scrollable log must be keyboard-scrollable.
 						tabIndex={0}
 						onScroll={(e) => {
@@ -265,33 +288,12 @@ export function ChatPanel({
 							atBottom.current =
 								el.scrollHeight - el.scrollTop - el.clientHeight <= STICK_PX;
 						}}
-						className="min-h-0 flex-1 overflow-y-auto px-3 py-2 text-sm"
+						className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-4.5 pt-2 pb-3.5 text-[15px] leading-5.25 -outline-offset-2"
 					>
 						{lines.length === 0 ? (
-							<p className="text-dim">{m.chat_empty()}</p>
+							<p className="mt-auto text-dim">{m.chat_empty()}</p>
 						) : (
-							<ul>
-								{lines.map((e) => (
-									<li
-										key={e.id}
-										data-kind={e.line.kind}
-										className="break-words py-0.5"
-									>
-										<time
-											dateTime={new Date(e.time).toISOString()}
-											title={full.format(e.time)}
-											className="mr-1.5 text-xs tabular-nums text-dim"
-										>
-											{time.format(e.time)}
-										</time>
-										{e.line.parts.map((p, i) => (
-											// Parts never reorder within a line.
-											// biome-ignore lint/suspicious/noArrayIndexKey: see above.
-											<Part key={i} p={p} />
-										))}
-									</li>
-								))}
-							</ul>
+							<Lines lines={lines} />
 						)}
 					</div>
 					<ChatInput

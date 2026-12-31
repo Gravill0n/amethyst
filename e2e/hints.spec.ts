@@ -244,7 +244,7 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await openHints(page);
-	const send = page.getByRole("button", { name: "Send" });
+	const send = page.getByRole("main").getByRole("button", { name: "Send" });
 	const item = nameInput(page);
 	await expect(send).toBeDisabled();
 
@@ -306,7 +306,9 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 	await expect(
 		page.getByText("Pas assez de points d'indice", { exact: false }),
 	).toBeVisible();
-	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
+	await expect(
+		page.getByRole("main").getByRole("button", { name: "Envoyer" }),
+	).toBeDisabled();
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });
@@ -320,13 +322,17 @@ test("a disconnected slot can't request a hint", async ({ page }) => {
 		name: "Gravi_Emerald (not connected)",
 	});
 	await expect(emerald).toBeDisabled();
-	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(
+		page.getByRole("main").getByRole("button", { name: "Send" }),
+	).toBeDisabled();
 	await expect(nameInput(page)).toBeDisabled();
 
 	// The other slot still works, and an invented name stays blocked.
 	await slot.selectOption("Gravi_Zelda");
 	await nameInput(page).fill("Master Sword of Mock");
-	await expect(page.getByRole("button", { name: "Send" })).toBeDisabled();
+	await expect(
+		page.getByRole("main").getByRole("button", { name: "Send" }),
+	).toBeDisabled();
 	expect((await ipcCalls(page)).some((c) => c.cmd === "request_hint")).toBe(
 		false,
 	);
@@ -339,7 +345,7 @@ test("requests a location hint on the slot's own connection", async ({
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await page.goto("/room/room-1/hints?mockRooms=1&mockActive=1");
-	const send = page.getByRole("button", { name: "Send" });
+	const send = page.getByRole("main").getByRole("button", { name: "Send" });
 	const itemRadio = page.getByRole("radio", { name: "Item", exact: true });
 	const locRadio = page.getByRole("radio", { name: "Location", exact: true });
 	await expect(itemRadio).toBeChecked();
@@ -412,7 +418,9 @@ test("requests a location hint on the slot's own connection", async ({
 	await expect(
 		page.getByText("Choisissez un lieu dans la liste", { exact: false }),
 	).toBeVisible();
-	await expect(page.getByRole("button", { name: "Envoyer" })).toBeDisabled();
+	await expect(
+		page.getByRole("main").getByRole("button", { name: "Envoyer" }),
+	).toBeDisabled();
 	expect(errors).toEqual([]);
 });
 
@@ -439,7 +447,7 @@ for (const [error, text] of [
 		await page.getByLabel("Hint for").selectOption("Gravi_Emerald");
 		await expect.poll(() => suggestions(page)).toContain("Surf");
 		await nameInput(page).fill("Surf");
-		await page.getByRole("button", { name: "Send" }).click();
+		await page.getByRole("main").getByRole("button", { name: "Send" }).click();
 		await expect(page.getByText(text)).toBeVisible();
 		await expect(
 			page.getByText("Hint requested", { exact: false }),
@@ -464,7 +472,7 @@ test("a backend error shows its reason in FR", async ({ page }) => {
 	await page.getByLabel("Indice pour").selectOption("Gravi_Emerald");
 	await expect.poll(() => suggestions(page, "Objet")).toContain("Surf");
 	await nameInput(page, "Objet").fill("Surf");
-	await page.getByRole("button", { name: "Envoyer" }).click();
+	await page.getByRole("main").getByRole("button", { name: "Envoyer" }).click();
 	await expect(
 		page.getByText(
 			"Pas assez de points d'indice : Gravi_Emerald ne peut pas encore payer un indice.",
