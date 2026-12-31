@@ -103,3 +103,12 @@
 		outline-offset: 2px;
 	}
 }
+
+/* WebKitGTK paints a closed select in its own grey unless it has no native look; so the arrow is ours
+   (the colour is --color-dim). Not in a layer: it must win over a select's own padding. */
+select {
+	appearance: none;
+	padding-right: 2rem;
+	background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23b8aed1' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E")
+		no-repeat right 0.625rem center var(--color-deep);
+}
