@@ -107,7 +107,7 @@ async function seededTable(page: Page) {
 	const trap = rows.filter({ hasText: "Ice Trap" });
 	await expect(trap.getByRole("cell").nth(1)).toContainText("Ice Trap (trap)");
 	await expect(trap.getByTitle("trap", { exact: true })).toHaveClass(
-		/text-red-600/,
+		/text-danger/,
 	);
 	await expect(trap.getByRole("cell").nth(4)).toHaveText("Not found · Avoid");
 }

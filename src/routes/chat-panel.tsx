@@ -70,10 +70,10 @@ export function itemKind(
 }
 
 const ITEM_CLASS = {
-	progression: "text-violet-700",
-	useful: "text-blue-700",
-	trap: "text-red-600",
-	filler: "text-cyan-700",
+	progression: "text-progression",
+	useful: "text-useful",
+	trap: "text-danger",
+	filler: "text-filler",
 };
 
 const ITEM_LABEL = {
@@ -83,19 +83,18 @@ const ITEM_LABEL = {
 	filler: m.chat_item_filler,
 };
 
-/** Tailwind classes for a part; every colour is ≥ 4.5:1 on white. */
+/** Tailwind classes for a part. */
 export function partClass(p: ChatPart): string {
 	switch (p.kind) {
 		case "player":
-			return p.mine ? "font-medium text-fuchsia-700" : "text-amber-700";
+			return p.mine ? "font-medium text-mine" : "text-other";
 		case "item":
 			return `font-medium ${ITEM_CLASS[itemKind(p.flags)]}`;
 		case "location":
-			return "text-emerald-700";
-		case "entrance":
-			return "text-sky-700";
+		case "entrance": // a place too
+			return "text-location";
 		case "hint_status":
-			return "font-medium italic text-neutral-700";
+			return "font-medium italic text-dim";
 		default:
 			return "";
 	}
@@ -156,7 +155,7 @@ function ChatInput(props: {
 		: error && SAY_ERROR[error]({ slot: props.slot });
 
 	return (
-		<form onSubmit={submit} className="border-t border-neutral-300 p-2">
+		<form onSubmit={submit} className="border-t border-line p-2">
 			<label htmlFor="chat-input" className="sr-only">
 				{m.chat_input_label({ slot: props.slot })}
 			</label>
@@ -175,14 +174,14 @@ function ChatInput(props: {
 						setText(e.target.value);
 						setError(null);
 					}}
-					className="min-w-0 flex-1 rounded border border-neutral-300 px-2 py-1 text-sm placeholder:text-neutral-500 disabled:bg-neutral-100"
+					className="min-w-0 flex-1 rounded border border-line bg-deep px-2 py-1 text-sm disabled:bg-raised"
 				/>
 				<button
 					type="submit"
 					disabled={!props.connected || sending}
 					aria-label={m.chat_send()}
 					title={m.chat_send()}
-					className="rounded border border-neutral-300 px-2 hover:bg-neutral-100 disabled:opacity-50"
+					className="rounded border border-line px-2 hover:bg-raised disabled:opacity-50"
 				>
 					<SendHorizontal aria-hidden size={16} />
 				</button>
@@ -190,7 +189,7 @@ function ChatInput(props: {
 			<p
 				id="chat-note"
 				aria-live="polite"
-				className={`text-xs ${props.connected ? "text-red-700" : "text-neutral-600"} empty:hidden mt-1`}
+				className={`text-xs ${props.connected ? "text-danger" : "text-dim"} empty:hidden mt-1`}
 			>
 				{note}
 			</p>
@@ -237,21 +236,21 @@ export function ChatPanel({
 	return (
 		<section
 			aria-labelledby="chat-heading"
-			className="flex h-96 min-w-0 flex-col rounded border border-neutral-300 bg-white min-[1100px]:sticky min-[1100px]:top-4 min-[1100px]:h-[calc(100vh-10rem)] min-[1100px]:min-h-80"
+			className="flex h-96 min-w-0 flex-col rounded border border-line bg-panel min-[1100px]:sticky min-[1100px]:top-4 min-[1100px]:h-[calc(100vh-10rem)] min-[1100px]:min-h-80"
 		>
-			<div className="border-b border-neutral-300 px-3 py-2">
+			<div className="border-b border-line px-3 py-2">
 				<h3 id="chat-heading" className="font-semibold">
 					{m.chat_heading()}
 				</h3>
 				{o.chat_slot && (
-					<p className="truncate text-xs text-neutral-600">
+					<p className="truncate text-xs text-dim">
 						{o.chat_slot}
 						{slot && ` · ${stateText(slot.state, now)}`}
 					</p>
 				)}
 			</div>
 			{o.chat_slot === null ? (
-				<p className="p-3 text-sm text-neutral-600">{m.chat_unavailable()}</p>
+				<p className="p-3 text-sm text-dim">{m.chat_unavailable()}</p>
 			) : (
 				<>
 					<div
@@ -269,7 +268,7 @@ export function ChatPanel({
 						className="min-h-0 flex-1 overflow-y-auto px-3 py-2 text-sm"
 					>
 						{lines.length === 0 ? (
-							<p className="text-neutral-600">{m.chat_empty()}</p>
+							<p className="text-dim">{m.chat_empty()}</p>
 						) : (
 							<ul>
 								{lines.map((e) => (
@@ -281,7 +280,7 @@ export function ChatPanel({
 										<time
 											dateTime={new Date(e.time).toISOString()}
 											title={full.format(e.time)}
-											className="mr-1.5 text-xs tabular-nums text-neutral-500"
+											className="mr-1.5 text-xs tabular-nums text-dim"
 										>
 											{time.format(e.time)}
 										</time>

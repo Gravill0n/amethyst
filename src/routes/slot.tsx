@@ -215,7 +215,7 @@ function Logic({
 		>
 			<div role="status" aria-label={m.settings_logic_heading()}>
 				{logic.kind === "Loading" && (
-					<p className="text-neutral-500">{m.slot_logic_loading()}</p>
+					<p className="text-dim">{m.slot_logic_loading()}</p>
 				)}
 				{logic.kind === "Ready" && (
 					<p>
@@ -229,14 +229,12 @@ function Logic({
 				{none && (
 					<>
 						<p>
-							<span className={`${badge} mr-1 bg-slate-100 text-slate-800`}>
+							<span className={`${badge} mr-1 bg-raised text-ink`}>
 								{m.overview_logic_none()}
 							</span>{" "}
 							{WHY_TEXT[none.why]()}
 						</p>
-						<p className="mt-1 text-neutral-600">
-							{(code ?? HELP_TEXT[none.why])()}
-						</p>
+						<p className="mt-1 text-dim">{(code ?? HELP_TEXT[none.why])()}</p>
 					</>
 				)}
 				{chosen && logic.kind !== "Loading" && (
@@ -244,13 +242,13 @@ function Logic({
 				)}
 			</div>
 			{logic.kind === "Ready" && slot.options_from_yaml && (
-				<p className="text-neutral-600">{m.slot_logic_options()}</p>
+				<p className="text-dim">{m.slot_logic_options()}</p>
 			)}
 			{none?.detail && !code && (
 				<details>
 					<summary className="cursor-pointer">{m.slot_logic_detail()}</summary>
 					{/* From outside (a Python error…), cut at 1000 characters by Rust. */}
-					<pre className="mt-1 rounded bg-neutral-100 p-2 text-xs whitespace-pre-wrap wrap-anywhere">
+					<pre className="mt-1 rounded bg-panel p-2 text-xs whitespace-pre-wrap wrap-anywhere">
 						{none.detail}
 					</pre>
 				</details>
@@ -318,12 +316,12 @@ function Notifications({ slot }: { slot: SlotDetail }) {
 					/>
 					{m.slot_mute()}
 				</label>
-				<p id={`${ids}-mute-help`} className="text-neutral-600">
+				<p id={`${ids}-mute-help`} className="text-dim">
 					{m.slot_mute_help()}
 				</p>
 			</div>
 			{error && (
-				<p role="alert" className="text-red-700">
+				<p role="alert" className="text-danger">
 					{error}
 				</p>
 			)}
@@ -333,13 +331,13 @@ function Notifications({ slot }: { slot: SlotDetail }) {
 
 function CheckList({ checks }: { checks: Check[] }) {
 	return (
-		<ul className="divide-y divide-neutral-200 text-sm">
+		<ul className="divide-y divide-raised text-sm">
 			{checks.map((c) => (
 				<li key={c.id} className="flex items-center justify-between gap-2 py-1">
 					<span className="wrap-anywhere">{c.name}</span>
 					{c.in_logic !== null && (
 						<span
-							className={`${badge} shrink-0 ${c.in_logic ? "bg-emerald-100 text-emerald-800" : "bg-neutral-100 text-neutral-700"}`}
+							className={`${badge} shrink-0 bg-raised ${c.in_logic ? "text-ok" : "text-dim"}`}
 						>
 							{c.in_logic ? m.slot_in_logic() : m.slot_out_of_logic()}
 						</span>
@@ -382,7 +380,7 @@ function Region({
 				<h4 id={id} className="inline font-medium wrap-anywhere">
 					{group.region ?? m.slot_region_none()}
 				</h4>{" "}
-				<span className="ml-1 whitespace-nowrap text-neutral-600 tabular-nums">
+				<span className="ml-1 whitespace-nowrap text-dim tabular-nums">
 					{m.slot_region_counts({ in_logic: group.inLogic, left: group.left })}
 				</span>
 			</summary>
@@ -411,7 +409,7 @@ const FilteredChecks = memo(function FilteredChecks({
 
 	return (
 		<>
-			<p role="status" className="my-1 text-sm text-neutral-600">
+			<p role="status" className="my-1 text-sm text-dim">
 				{query &&
 					(shown
 						? m.slot_filter_count({ shown, total: missing.length })
@@ -420,7 +418,7 @@ const FilteredChecks = memo(function FilteredChecks({
 			{groups.every((g) => g.region === null) ? (
 				<CheckList checks={groups[0].checks} />
 			) : (
-				<div className="divide-y divide-neutral-200">
+				<div className="divide-y divide-raised">
 					{groups.map((g) => {
 						const key = `${query}\n${g.region ?? ""}`;
 						return (
@@ -451,7 +449,7 @@ function MissingChecks({ missing }: { missing: Check[] }) {
 				{m.slot_missing_heading()}
 			</h3>
 			{missing.length === 0 ? (
-				<p className="text-sm text-neutral-500">{m.slot_missing_empty()}</p>
+				<p className="text-sm text-dim">{m.slot_missing_empty()}</p>
 			) : (
 				<>
 					<label htmlFor={`${ids}-filter`} className="mb-1 block text-sm">
@@ -461,7 +459,7 @@ function MissingChecks({ missing }: { missing: Check[] }) {
 						id={`${ids}-filter`}
 						type="search"
 						autoComplete="off"
-						className="w-72 max-w-full rounded border border-neutral-300 px-2 py-1.5 text-sm"
+						className="w-72 max-w-full rounded border border-line bg-deep px-2 py-1.5 text-sm"
 						value={filter}
 						onChange={(e) => setFilter(e.target.value)}
 					/>
@@ -526,7 +524,7 @@ export function SlotPage() {
 				{back}
 				<p
 					role="alert"
-					className="rounded border border-amber-300 bg-amber-50 p-3 text-sm"
+					className="rounded border border-warn bg-panel p-3 text-sm"
 				>
 					{m.slot_not_found()}
 				</p>
@@ -538,7 +536,7 @@ export function SlotPage() {
 			<div className="space-y-1">
 				{back}
 				<h2 className="text-xl font-semibold break-words">{s.name}</h2>
-				<p className="text-sm text-neutral-600">{s.game}</p>
+				<p className="text-sm text-dim">{s.game}</p>
 				<Logic key={s.name} slot={s} hold={hold} />
 			</div>
 
@@ -550,15 +548,13 @@ export function SlotPage() {
 						{m.slot_items_heading()}
 					</h3>
 					{s.items.length === 0 ? (
-						<p className="text-sm text-neutral-500">{m.slot_items_empty()}</p>
+						<p className="text-sm text-dim">{m.slot_items_empty()}</p>
 					) : (
-						<ul className="divide-y divide-neutral-200 text-sm">
+						<ul className="divide-y divide-raised text-sm">
 							{s.items.map((it) => (
 								<li key={it.name} className="flex justify-between gap-2 py-1">
 									<span className="break-words">{it.name}</span>
-									<span className="tabular-nums text-neutral-600">
-										×{it.count}
-									</span>
+									<span className="tabular-nums text-dim">×{it.count}</span>
 								</li>
 							))}
 						</ul>

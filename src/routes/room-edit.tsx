@@ -166,7 +166,7 @@ function EditForm({ room }: { room: RoomEdit }) {
 			<main className="mx-auto max-w-3xl space-y-4 p-4">
 				<p
 					role="alert"
-					className="flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm"
+					className="flex items-center gap-2 rounded border border-warn bg-panel p-3 text-sm"
 				>
 					<TriangleAlert aria-hidden size={16} />
 					{m.edit_keyring_warning()}
@@ -248,7 +248,7 @@ function EditForm({ room }: { room: RoomEdit }) {
 					>
 						{pending ? m.edit_checking() : m.edit_check()}
 					</button>
-					<p aria-live="polite" className="text-sm text-neutral-600">
+					<p aria-live="polite" className="text-sm text-dim">
 						{notice}
 					</p>
 				</div>
@@ -261,7 +261,7 @@ function EditForm({ room }: { room: RoomEdit }) {
 				/>
 				<Alert text={error} />
 				{needsCheck && (
-					<p id="check-needed" className="text-sm text-neutral-600">
+					<p id="check-needed" className="text-sm text-dim">
 						{m.edit_check_needed()}
 					</p>
 				)}

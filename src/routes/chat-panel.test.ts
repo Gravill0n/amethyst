@@ -49,16 +49,16 @@ test("item flags: progression > useful > trap > filler", () => {
 
 test("part colours", () => {
 	const c = (p: Parameters<typeof partClass>[0]) => partClass(p);
-	expect(c({ kind: "player", text: "a", mine: true })).toContain(
-		"text-fuchsia-700",
+	expect(c({ kind: "player", text: "a", mine: true })).toContain("text-mine");
+	expect(c({ kind: "player", text: "a" })).toContain("text-other");
+	expect(c({ kind: "item", text: "a", flags: 1 })).toContain(
+		"text-progression",
 	);
-	expect(c({ kind: "player", text: "a" })).toContain("text-amber-700");
-	expect(c({ kind: "item", text: "a", flags: 1 })).toContain("text-violet-700");
-	expect(c({ kind: "item", text: "a", flags: 2 })).toContain("text-blue-700");
-	expect(c({ kind: "item", text: "a", flags: 4 })).toContain("text-red-600");
-	expect(c({ kind: "item", text: "a" })).toContain("text-cyan-700");
-	expect(c({ kind: "location", text: "a" })).toContain("text-emerald-700");
-	expect(c({ kind: "entrance", text: "a" })).toContain("text-sky-700");
+	expect(c({ kind: "item", text: "a", flags: 2 })).toContain("text-useful");
+	expect(c({ kind: "item", text: "a", flags: 4 })).toContain("text-danger");
+	expect(c({ kind: "item", text: "a" })).toContain("text-filler");
+	expect(c({ kind: "location", text: "a" })).toContain("text-location");
+	expect(c({ kind: "entrance", text: "a" })).toContain("text-location");
 	expect(c({ kind: "text", text: "a" })).toBe("");
 });
 

@@ -164,13 +164,13 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 		(result === "sent"
 			? m.hints_request_sent()
 			: result && HINT_ERROR[result]({ slot, kind }));
-	const field = "rounded border border-neutral-300 px-2 py-1.5";
+	const field = "rounded border border-line bg-deep px-2 py-1.5";
 
 	return (
 		<form
 			onSubmit={submit}
 			aria-labelledby={`${ids}-title`}
-			className="space-y-2 rounded border border-neutral-300 p-3 text-sm"
+			className="space-y-2 rounded border border-line p-3 text-sm"
 		>
 			<h3 id={`${ids}-title`} className="font-semibold">
 				{m.hints_request_heading()}
@@ -253,7 +253,7 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 				<button
 					type="submit"
 					disabled={!row || block !== null || sending}
-					className="rounded bg-neutral-800 px-3 py-1.5 text-white disabled:cursor-not-allowed disabled:opacity-50"
+					className="rounded bg-accent px-3 py-1.5 text-deep disabled:cursor-not-allowed disabled:opacity-50"
 				>
 					{m.hints_request_send()}
 				</button>
@@ -269,7 +269,7 @@ function RequestHint({ slots }: { slots: SlotRow[] }) {
 			<p
 				id={`${ids}-note`}
 				role="status"
-				className={result === "sent" && !reason ? "" : "text-red-700"}
+				className={result === "sent" && !reason ? "" : "text-danger"}
 			>
 				{note}
 			</p>
@@ -281,7 +281,7 @@ function Mark({ text }: { text: string }) {
 	return (
 		<>
 			{" "}
-			<span className="ml-1.5 rounded bg-fuchsia-100 px-1.5 py-0.5 text-xs text-fuchsia-800">
+			<span className="ml-1.5 rounded bg-raised px-1.5 py-0.5 text-xs text-mine">
 				{text}
 			</span>
 		</>
@@ -370,7 +370,7 @@ export function HintsPage() {
 			)}
 
 			{o.hints.length === 0 ? (
-				<p role="status" className="p-2 text-sm text-neutral-600">
+				<p role="status" className="p-2 text-sm text-dim">
 					{m.hints_empty()}
 				</p>
 			) : (
@@ -380,7 +380,7 @@ export function HintsPage() {
 							<label htmlFor={`${ids}-${f.key}`}>{f.label}</label>
 							<select
 								id={`${ids}-${f.key}`}
-								className="rounded border border-neutral-300 px-2 py-1.5"
+								className="rounded border border-line bg-deep px-2 py-1.5"
 								value={f.value}
 								onChange={(e) => set(f.key)(e.target.value)}
 							>
@@ -396,13 +396,13 @@ export function HintsPage() {
 			)}
 
 			{o.hints.length === 0 ? null : shown.length === 0 ? (
-				<p role="status" className="p-2 text-sm text-neutral-600">
+				<p role="status" className="p-2 text-sm text-dim">
 					{m.hints_filter_empty()}
 				</p>
 			) : (
 				<div className="overflow-x-auto">
 					<table className="w-full text-left text-sm">
-						<thead className="border-b border-neutral-300 text-neutral-600">
+						<thead className="border-b border-line text-dim">
 							<tr>
 								<th scope="col" className={th}>
 									{m.hints_col_receiving()}
@@ -421,7 +421,7 @@ export function HintsPage() {
 								</th>
 							</tr>
 						</thead>
-						<tbody className="divide-y divide-neutral-200">
+						<tbody className="divide-y divide-raised">
 							{/* Already sorted unfound first (Overview.hints). */}
 							{shown.map((h) => {
 								const { forYou, againstYou } = hintMarks(h, mine);
@@ -446,13 +446,13 @@ export function HintsPage() {
 											<Part p={{ kind: "location", text: h.location }} />
 											{h.entrance && " "}
 											{h.entrance && (
-												<span className="block text-xs text-sky-700">
+												<span className="block text-xs text-location">
 													{m.hints_entrance({ entrance: h.entrance })}
 												</span>
 											)}
 										</td>
 										<td
-											className={`p-2 ${h.found ? "text-neutral-500" : "font-medium"}`}
+											className={`p-2 ${h.found ? "text-dim" : "font-medium"}`}
 										>
 											{hintStatusLabel(h)}
 										</td>

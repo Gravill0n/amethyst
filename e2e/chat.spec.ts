@@ -81,19 +81,19 @@ test("chat lists every kind, colours parts, appends ticks and sticks to the bott
 		.filter({ hasText: "Ash sent Surf" })
 		.getByText("Surf", { exact: false })
 		.first();
-	await expect(surf).toHaveClass(/text-violet-700/);
+	await expect(surf).toHaveClass(/text-progression/);
 	await expect(surf).toHaveAttribute("title", "progression");
 	await expect(surf).toHaveText("Surf (progression)");
 	const line = lines(page).filter({ hasText: "Ash sent Surf" });
 	await expect(line.getByText("Ash", { exact: true })).toHaveClass(
-		/text-amber-700/,
+		/text-other/,
 	);
 	await expect(line.getByText("Gravi_Emerald", { exact: true })).toHaveClass(
-		/text-fuchsia-700/,
+		/text-mine/,
 	);
-	await expect(line.getByText("Route 110")).toHaveClass(/text-emerald-700/);
+	await expect(line.getByText("Route 110")).toHaveClass(/text-location/);
 	await expect(line.locator("time")).toHaveAttribute("title", /\d/);
-	await expect(log(page).getByText("Misery Mire")).toHaveClass(/text-sky-700/);
+	await expect(log(page).getByText("Misery Mire")).toHaveClass(/text-location/);
 
 	// Ticks append at the bottom.
 	const before = await lines(page).count();

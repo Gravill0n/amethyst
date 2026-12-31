@@ -120,12 +120,12 @@ function LogicSettings() {
 			<h3 id={`${ids}-logic`} className="text-lg font-semibold">
 				{m.settings_logic_heading()}
 			</h3>
-			<p className="text-sm text-neutral-600">{m.settings_logic_intro()}</p>
+			<p className="text-sm text-dim">{m.settings_logic_intro()}</p>
 			<p ref={status} role="status" tabIndex={-1} className="font-medium">
 				{statusText(setup)}
 			</p>
 			{setup && (
-				<ul className="divide-y divide-neutral-200 rounded border border-neutral-200 text-sm">
+				<ul className="divide-y divide-raised rounded border border-line text-sm">
 					<li aria-label={m.settings_archipelago()} className="space-y-1 p-3">
 						<h4 className="text-base font-medium">
 							{m.settings_archipelago()}
@@ -134,14 +134,12 @@ function LogicSettings() {
 							<code className="wrap-anywhere">{setup.path}</code>
 						</p>
 						{setup.version && (
-							<p className="text-neutral-600">
+							<p className="text-dim">
 								{m.settings_archipelago_version({ version: setup.version })}
 							</p>
 						)}
 						{!setup.chosen && (
-							<p className="text-neutral-600">
-								{m.settings_archipelago_found()}
-							</p>
+							<p className="text-dim">{m.settings_archipelago_found()}</p>
 						)}
 					</li>
 					<li aria-label={m.settings_helper()} className="space-y-2 p-3">
@@ -151,7 +149,7 @@ function LogicSettings() {
 						/>
 						{!(setup.chosen && setup.helper === "Ready") && (
 							<>
-								<div id={`${ids}-help`} className="space-y-1 text-neutral-600">
+								<div id={`${ids}-help`} className="space-y-1 text-dim">
 									<p>
 										{outdated
 											? m.settings_update_help()
@@ -173,7 +171,7 @@ function LogicSettings() {
 					<li aria-label={m.settings_tracker()} className="space-y-2 p-3">
 						<Title text={m.settings_tracker()} state={setup.tracker} />
 						{!setup.tracker && (
-							<div className="space-y-1 text-neutral-600">
+							<div className="space-y-1 text-dim">
 								<p>{m.settings_tracker_help()}</p>
 								{folder}
 							</div>
@@ -212,7 +210,7 @@ function Title({ text, state }: { text: string; state: boolean | "outdated" }) {
 		<h4 className="flex flex-wrap items-center gap-2 text-base font-medium">
 			{text}
 			<span
-				className={`rounded px-1.5 text-xs ${state === true ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-900"}`}
+				className={`rounded bg-raised px-1.5 text-xs ${state === true ? "text-ok" : "text-warn"}`}
 			>
 				{state === "outdated"
 					? m.settings_state_outdated()

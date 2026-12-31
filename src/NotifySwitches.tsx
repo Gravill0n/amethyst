@@ -82,7 +82,7 @@ export function NotifySwitches() {
 			<summary className="cursor-pointer rounded px-2 py-1 font-medium">
 				{m.slot_notify_heading()}
 			</summary>
-			<div className="absolute right-0 z-10 mt-1 w-80 space-y-2 rounded border border-neutral-300 bg-white p-3 shadow-lg">
+			<div className="absolute right-0 z-10 mt-1 w-80 space-y-2 rounded border border-line bg-panel p-3 shadow-lg">
 				{shown && (
 					<fieldset aria-describedby={`${ids}-help`}>
 						<legend className="mb-1">{m.notify_types_legend()}</legend>
@@ -99,11 +99,11 @@ export function NotifySwitches() {
 					</fieldset>
 				)}
 				{error && (
-					<p role="alert" className="break-words text-red-700">
+					<p role="alert" className="break-words text-danger">
 						{error}
 					</p>
 				)}
-				<p id={`${ids}-help`} className="text-neutral-600">
+				<p id={`${ids}-help`} className="text-dim">
 					{m.notify_types_help()}
 				</p>
 			</div>

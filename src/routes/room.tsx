@@ -135,7 +135,7 @@ function SortHeader(props: {
 				type="button"
 				title={props.title}
 				onClick={() => props.onSort(props.k)}
-				className="inline-flex items-center gap-1 rounded hover:text-neutral-900"
+				className="inline-flex items-center gap-1 rounded hover:text-ink"
 			>
 				{props.label}
 				{active && <Arrow aria-hidden size={14} />}
@@ -146,8 +146,7 @@ function SortHeader(props: {
 
 function LogicCell({ slot }: { slot: SlotRow }) {
 	const { text, why } = logicCell(slot.logic);
-	const tone =
-		slot.logic?.kind === "Ready" ? "tabular-nums" : "text-neutral-500";
+	const tone = slot.logic?.kind === "Ready" ? "tabular-nums" : "text-dim";
 	return (
 		<span className="inline-flex items-center gap-1">
 			<span title={why} className={tone}>
@@ -157,7 +156,7 @@ function LogicCell({ slot }: { slot: SlotRow }) {
 			{slot.stuck && (
 				<span
 					title={m.overview_logic_stuck_title()}
-					className="inline-flex items-center gap-0.5 rounded bg-amber-100 px-1.5 py-0.5 text-xs text-amber-800"
+					className="inline-flex items-center gap-0.5 rounded bg-raised px-1.5 py-0.5 text-xs text-warn"
 				>
 					<OctagonPause aria-hidden size={12} />
 					{m.overview_logic_stuck()}
@@ -168,11 +167,11 @@ function LogicCell({ slot }: { slot: SlotRow }) {
 }
 
 const BADGE: Record<ConnState["kind"], string> = {
-	Connected: "bg-emerald-100 text-emerald-800",
-	Connecting: "bg-amber-100 text-amber-800",
-	Reconnecting: "bg-amber-100 text-amber-800",
-	Refused: "bg-red-100 text-red-800",
-	WebTracker: "bg-slate-100 text-slate-800",
+	Connected: "bg-raised text-ok",
+	Connecting: "bg-raised text-warn",
+	Reconnecting: "bg-raised text-warn",
+	Refused: "bg-raised text-danger",
+	WebTracker: "bg-raised text-ink",
 };
 
 const BANNER: Record<NonNullable<Overview["banner"]>, () => string> = {
@@ -259,7 +258,7 @@ export function RoomOverview() {
 					<h2 className="text-xl font-semibold">
 						{m.overview_heading({ seed: o.seed_name })}
 					</h2>
-					<p className="text-sm text-neutral-600">{summary}</p>
+					<p className="text-sm text-dim">{summary}</p>
 				</div>
 				<div className="flex items-center gap-3">
 					<Link to="/" className="text-sm underline">
@@ -283,7 +282,7 @@ export function RoomOverview() {
 					<button
 						type="button"
 						onClick={disconnect}
-						className={`${button} border border-neutral-300 hover:bg-neutral-100`}
+						className={`${button} border border-line hover:bg-raised`}
 					>
 						<Unplug aria-hidden size={16} />
 						{m.overview_disconnect()}
@@ -297,7 +296,7 @@ export function RoomOverview() {
 						<p
 							key={text}
 							role="alert"
-							className="mb-4 flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm"
+							className="mb-4 flex items-center gap-2 rounded border border-warn bg-panel p-3 text-sm"
 						>
 							<TriangleAlert aria-hidden size={16} />
 							{text}
@@ -307,7 +306,7 @@ export function RoomOverview() {
 
 			<div role="status" aria-live="polite">
 				{notice && (
-					<p className="mb-4 flex items-center gap-2 rounded border border-sky-300 bg-sky-50 p-3 text-sm">
+					<p className="mb-4 flex items-center gap-2 rounded border border-accent bg-panel p-3 text-sm">
 						<Info aria-hidden size={16} />
 						<span className="grow">
 							{m.overview_notice_port_changed({
@@ -318,7 +317,7 @@ export function RoomOverview() {
 							type="button"
 							onClick={() => setDismissed(notice.detail.server)}
 							aria-label={m.overview_notice_dismiss()}
-							className="rounded p-1 hover:bg-sky-100"
+							className="rounded p-1 hover:bg-raised"
 						>
 							<X aria-hidden size={16} />
 						</button>
@@ -332,7 +331,7 @@ export function RoomOverview() {
 						<label htmlFor="overview-filter">{m.overview_filter_label()}</label>
 						<select
 							id="overview-filter"
-							className="rounded border border-neutral-300 px-2 py-1.5"
+							className="rounded border border-line bg-deep px-2 py-1.5"
 							value={filter}
 							onChange={(e) => {
 								const next = e.target.value as Filter;
@@ -348,12 +347,10 @@ export function RoomOverview() {
 						</select>
 					</div>
 					{groups.length === 0 && o.slots.length > 0 ? (
-						<p className="p-2 text-sm text-neutral-600">
-							{m.overview_filter_empty()}
-						</p>
+						<p className="p-2 text-sm text-dim">{m.overview_filter_empty()}</p>
 					) : (
 						<table className="w-full text-left text-sm">
-							<thead className="border-b border-neutral-300 text-neutral-600">
+							<thead className="border-b border-line text-dim">
 								<tr>
 									<SortHeader
 										k="player"
@@ -392,13 +389,13 @@ export function RoomOverview() {
 									/>
 								</tr>
 							</thead>
-							<tbody className="divide-y divide-neutral-200">
+							<tbody className="divide-y divide-raised">
 								{groups.map((g) => [
-									<tr key={`group-${g.label}`} className="bg-neutral-50">
+									<tr key={`group-${g.label}`} className="bg-panel">
 										<th
 											scope="colgroup"
 											colSpan={7}
-											className="p-2 text-xs font-semibold uppercase tracking-wide text-neutral-500"
+											className="p-2 text-xs font-semibold uppercase tracking-wide text-dim"
 										>
 											{g.label}
 										</th>
@@ -434,7 +431,7 @@ export function RoomOverview() {
 													aria-hidden
 													value={s.checked}
 													max={s.total || 1}
-													className="block h-1.5 w-24 accent-emerald-600"
+													className="block h-1.5 w-24 appearance-none bg-raised [&::-webkit-progress-bar]:bg-raised [&::-webkit-progress-value]:bg-done"
 												/>
 											</td>
 											<td className="p-2">

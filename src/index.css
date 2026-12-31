@@ -1,12 +1,53 @@
 @import "tailwindcss";
 
-/* The UI is styled for light only; without this a dark system scheme gave dark text
-   on the webview's dark default background. */
-:root {
-	color-scheme: light;
+/* The dark palette, the app's only one (docs/v2-design.md § Look). Tailwind's own colours
+   are removed: a class like `bg-white` does nothing.
+   https://tailwindcss.com/docs/theme#overriding-the-default-theme */
+@theme {
+	--color-*: initial;
+
+	/* Surfaces, darkest first. */
+	--color-deep: #1b1629; /* sidebar, fields, text on an accent fill */
+	--color-page: #221c33;
+	--color-panel: #2b2440; /* chat, dialogs, alerts */
+	--color-raised: #3a3056; /* current entry, hover, badges, lines between rows */
+
+	/* Never text: too dark on every surface. */
+	--color-line: #463b66; /* borders */
+	--color-done: #8c66db; /* progress bars */
+
+	/* Text and icons, 4.5:1 or more on every surface (theme.test.ts). */
+	--color-ink: #f1edfa;
+	--color-dim: #b8aed1; /* secondary text */
+	--color-accent: #c3a4ff; /* also the fill of main buttons */
+	--color-ok: #74e3b4; /* in logic, connected, ready */
+	--color-warn: #ffc46b;
+	--color-danger: #ffa294; /* errors, deleting, traps */
+	--color-mine: #f5a3ec; /* your games */
+	--color-other: #f3de9a; /* other players */
+	--color-location: #a9ddb8;
+	--color-progression: #c9abff;
+	--color-useful: #9cbbff;
+	--color-filler: #86d9e8;
 }
 
-body {
-	background: var(--color-white);
-	color: var(--color-neutral-900);
+@layer base {
+	:root {
+		color-scheme: dark;
+		accent-color: var(--color-accent);
+	}
+
+	body {
+		background: var(--color-page);
+		color: var(--color-ink);
+	}
+
+	::placeholder {
+		color: var(--color-dim);
+	}
+
+	:focus-visible {
+		outline: 2px solid var(--color-accent);
+		outline-offset: 2px;
+	}
 }

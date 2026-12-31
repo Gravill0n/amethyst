@@ -15,7 +15,7 @@ export function LanguageSwitch() {
 					type="button"
 					aria-pressed={locale === current}
 					onClick={() => setLocale(locale)}
-					className="rounded px-2 py-1 text-sm font-medium aria-pressed:bg-neutral-900 aria-pressed:text-white"
+					className="rounded px-2 py-1 text-sm font-medium aria-pressed:bg-raised aria-pressed:ring-1 aria-pressed:ring-accent"
 				>
 					{locale.toUpperCase()}
 				</button>

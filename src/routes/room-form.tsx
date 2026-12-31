@@ -13,9 +13,9 @@ import { m } from "../paraglide/messages.js";
 
 const button =
 	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium disabled:opacity-50";
-export const primary = `${button} bg-neutral-900 text-white hover:bg-neutral-700`;
-export const secondary = `${button} border border-neutral-300 hover:bg-neutral-100`;
-export const input = "w-full rounded border border-neutral-300 px-2 py-1.5";
+export const primary = `${button} bg-accent text-deep hover:bg-accent/90`;
+export const secondary = `${button} border border-line hover:bg-raised`;
+export const input = "w-full rounded border border-line bg-deep px-2 py-1.5";
 
 // `host:port` or `ws(s)://host:port`; the host may be a bracketed IPv6 address.
 const SERVER_RE = /^(?:wss?:\/\/)?(?:[^\s/:[\]]+|\[[0-9a-fA-F:.]+\]):(\d+)\/?$/;
@@ -74,7 +74,7 @@ export const PAGE_ERROR: Record<WebTrackerError, () => string> = {
 
 export function FieldError({ id, text }: { id: string; text: string | null }) {
 	return text ? (
-		<p id={id} className="mt-1 text-sm text-red-700">
+		<p id={id} className="mt-1 text-sm text-danger">
 			{text}
 		</p>
 	) : null;
@@ -84,7 +84,7 @@ export function Alert({ text }: { text: string | null }) {
 	return text ? (
 		<p
 			role="alert"
-			className="flex items-center gap-2 rounded border border-red-300 bg-red-50 p-3 text-sm"
+			className="flex items-center gap-2 rounded border border-danger bg-panel p-3 text-sm"
 		>
 			<TriangleAlert aria-hidden size={16} />
 			{text}
@@ -180,7 +180,7 @@ export function RoomUrlField({ room }: { room: RoomPageState }) {
 				}
 				className={`${input} font-mono`}
 			/>
-			<p id="room-url-hint" className="mt-1 text-sm text-neutral-600">
+			<p id="room-url-hint" className="mt-1 text-sm text-dim">
 				{m.setup_room_url_hint()}
 			</p>
 			<div aria-live="polite">
@@ -223,7 +223,7 @@ export function ServerField({
 				className={`${input} font-mono`}
 			/>
 			{autoFilled && (
-				<p id="server-filled" className="mt-1 text-sm text-neutral-600">
+				<p id="server-filled" className="mt-1 text-sm text-dim">
 					{m.setup_server_filled()}
 				</p>
 			)}
@@ -313,15 +313,15 @@ export function SlotChecklist({
 	return (
 		<fieldset>
 			<legend className="font-medium">{m.setup_slots_legend()}</legend>
-			<p className="mb-2 text-sm text-neutral-600">
+			<p className="mb-2 text-sm text-dim">
 				{m.setup_slots_hint({ count: slots.length, seed })}
 			</p>
-			<p className="mb-2 text-sm text-neutral-600">
+			<p className="mb-2 text-sm text-dim">
 				{webTracker
 					? m.setup_others_web_tracker()
 					: m.setup_others_connections()}
 			</p>
-			<ul className="divide-y divide-neutral-200 rounded border border-neutral-200">
+			<ul className="divide-y divide-raised rounded border border-line">
 				{slots.map((s) => (
 					<li key={s.slot}>
 						<label className="flex items-center gap-3 p-2">
@@ -331,7 +331,7 @@ export function SlotChecklist({
 								onChange={(e) => toggle(s.name, e.target.checked)}
 							/>
 							<span className="font-medium">{s.name}</span>
-							<span className="text-sm text-neutral-600">{s.game}</span>
+							<span className="text-sm text-dim">{s.game}</span>
 						</label>
 					</li>
 				))}

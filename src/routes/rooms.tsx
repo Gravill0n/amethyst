@@ -8,8 +8,8 @@ const route = getRouteApi("/");
 
 const button =
 	"inline-flex items-center gap-1.5 rounded px-3 py-1.5 text-sm font-medium";
-const primary = `${button} bg-neutral-900 text-white hover:bg-neutral-700`;
-const secondary = `${button} border border-neutral-300 hover:bg-neutral-100`;
+const primary = `${button} bg-accent text-deep hover:bg-accent/90`;
+const secondary = `${button} border border-line hover:bg-raised`;
 
 export function RoomList() {
 	const { rooms, active } = route.useLoaderData();
@@ -52,7 +52,7 @@ export function RoomList() {
 			{notice && (
 				<p
 					role="alert"
-					className="mb-4 flex items-center gap-2 rounded border border-amber-300 bg-amber-50 p-3 text-sm"
+					className="mb-4 flex items-center gap-2 rounded border border-warn bg-panel p-3 text-sm"
 				>
 					<TriangleAlert aria-hidden size={16} />
 					{notice}
@@ -60,18 +60,16 @@ export function RoomList() {
 			)}
 
 			{rooms.length === 0 ? (
-				<section className="rounded border border-dashed border-neutral-300 p-8 text-center">
+				<section className="rounded border border-dashed border-line p-8 text-center">
 					<h3 className="font-medium">{m.rooms_empty_title()}</h3>
-					<p className="mt-1 mb-4 text-sm text-neutral-600">
-						{m.rooms_empty_body()}
-					</p>
+					<p className="mt-1 mb-4 text-sm text-dim">{m.rooms_empty_body()}</p>
 					<Link to="/rooms/new" className={primary}>
 						<Plus aria-hidden size={16} />
 						{m.rooms_add()}
 					</Link>
 				</section>
 			) : (
-				<ul className="divide-y divide-neutral-200 rounded border border-neutral-200">
+				<ul className="divide-y divide-raised rounded border border-line">
 					{rooms.map((room) => (
 						<li
 							key={room.id}
@@ -89,12 +87,12 @@ export function RoomList() {
 										/>
 									)}
 									{room.id === active && (
-										<span className="rounded bg-emerald-100 px-1.5 text-xs text-emerald-800">
+										<span className="rounded bg-raised px-1.5 text-xs text-ok">
 											{m.rooms_active()}
 										</span>
 									)}
 								</h3>
-								<dl className="mt-1 flex flex-wrap gap-x-4 text-sm text-neutral-600">
+								<dl className="mt-1 flex flex-wrap gap-x-4 text-sm text-dim">
 									<div className="flex gap-1">
 										<dt>{m.rooms_server()}</dt>
 										<dd className="font-mono">{room.server}</dd>
@@ -104,7 +102,7 @@ export function RoomList() {
 										<dd className="font-mono">{room.seed_name}</dd>
 									</div>
 								</dl>
-								<p className="text-sm text-neutral-600">
+								<p className="text-sm text-dim">
 									{m.rooms_my_slots({ count: room.my_slots.length })}
 								</p>
 							</div>
@@ -128,7 +126,7 @@ export function RoomList() {
 								type="button"
 								aria-label={m.rooms_delete_room({ name: room.name })}
 								onClick={() => setToDelete(room)}
-								className={`${button} text-red-700 hover:bg-red-50`}
+								className={`${button} text-danger hover:bg-raised`}
 							>
 								<Trash2 aria-hidden size={16} />
 							</button>
@@ -141,12 +139,12 @@ export function RoomList() {
 				ref={dialog}
 				aria-labelledby="delete-title"
 				onClose={() => setToDelete(null)}
-				className="m-auto max-w-sm rounded p-4 backdrop:bg-black/40"
+				className="m-auto max-w-sm rounded border border-line bg-panel p-4 text-ink backdrop:bg-deep/75"
 			>
 				<h3 id="delete-title" className="font-semibold">
 					{toDelete && m.rooms_delete_title({ name: toDelete.name })}
 				</h3>
-				<p className="mt-2 text-sm text-neutral-600">{m.rooms_delete_body()}</p>
+				<p className="mt-2 text-sm text-dim">{m.rooms_delete_body()}</p>
 				<div className="mt-4 flex justify-end gap-2">
 					<button
 						type="button"
@@ -158,7 +156,7 @@ export function RoomList() {
 					<button
 						type="button"
 						onClick={confirmDelete}
-						className={`${button} bg-red-700 text-white hover:bg-red-600`}
+						className={`${button} bg-danger text-deep hover:bg-danger/90`}
 					>
 						{m.rooms_delete_confirm()}
 					</button>
