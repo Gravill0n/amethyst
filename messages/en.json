@@ -2,6 +2,8 @@
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"app_title": "Amethyst",
 	"language_label": "Language",
+	"nav_back": "Back",
+	"nav_forward": "Forward",
 	"sidebar_label": "Main",
 	"sidebar_connected": "Connected, switch room",
 	"sidebar_partly_connected": "{connected} of {total} connected, switch room",

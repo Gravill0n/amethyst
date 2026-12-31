@@ -1,4 +1,17 @@
 import { m } from "./paraglide/messages.js";
+import { SHORTCUTS, type ShortcutId } from "./shortcuts.ts";
+
+/** The keys of a shortcut, or nothing if it has none. */
+export function Kbd({ id }: { id: ShortcutId }) {
+	const keys = SHORTCUTS[id];
+	return (
+		keys && (
+			<kbd className="shrink-0 rounded-sm border border-line px-1.5 font-sans text-xs leading-4.5 font-normal whitespace-nowrap text-dim">
+				{keys}
+			</kbd>
+		)
+	);
+}
 
 type Checks = { done: number; inLogic: number | null; total: number };
 

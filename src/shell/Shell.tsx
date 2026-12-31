@@ -1,8 +1,10 @@
-import { Outlet, useMatch } from "@tanstack/react-router";
+import { Outlet, useMatch, useRouter } from "@tanstack/react-router";
+import { useEffect, useRef } from "react";
 import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
 import { Sidebar } from "./Sidebar.tsx";
+import { TopBar } from "./TopBar.tsx";
 
 /** Around every page, and never unmounted. The window itself doesn't scroll: the page column does.
  *
@@ -13,6 +15,20 @@ import { Sidebar } from "./Sidebar.tsx";
 export function Shell() {
 	const o = useOverview();
 	const adding = useMatch({ from: "/rooms/new", shouldThrow: false });
+	const router = useRouter();
+	const page = useRef<HTMLDivElement>(null);
+
+	// Page Down and the arrows scroll what has the focus, so a new page's column takes it. Before
+	// the page shows, so that one of its fields can still take it. An open dialog keeps it: the
+	// rest can't be focused.
+	useEffect(
+		() =>
+			router.subscribe("onBeforeLoad", ({ fromLocation, pathChanged }) => {
+				if (fromLocation && pathChanged) page.current?.focus();
+			}),
+		[router],
+	);
+
 	// Not `display: none`, which would lose the scroll positions.
 	const side = adding ? "invisible absolute inset-y-0 flex" : "flex shrink-0";
 	return (
@@ -21,12 +37,20 @@ export function Shell() {
 			<div className={side}>
 				<Sidebar />
 			</div>
-			{/* `relative`: else visually hidden text, positioned, would make the window scroll. */}
-			<div
-				data-scroll-restoration-id="page"
-				className="@container relative min-w-0 flex-1 overflow-y-auto"
-			>
-				<Outlet />
+			<div className="flex min-w-0 flex-1 flex-col">
+				{/* Hidden, not removed: its keys still work there. */}
+				<div hidden={!!adding}>
+					<TopBar />
+				</div>
+				{/* `relative`: else visually hidden text, positioned, would make the window scroll. */}
+				<div
+					ref={page}
+					tabIndex={-1}
+					data-scroll-restoration-id="page"
+					className="@container relative min-h-0 flex-1 overflow-y-auto outline-none"
+				>
+					<Outlet />
+				</div>
 			</div>
 			{o && (
 				<div className={side}>

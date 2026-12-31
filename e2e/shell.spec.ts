@@ -53,17 +53,17 @@ test("shows the room, its pages and your games, and marks the current page", asy
 	// The strip's panel also names the game, which the page's title does in the full sidebar.
 	const [emerald, zelda] =
 		info.project.name === "narrow"
-			? ["Pokemon Emerald", "A Link to the Past"]
-			: ["5", "3"];
+			? ["Alt 1 Pokemon Emerald", "Alt 2 A Link to the Past"]
+			: ["5 Alt 1", "3 Alt 2"];
 	const links = sidebar(page).getByRole("link");
 	await expect(links).toHaveCount(6);
 	const names = [
 		/^Room 1 Connected, switch room$/,
-		/^Room overview$/,
-		/^Hints 5 to find$/,
+		/^Room overview Alt 0$/,
+		/^Hints 5 to find Alt H$/,
 		new RegExp(`^Gravi_Emerald ${emerald} 0 done, 5 in logic, 100 in total$`),
 		new RegExp(`^Gravi_Zelda ${zelda} 7 done, 3 in logic, 110 in total$`),
-		/^Settings$/,
+		/^Settings Ctrl ,$/,
 	];
 	for (const [i, name] of names.entries())
 		await expect(links.nth(i)).toHaveAccessibleName(name);
@@ -122,7 +122,7 @@ test("only Rooms and Settings without a connected room, and nothing on Add a roo
 	await page.goto("/?mockRooms=0");
 	await expect(sidebar(page).getByRole("link")).toHaveText([
 		"Rooms",
-		"Settings",
+		"Settings Ctrl ,",
 	]);
 	await page.getByRole("link", { name: "Add room" }).click();
 	await expect(page).toHaveURL(/\/rooms\/new$/);
@@ -136,7 +136,7 @@ test("only Rooms and Settings without a connected room, and nothing on Add a roo
 	await page.getByRole("button", { name: "Disconnect" }).click();
 	await expect(sidebar(page).getByRole("link")).toHaveText([
 		"Rooms",
-		"Settings",
+		"Settings Ctrl ,",
 	]);
 });
 
@@ -152,12 +152,12 @@ test("with 12 games the list scrolls and Settings stays in view", async ({
 	await expect(games.nth(2)).toContainText("Ash");
 	await expect(entry(page, /^Room 1/)).toContainText("10 sur 12 connectés");
 	await fits(page);
-	for (const name of [/^Room 1/, /^Réglages$/])
+	for (const name of [/^Room 1/, /^Réglages/])
 		await expect(entry(page, name)).toBeInViewport({ ratio: 1 });
 	await entry(page, /^Lucas/).click();
 	await expect(current(page)).toHaveAccessibleName(/^Lucas/);
 	await expect(current(page)).toBeInViewport({ ratio: 1 });
-	await expect(entry(page, /^Réglages$/)).toBeInViewport({ ratio: 1 });
+	await expect(entry(page, /^Réglages/)).toBeInViewport({ ratio: 1 });
 	expect(errors).toEqual([]);
 });
 
@@ -347,3 +347,182 @@ test("the list of games keeps its own position when going back", async ({
 	await expect(page.getByRole("table")).toBeVisible();
 	expect(await list.evaluate((el) => el.scrollTop)).toBe(30);
 });
+
+const back = (page: Page) => page.getByRole("banner").getByLabel("Back");
+const forward = (page: Page) => page.getByRole("banner").getByLabel("Forward");
+const pageTitle = (page: Page, name: string) =>
+	page.getByRole("main").getByRole("heading", { name });
+
+test("the keys and the two buttons go back and forward one page", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	// The jump from the list of rooms at launch is no page to go back to.
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(back(page)).toBeDisabled();
+	await expect(forward(page)).toBeDisabled();
+
+	for (const [keys, url, name] of [
+		["Alt+1", /\/slot\/Gravi_Emerald$/, /^Gravi_Emerald/],
+		["Alt+h", /\/hints$/, /^Hints/],
+		["Control+,", /\/settings$/, /^Settings/],
+	] as const) {
+		await page.keyboard.press(keys);
+		await expect(page).toHaveURL(url);
+		await expect(current(page)).toHaveAccessibleName(name);
+	}
+	await expect(back(page)).toBeEnabled();
+	await expect(forward(page)).toBeDisabled();
+
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(page).toHaveURL(/\/hints$/);
+	await back(page).click();
+	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald$/);
+	await expect(forward(page)).toBeEnabled();
+	await page.keyboard.press("Alt+ArrowRight");
+	await expect(page).toHaveURL(/\/hints$/);
+	await forward(page).click();
+	await expect(page).toHaveURL(/\/settings$/);
+	await expect(forward(page)).toBeDisabled();
+
+	// A new page after going back leaves nothing to go forward to.
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(page).toHaveURL(/\/hints$/);
+	await page.keyboard.press("Alt+0");
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(forward(page)).toBeDisabled();
+	expect(errors).toEqual([]);
+});
+
+test("a held key goes back once, and the web view never sees Alt+Left or Alt+Right", async ({
+	page,
+}) => {
+	await page.addInitScript(() => {
+		// The app's own listener is on the window too, and was added before this one runs.
+		const left: boolean[] = [];
+		Object.assign(window, { left });
+		window.addEventListener("keydown", (e) =>
+			setTimeout(() => {
+				if (e.key.startsWith("Arrow")) left.push(e.defaultPrevented);
+			}),
+		);
+	});
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	await expect(back(page)).toBeDisabled();
+	await page.keyboard.press("Alt+ArrowLeft");
+	await page.keyboard.press("Alt+ArrowRight");
+	await page.keyboard.press("Alt+1");
+	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald$/);
+	await page.keyboard.press("Alt+2");
+	await expect(page).toHaveURL(/\/slot\/Gravi_Zelda$/);
+
+	await page.keyboard.down("Alt");
+	for (let i = 0; i < 4; i++) {
+		await page.keyboard.down("ArrowLeft");
+		await expect(page).toHaveURL(/\/slot\/Gravi_Emerald$/);
+	}
+	await page.keyboard.up("ArrowLeft");
+	await page.keyboard.up("Alt");
+	await expect(back(page)).toBeEnabled();
+	await expect
+		.poll(() =>
+			page.evaluate(() => (window as unknown as { left: boolean[] }).left),
+		)
+		.toEqual([true, true, true, true, true, true]);
+});
+
+test("the keys of a game or a room that isn't there do nothing", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0");
+	await expect(current(page)).toHaveAccessibleName(/^Room overview/);
+	for (const keys of ["Alt+3", "Alt+9"]) await page.keyboard.press(keys);
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	await expect(back(page)).toBeDisabled();
+
+	await page.goto("/?mockRooms=0");
+	await expect(entry(page, /^Rooms/)).toBeVisible();
+	for (const keys of ["Alt+0", "Alt+1", "Alt+h"])
+		await page.keyboard.press(keys);
+	await expect(back(page)).toBeDisabled();
+	await page.keyboard.press("Control+,");
+	await expect(page).toHaveURL(/\/settings$/);
+	expect(errors).toEqual([]);
+});
+
+test("a new page scrolls with the keyboard at once, also from the chat, which keeps its draft", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto(
+		"/room/room-1/hints?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
+	);
+	await expect(pageTitle(page, "Hints")).toBeVisible();
+	// The first page takes the focus from nothing.
+	await expect(page.locator("body")).toBeFocused();
+	const chat = page.locator("#chat-input");
+	await chat.fill("half a mess");
+	await page.keyboard.press("Alt+1");
+	await expect(page.getByRole("heading", { name: "Region 300" })).toBeVisible();
+	await expect(column(page)).toBeFocused();
+	await expect(column(page)).toHaveCSS("outline-style", "none");
+	await page.keyboard.press("PageDown");
+	await expect
+		.poll(() => column(page).evaluate((el) => el.scrollTop))
+		.toBeGreaterThan(100);
+	await expect(chat).toHaveValue("half a mess");
+});
+
+test("a filter in the address keeps the focus where it is", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto("/room/room-1/hints?mockRooms=1&mockActive=1&mockTicks=0");
+	const slot = page.getByRole("main").getByLabel("Slot");
+	await slot.focus();
+	await slot.selectOption("Gravi_Zelda");
+	await expect(page).toHaveURL(/slot=Gravi_Zelda/);
+	await expect(slot).toBeFocused();
+});
+
+for (const [logic, brief, words] of [
+	["needs_yaml", "Sans log.", "Aucune logique"],
+	["Loading", "…", "Chargement…"],
+])
+	test(`${words} is short in the full French sidebar, and in full in the strip's panel`, async ({
+		page,
+	}) => {
+		await page.setViewportSize({ width: 1440, height: 900 });
+		await inLocale(page, "fr");
+		await page.goto(
+			`/?mockRooms=1&mockActive=1&mockTicks=0&mockLogic=${logic}`,
+		);
+		const game = entry(page, /^Gravi_Emerald/);
+		await expect(game).toHaveAccessibleName(
+			new RegExp(`^Gravi_Emerald ${words} Alt 1 `),
+		);
+		const label = game.locator("span").first();
+		await expect(label.getByText(brief, { exact: true })).toBeVisible();
+		await fits(page);
+
+		await page.setViewportSize({ width: 900, height: 600 });
+		await game.hover();
+		await expect(label).toHaveCSS("opacity", "1");
+		await expect(label.getByText(brief, { exact: true })).toBeHidden();
+		// The whole name, state and keys.
+		const cut = await label
+			.locator("span, kbd")
+			.evaluateAll((els) =>
+				els
+					.filter((el) => el.scrollWidth > el.clientWidth + 1)
+					.map((el) => el.textContent),
+			);
+		expect(cut).toEqual([]);
+		await expect(label.getByText(words, { exact: true })).toBeVisible();
+		await expect(label.getByText("Alt 1")).toBeVisible();
+	});

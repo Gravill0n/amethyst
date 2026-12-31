@@ -1,11 +1,12 @@
-import { Link, useLocation } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate } from "@tanstack/react-router";
 import { Lightbulb, List, Settings } from "lucide-react";
 import { useEffect, useId, useRef } from "react";
 import type { Overview, SlotRow } from "../ipc.ts";
 import { useOverview } from "../live.ts";
 import { logicCell } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
-import { ProgressBar, progressText } from "../ui.tsx";
+import { type ShortcutId, useShortcut } from "../shortcuts.ts";
+import { Kbd, ProgressBar, progressText } from "../ui.tsx";
 
 // The outline is drawn inside: the scrolling list would cut it.
 const entry =
@@ -15,7 +16,9 @@ const row = `${entry} min-h-11 items-center gap-2.5`;
  * (still read) until the entry is hovered or has keyboard focus. `fixed`, so that the scrolling
  * list doesn't cut it, and anchored, so that it stays level with its entry once the list scrolled. */
 const label =
-	"strip:pointer-events-none strip:fixed strip:left-18 strip:[align-self:anchor-center] strip:[position-anchor:--entry] strip:z-20 strip:w-max strip:max-w-72 strip:rounded-lg strip:border strip:border-line strip:bg-panel strip:px-3 strip:py-2 strip:opacity-0 strip:group-hover:opacity-100 strip:group-focus-visible:opacity-100";
+	"strip:pointer-events-none strip:fixed strip:left-18 strip:[align-self:anchor-center] strip:[position-anchor:--entry] strip:z-20 strip:w-max strip:max-w-96 strip:rounded-lg strip:border strip:border-line strip:bg-panel strip:px-3 strip:py-2 strip:opacity-0 strip:group-hover:opacity-100 strip:group-focus-visible:opacity-100";
+/** The label of an entry of one line: its text, then its keys. */
+const line = `${label} flex flex-1 items-center justify-between gap-2.5`;
 /** What the strip shows instead. */
 const short = "hidden max-w-full text-xs leading-3.5 strip:block";
 const icon = { "aria-hidden": true, size: 18, className: "text-accent" };
@@ -26,6 +29,8 @@ const exact = { exact: true, includeSearch: false };
 export function Sidebar() {
 	const o = useOverview();
 	const c = o && connection(o);
+	const navigate = useNavigate();
+	useShortcut("settings", () => navigate({ to: "/settings" }));
 	return (
 		<nav
 			aria-label={m.sidebar_label()}
@@ -64,7 +69,9 @@ export function Sidebar() {
 			{o && <Room o={o} />}
 			<Link to="/settings" className={`${row} mt-auto`}>
 				<Settings {...icon} />
-				<span className={label}>{m.settings_heading()}</span>
+				<span className={line}>
+					{m.settings_heading()} <Kbd id="settings" />
+				</span>
 			</Link>
 		</nav>
 	);
@@ -75,6 +82,9 @@ function Room({ o }: { o: Overview }) {
 	const list = useRef<HTMLUListElement>(null);
 	const path = useLocation({ select: (l) => l.pathname });
 	const params = { id: o.room_id };
+	const navigate = useNavigate();
+	useShortcut("overview", () => navigate({ to: "/room/$id", params }));
+	useShortcut("hints", () => navigate({ to: "/room/$id/hints", params }));
 	const mine = o.slots.filter((s) => s.mine);
 	const names = shortNames(mine.map((s) => s.name));
 	const hints = o.hints.filter((h) => !h.found).length;
@@ -95,19 +105,22 @@ function Room({ o }: { o: Overview }) {
 				className={row}
 			>
 				<List {...icon} />
-				<span className={label}>{m.sidebar_overview()}</span>
+				<span className={line}>
+					{m.sidebar_overview()} <Kbd id="overview" />
+				</span>
 			</Link>
 			<Link to="/room/$id/hints" params={params} className={row}>
 				<Lightbulb {...icon} />
-				<span className={`${label} flex flex-1 justify-between gap-2.5`}>
-					{m.hints_heading()}
+				<span className={line}>
+					<span className="flex-1">{m.hints_heading()}</span>{" "}
 					<span className="text-dim">
 						{hints}
 						<span className="sr-only strip:not-sr-only">
 							{" "}
 							{m.sidebar_hints_left()}
 						</span>
-					</span>
+					</span>{" "}
+					<Kbd id="hints" />
 				</span>
 				<span aria-hidden className={`${short} text-dim`}>
 					{hints}
@@ -129,7 +142,12 @@ function Room({ o }: { o: Overview }) {
 					>
 						{mine.map((s, i) => (
 							<li key={s.name}>
-								<Game room={o.room_id} s={s} short={names[i]} />
+								<Game
+									room={o.room_id}
+									s={s}
+									short={names[i]}
+									keys={`game${i + 1}`}
+								/>
 							</li>
 						))}
 					</ul>
@@ -139,31 +157,50 @@ function Room({ o }: { o: Overview }) {
 	);
 }
 
-function Game(props: { room: string; s: SlotRow; short: string }) {
-	const { room, s } = props;
+function Game(props: {
+	room: string;
+	s: SlotRow;
+	short: string;
+	keys: ShortcutId;
+}) {
+	const { room, s, keys } = props;
 	const ready = s.logic?.kind === "Ready";
 	const tone = `${ready ? "font-bold" : ""} tabular-nums ${s.stuck ? "text-warn" : ready ? "text-ok" : "text-dim"}`;
 	const state = s.stuck ? m.overview_logic_stuck() : logicCell(s.logic).text;
+	const brief = briefState(s, state);
+	/** The strip's panel gives the count in words, and any state in full. */
+	const full = ready && !s.stuck ? "" : state;
 	const checks = {
 		done: s.checked,
 		inLogic: s.logic?.kind === "Ready" ? s.logic.detail.in_logic : null,
 		total: s.total,
 	};
+	const to = {
+		to: "/room/$id/slot/$slot",
+		params: { id: room, slot: s.name },
+	} as const;
+	const navigate = useNavigate();
+	useShortcut(keys, () => navigate(to));
 	return (
 		<Link
-			to="/room/$id/slot/$slot"
-			params={{ id: room, slot: s.name }}
+			{...to}
 			className={`${entry} min-h-13 flex-col justify-center gap-1.75`}
 		>
 			<span className={label}>
 				<span className="flex items-center gap-2">
-					<span className="min-w-0 flex-1 truncate">{s.name}</span>
-					{/* The strip's panel gives the count in words. */}
+					<span className="min-w-0 flex-1 truncate strip:whitespace-normal strip:wrap-anywhere">
+						{s.name}
+					</span>{" "}
 					<span
-						className={`${tone} ${ready && !s.stuck ? "strip:hidden" : ""}`}
+						aria-hidden={!!full && full !== brief}
+						className={`${tone} ${full === brief ? "" : "strip:hidden"}`}
 					>
-						{state}
+						{brief}
 					</span>
+					{full && full !== brief && (
+						<span className={`${tone} sr-only strip:not-sr-only`}>{full}</span>
+					)}{" "}
+					<Kbd id={keys} />
 				</span>
 				<span className="hidden text-[13px] leading-4.25 text-dim strip:block">
 					{s.game}
@@ -177,15 +214,15 @@ function Game(props: { room: string; s: SlotRow; short: string }) {
 				{props.short}
 			</span>
 			<span aria-hidden className={`${short} truncate ${tone}`}>
-				{shortState(s, state)}
+				{brief}
 			</span>
 			<ProgressBar {...checks} />
 		</Link>
 	);
 }
 
-/** `state` in the strip's 64 px. */
-function shortState(s: SlotRow, state: string): string {
+/** `state` in the room that a name and its keys leave. */
+function briefState(s: SlotRow, state: string): string {
 	if (!s.logic || s.logic.kind === "Loading") return "…";
 	return s.logic.kind === "Unavailable" ? m.sidebar_logic_none_short() : state;
 }
