@@ -66,6 +66,13 @@ pub struct Setup {
     pub helper: HelperState,
     /// Universal Tracker is installed.
     pub tracker: bool,
+    /// How many apworlds are in `worlds`, without our helper. `None`: no such folder, or it can't be
+    /// read.
+    pub apworlds: Option<usize>,
+    /// Its folder for the players' YAMLs, where the helper looks for a slot's. It may not exist yet.
+    pub players: PathBuf,
+    /// How many YAMLs are in `players`; `None` as for `apworlds`.
+    pub yamls: Option<usize>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -113,14 +120,36 @@ pub fn setup(saved: Option<&Path>, places: &Places) -> Option<Setup> {
         "tracker/__init__.py",
         "tracker/__init__.pyc",
     ];
+    // What Archipelago loads: `worlds/__init__.py`, 0.6.8.
+    let apworlds = count(&worlds, |name| {
+        name.ends_with(".apworld") && !name.starts_with(['_', '.']) && name != HELPER_FILE
+    });
+    // The helper reads every file there but the hidden ones, whatever its extension.
+    let players = worlds.with_file_name("Players");
+    let yamls = count(&players, |name| {
+        let lower = name.to_ascii_lowercase();
+        (lower.ends_with(".yaml") || lower.ends_with(".yml")) && !name.starts_with('.')
+    });
     Some(Setup {
         version,
         chosen: saved.is_some(),
         helper,
         tracker: tracker.into_iter().any(is_world),
+        apworlds,
+        yamls,
         path,
         worlds,
+        players,
     })
+}
+
+/// How many files of `dir` have a name that `counts`. It opens none of them, and doesn't look in
+/// subfolders, as Archipelago and the helper don't. `None`: there is no such folder, or it can't be
+/// read.
+fn count(dir: &Path, counts: impl Fn(&str) -> bool) -> Option<usize> {
+    let files = (fs::read_dir(dir).ok()?.flatten())
+        .filter(|entry| counts(&entry.file_name().to_string_lossy()) && entry.path().is_file());
+    Some(files.count())
 }
 
 /// The newest Archipelago in the searched folders.
@@ -437,7 +466,9 @@ pub(crate) mod tests {
         assert_eq!(
             serde_json::to_value(&found).unwrap(),
             json!({"path": new, "version": "0.6.10", "chosen": false, "helper": "Missing",
-                "worlds": pc.0.join("home/.local/share/Archipelago/worlds"), "tracker": false})
+                "worlds": pc.0.join("home/.local/share/Archipelago/worlds"), "tracker": false,
+                "apworlds": null, "yamls": null,
+                "players": pc.0.join("home/.local/share/Archipelago/Players")})
         );
         // A saved one stays, until it is gone.
         let saved = setup(Some(&old), &pc.places()).unwrap();
@@ -511,6 +542,62 @@ pub(crate) mod tests {
         assert_eq!(state(), (HelperState::Outdated, false));
         install(&pc.0.join("opt/custom_worlds")).unwrap();
         assert_eq!(state(), (HelperState::Ready, false));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_files_that_are_read_are_counted_and_none_is_opened() {
+        let pc = Computer::new();
+        let launcher = pc.launcher("opt", "[0, 6, 8]");
+        let counts = || {
+            let setup = setup(Some(&launcher), &pc.places()).unwrap();
+            assert_eq!(setup.players, pc.0.join("opt/Players"));
+            (setup.apworlds, setup.yamls)
+        };
+        assert_eq!(counts(), (None, None), "no folder");
+        let (worlds, players) = (pc.0.join("opt/custom_worlds"), pc.0.join("opt/Players"));
+        fs::create_dir(&worlds).unwrap();
+        fs::create_dir(&players).unwrap();
+        assert_eq!(counts(), (Some(0), Some(0)));
+
+        // Counted. No one may read them.
+        for name in [
+            "custom_worlds/a.apworld",
+            "custom_worlds/tracker.apworld",
+            "Players/One.yaml",
+            "Players/Two.YML",
+        ] {
+            mode(&pc.file(&format!("opt/{name}"), b""), 0o000);
+        }
+        std::os::unix::fs::symlink(pc.file("three", b""), players.join("three.yaml")).unwrap();
+        // Not counted: ours, another case, skipped by its name, deeper, a folder, a dead link, others.
+        for name in [
+            "custom_worlds/amethyst_helper.apworld",
+            "custom_worlds/b.APWORLD",
+            "custom_worlds/_c.apworld",
+            "custom_worlds/.d.apworld",
+            "custom_worlds/deeper/e.apworld",
+            "custom_worlds/folder.apworld/__init__.py",
+            "custom_worlds/f.txt",
+            "Players/.hidden.yaml",
+            "Players/Templates/Game.yaml",
+            "Players/folder.yaml/a.txt",
+            "Players/yaml",
+            "Players/notes.yaml.txt",
+        ] {
+            pc.file(&format!("opt/{name}"), b"");
+        }
+        std::os::unix::fs::symlink("nowhere", players.join("dead.yaml")).unwrap();
+        // Opening it would wait for ever.
+        let pipe = Command::new("mkfifo")
+            .arg(players.join("pipe.yaml"))
+            .status();
+        assert!(pipe.unwrap().success());
+        assert_eq!(counts(), (Some(2), Some(3)));
+
+        mode(&players, 0o000);
+        assert_eq!(counts(), (Some(2), None), "a folder that can't be read");
+        mode(&players, 0o755);
     }
 
     #[test]

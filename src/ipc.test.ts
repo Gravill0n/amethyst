@@ -1329,6 +1329,9 @@ test("logic setup schemas accept the Rust serde shapes, and nothing else", () =>
 		worlds: "/home/p/.local/share/Archipelago/worlds",
 		helper: "Missing",
 		tracker: false,
+		apworlds: 28,
+		players: "/home/p/.local/share/Archipelago/Players",
+		yamls: null,
 	};
 	for (const helper of ["Missing", "Outdated", "Ready"])
 		expect(LogicSetup.parse({ ...setup, helper })).toEqual({

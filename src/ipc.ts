@@ -63,6 +63,12 @@ export const LogicSetup = z.object({
 	helper: z.enum(["Missing", "Outdated", "Ready"]),
 	/** Universal Tracker is installed. */
 	tracker: z.boolean(),
+	/** How many apworlds are in `worlds`, without our helper; null: no such folder, or unreadable. */
+	apworlds: z.number().nullable(),
+	/** Its folder for the players' YAMLs. */
+	players: z.string(),
+	/** How many YAMLs are in `players`; null as for `apworlds`. */
+	yamls: z.number().nullable(),
 });
 export type LogicSetup = z.infer<typeof LogicSetup>;
 

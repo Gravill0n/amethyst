@@ -862,7 +862,7 @@ test("setting logic up in Settings gives the open room its logic", async ({
 	await expect(page).toHaveURL(/\/settings$/);
 	await page.getByRole("button", { name: "Set up" }).click();
 	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
-	await page.getByRole("main").getByRole("button", { name: "Back" }).click();
+	await page.getByRole("banner").getByLabel("Back").click();
 	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald/);
 	await tick(page);
 	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
@@ -879,7 +879,7 @@ test("setting logic up in Settings gives the open room its logic", async ({
 	);
 	await page.getByRole("button", { name: "Check again" }).click();
 	await expect(page.getByRole("status")).toHaveText("Logic is ready.");
-	await page.getByRole("main").getByRole("button", { name: "Back" }).click();
+	await page.getByRole("banner").getByLabel("Back").click();
 	await tick(page);
 	await expect(logicStatus(page)).toHaveText("The goal isn't in logic yet");
 	expect(errors).toEqual([]);

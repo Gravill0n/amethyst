@@ -14,6 +14,7 @@ type MockWindow = {
 const APPIMAGE =
 	"/home/player/Applications/Archipelago_0.6.8_linux-x86_64.AppImage";
 const WORLDS = "/home/player/.local/share/Archipelago/worlds";
+const PLAYERS = "/home/player/.local/share/Archipelago/Players";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -35,7 +36,7 @@ async function open(page: Page, setup: string, locale: "en" | "fr" = "en") {
 		.getByRole("navigation")
 		.getByRole("link", { name: locale === "en" ? "Settings" : "Réglages" })
 		.click();
-	await expect(page.getByRole("heading", { level: 2 })).toHaveText(
+	await expect(page.getByRole("heading", { level: 1 })).toHaveText(
 		locale === "en" ? "Settings" : "Réglages",
 	);
 }
@@ -104,6 +105,14 @@ test("a found Archipelago is set up with one click, then only the tracker is mis
 		new RegExp(`one file, amethyst_helper\\.apworld.*${WORLDS}`),
 	);
 	await expect(row(page, "Universal Tracker")).toContainText(WORLDS);
+	const apworlds = row(page, "Custom apworlds");
+	await expect(apworlds).toContainText(WORLDS);
+	await expect(apworlds).toContainText("27 found");
+	await expect(row(page, "Player YAMLs")).toContainText(PLAYERS);
+	await expect(row(page, "Player YAMLs")).toContainText("None found");
+	// Archipelago decides where these two are.
+	for (const name of ["Custom apworlds", "Player YAMLs"])
+		await expect(row(page, name).getByRole("button")).toHaveCount(0);
 	await noHorizontalScroll(page);
 	expect(await calls(page, "set_up_helper")).toEqual([]);
 
@@ -128,6 +137,7 @@ test("a found Archipelago is set up with one click, then only the tracker is mis
 	await button(page, "Check again").focus();
 	await page.keyboard.press("Enter");
 	await expect(status(page)).toHaveText("Logic is ready.");
+	await expect(apworlds).toContainText("28 found");
 	await expect(button(page, "Check again")).toBeFocused();
 	expect(errors).toEqual([]);
 });
@@ -136,14 +146,17 @@ test("with no Archipelago found, the user chooses it", async ({ page }) => {
 	const errors = trackErrors(page);
 	await open(page, "none");
 	await expect(status(page)).toContainText("Archipelago wasn't found");
-	await expect(main(page).getByRole("listitem")).toHaveCount(0);
+	await expect(main(page).getByRole("listitem")).toHaveCount(1);
+	await expect(row(page, "Archipelago")).toContainText("Not found");
 	await expect(button(page, "Set up")).toHaveCount(0);
 
-	await button(page, "Choose Archipelago…").click();
+	await button(page, "Choose Archipelago…").focus();
+	await page.keyboard.press("Enter");
 	await expect(row(page, "Archipelago")).toContainText(APPIMAGE);
 	await expect(row(page, "Archipelago")).not.toContainText("Found on");
 	await expect(status(page)).toHaveText("Logic isn't set up yet.");
 	await expect(button(page, "Set up")).toBeVisible();
+	await expect(button(page, "Change Archipelago")).toBeFocused();
 	expect(errors).toEqual([]);
 });
 
@@ -171,22 +184,33 @@ test("a missing tracker is reported, and nothing is when all is ready", async ({
 		2,
 	);
 	await expect(main(page).getByText("Not installed")).toHaveCount(0);
+	await expect(row(page, "Custom apworlds")).toContainText("28 found");
+	await expect(row(page, "Player YAMLs")).toContainText("8 found");
 });
 
 test("a refused file and a failed set-up are announced, and the buttons still work", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
-	await open(page, "error");
+	await page.goto("/settings?mockRooms=1&mockActive=1&mockSetup=error");
 	const alert = main(page).getByRole("alert");
 	await button(page, "Choose Archipelago…").click();
 	await expect(alert).toContainText("ArchipelagoLauncher");
 	await expect(row(page, "Archipelago")).toContainText(APPIMAGE);
+	for (const name of ["Custom apworlds", "Player YAMLs"]) {
+		await expect(row(page, name)).toContainText("None found");
+		await expect(row(page, name)).toContainText("Amethyst can't read it");
+	}
 
-	await button(page, "Set up").click();
+	// Scrolled to the end, where a small window no longer shows the top of the page.
+	await row(page, "Player YAMLs").scrollIntoViewIfNeeded();
+	await button(page, "Set up").focus();
+	await page.keyboard.press("Enter");
 	await expect(alert).toHaveText(
 		"Could not write amethyst_helper.apworld to the worlds folder: Permission denied (os error 13)",
 	);
+	await expect(alert).toBeInViewport({ ratio: 1 });
+	await expect(button(page, "Set up")).toBeFocused();
 	await button(page, "Set up").click();
 	await expect(alert).toBeVisible();
 	expect(await calls(page, "set_up_helper")).toHaveLength(2);
@@ -242,6 +266,9 @@ test("an Archipelago that changed meanwhile is shown again before any set-up, ho
 			worlds: `${folder}/worlds`,
 			helper: "Missing",
 			tracker: false,
+			apworlds: 1,
+			players: `${folder}/Players`,
+			yamls: 0,
 		},
 	});
 	await expect(main(page).getByRole("alert")).toContainText(
@@ -260,18 +287,54 @@ test("an Archipelago that changed meanwhile is shown again before any set-up, ho
 	}
 });
 
+test("the focus isn't lost when a refused set-up takes its button away", async ({
+	page,
+}) => {
+	await open(page, "found");
+	await hold(page, "set_up_helper");
+	await button(page, "Set up").focus();
+	await page.keyboard.press("Enter");
+	await hold(page, "get_logic_setup");
+	await end(page, { error: { kind: "Changed" } });
+	await expect
+		.poll(async () => (await calls(page, "get_logic_setup")).length)
+		.toBeGreaterThan(1);
+	// Archipelago is gone.
+	await end(page, { ok: null });
+	await expect(main(page).getByRole("alert")).toContainText(
+		"Nothing was written",
+	);
+	await expect(button(page, "Set up")).toHaveCount(0);
+	await expect(status(page)).toBeFocused();
+});
+
+test("a row's button is beside its text, or under it in a tight column", async ({
+	page,
+}) => {
+	// The chat, there with a room, makes the column tight.
+	await page.goto("/settings?mockRooms=1&mockActive=1&mockSetup=found");
+	await expect(button(page, "Set up")).toBeVisible();
+	await page.evaluate(() => document.fonts.ready);
+	const tight = (page.viewportSize()?.width ?? 0) < 1080;
+	for (const [name, label] of [
+		["Archipelago", "Choose Archipelago…"],
+		["Amethyst helper", "Set up"],
+	]) {
+		const text = await row(page, name).locator("p").last().boundingBox();
+		const box = await button(page, label).boundingBox();
+		if (!text || !box) throw new Error(name);
+		expect(box.y >= text.y + text.height).toBe(tight);
+	}
+});
+
 test("Back returns to the page Settings was opened from", async ({ page }) => {
 	await page.goto("/?mockRooms=1&mockActive=1");
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	const link = page.getByRole("link", { name: "Settings" });
 	await link.click();
 	await expect(link).toHaveAttribute("aria-current", "page");
-	await page.getByRole("main").getByRole("button", { name: "Back" }).click();
+	await page.getByRole("banner").getByLabel("Back").click();
 	await expect(page).toHaveURL(/\/room\/room-1$/);
-
-	await page.goto("/settings");
-	await page.getByRole("main").getByRole("button", { name: "Back" }).click();
-	await expect(page).toHaveURL(/\/$/);
 });
 
 test("the page is in French", async ({ page }) => {
@@ -289,6 +352,10 @@ test("the page is in French", async ({ page }) => {
 		"Ce fichier ne convient pas.",
 	);
 	await expect(button(page, "Vérifier à nouveau")).toBeVisible();
+	await expect(row(page, "Apworlds ajoutés")).toContainText("Aucun trouvé");
+	await expect(row(page, "YAML des joueurs")).toContainText(
+		"Ce dossier n'existe pas encore",
+	);
 	await expect(main(page)).not.toContainText(
 		/worlds folder|Installed|Settings|Logic\b|helper\b(?!\.)/,
 	);

@@ -136,21 +136,26 @@ const READY_SETUP: LogicSetup = {
 	worlds: "/home/player/.local/share/Archipelago/worlds",
 	helper: "Ready",
 	tracker: true,
+	apworlds: 28,
+	players: "/home/player/.local/share/Archipelago/Players",
+	yamls: 8,
 };
 const FOUND_SETUP: LogicSetup = {
 	...READY_SETUP,
 	chosen: false,
 	helper: "Missing",
 	tracker: false,
+	apworlds: 27,
+	yamls: 0,
 };
 /** By `mockSetup`, else by `mockLogic` for the reasons that Settings can fix. */
 const SETUPS: Record<string, LogicSetup | null> = {
 	none: null,
 	found: FOUND_SETUP,
 	outdated: { ...READY_SETUP, helper: "Outdated" },
-	no_tracker: { ...READY_SETUP, tracker: false },
+	no_tracker: { ...READY_SETUP, tracker: false, apworlds: 27 },
 	ready: READY_SETUP,
-	error: FOUND_SETUP,
+	error: { ...FOUND_SETUP, apworlds: null, yamls: null },
 	no_archipelago: null,
 	not_set_up: { ...FOUND_SETUP, tracker: true },
 };
@@ -449,8 +454,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockSetup=none|found|outdated|no_tracker|ready|error` (by default ready, or what `mockLogic` says is
  * missing; then only the helper is for `not_set_up`): the user's Archipelago.
  * `found` is only proposed, with no helper and no Universal Tracker. choose_archipelago picks the
- * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file and
- * set_up_helper can't write.
+ * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file,
+ * set_up_helper can't write and the two folders can't be read.
  * A room just added has no logic at first: one of your slots gets its own at each tick.
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
@@ -1026,7 +1031,12 @@ export function createMock(
 		/** The user installs Universal Tracker. */
 		installTracker() {
 			const now = setup();
-			if (now) s.setup = { ...now, tracker: true };
+			if (now)
+				s.setup = {
+					...now,
+					tracker: true,
+					apworlds: (now.apworlds ?? 0) + 1,
+				};
 		},
 		async emitTick() {
 			const o = this.tick();

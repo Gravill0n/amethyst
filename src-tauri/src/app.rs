@@ -566,7 +566,7 @@ pub fn choose_yaml(
     let yaml_dir = |runner: &RoomRunner| runner.yaml_dir(name);
     let before = state.runner.lock().unwrap().as_ref().and_then(yaml_dir);
     let before = before.ok_or(YamlError::NotRunning)?;
-    let players = logic_setup(state).map(|setup| setup.worlds.with_file_name("Players"));
+    let players = logic_setup(state).map(|setup| setup.players);
     // With no lock held: the room may be closed, or another one, before the user has chosen.
     let Some(file) = ask(players.filter(|dir| dir.is_dir())) else {
         return Ok(false);

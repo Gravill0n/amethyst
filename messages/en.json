@@ -439,6 +439,24 @@
 	"settings_update_help": "This button replaces one file, amethyst_helper.apworld, in Archipelago's worlds folder.",
 	"settings_tracker_help": "Amethyst can't install it for you. Download Universal Tracker, put its file tracker.apworld in Archipelago's worlds folder, then check again.",
 	"settings_worlds_folder": "Worlds folder:",
+	"settings_apworlds": "Custom apworlds",
+	"settings_yamls": "Player YAMLs",
+	"settings_yamls_help": "Some games need the YAML you generated with.",
+	"settings_files_found": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} found",
+				"countPlural=other": "{count} found"
+			}
+		}
+	],
+	"settings_files_none": "None found",
+	"settings_folder_unreadable": "This folder doesn't exist yet, or Amethyst can't read it.",
+	"settings_state_not_found": "Not found",
+	"settings_change": "Change",
+	"settings_change_archipelago": "Change Archipelago",
 	"settings_choose": "Choose Archipelago…",
 	"settings_check_again": "Check again",
 	"settings_error_not_archipelago": "This file can't be used. Choose Archipelago's AppImage (its name starts with Archipelago), or ArchipelagoLauncher in the folder where Archipelago is installed.",
