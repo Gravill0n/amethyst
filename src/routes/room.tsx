@@ -114,6 +114,16 @@ const UNITS: [Intl.RelativeTimeFormatUnit, number][] = [
 	["minute", 60],
 ];
 
+/** The time, every second. */
+export function useNow(): number {
+	const [now, setNow] = useState(Date.now);
+	useEffect(() => {
+		const t = setInterval(() => setNow(Date.now()), 1000);
+		return () => clearInterval(t);
+	}, []);
+	return now;
+}
+
 /** "5 min. ago" in `locale`, "now" under a minute. */
 export function relativeTime(
 	then: number,
@@ -247,7 +257,7 @@ function Table(props: {
 	);
 }
 
-function Trouble({ state, now }: { state: ConnState; now: number }) {
+export function Trouble({ state, now }: { state: ConnState; now: number }) {
 	const text = trouble(state, now);
 	return (
 		text && (
@@ -272,7 +282,7 @@ function ChecksCell({ s }: { s: SlotRow }) {
 			{/* The numbers say it. */}
 			<span aria-hidden className="mt-1.25 block pr-3 tight:pr-1">
 				<ProgressBar
-					tall
+					height="h-1.5"
 					done={s.checked}
 					inLogic={s.logic?.kind === "Ready" ? s.logic.detail.in_logic : null}
 					total={s.total}
@@ -418,17 +428,12 @@ export function RoomOverview() {
 	const { id } = route.useParams();
 	const o = useOverview(id);
 	const main = useRef<HTMLElement>(null);
-	const [now, setNow] = useState(Date.now);
+	const now = useNow();
 	const [sort, setSort] = useState(() => loadSort());
 	const [filter, setFilter] = useState(() => loadFilter());
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
 	const { pending, error, run } = useConnect(id);
-
-	useEffect(() => {
-		const t = setInterval(() => setNow(Date.now()), 1000);
-		return () => clearInterval(t);
-	}, []);
 
 	function onSort(key: SortKey) {
 		const next: Sort = {

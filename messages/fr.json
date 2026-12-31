@@ -183,6 +183,28 @@
 	"overview_filter_empty": "Aucun jeu ne correspond à ce filtre",
 	"slot_back": "Retour au salon",
 	"slot_not_found": "Cet emplacement n'est pas à vous.",
+	"slot_legend_done": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "faite",
+				"countPlural=other": "faites"
+			}
+		}
+	],
+	"slot_legend_in_logic": "en logique",
+	"slot_legend_out_of_logic": "hors logique",
+	"slot_legend_left": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "restante",
+				"countPlural=other": "restantes"
+			}
+		}
+	],
 	"slot_goal_in_logic": "L'objectif est en logique",
 	"slot_goal_out_of_logic": "L'objectif n'est pas encore en logique",
 	"slot_logic_loading": "Chargement de la logique…",
@@ -239,8 +261,7 @@
 		}
 	],
 	"slot_notify_heading": "Notifications",
-	"slot_mute": "Mettre cet emplacement en sourdine",
-	"slot_mute_help": "Si la case est cochée, Amethyst n'affiche aucune notification sur cet emplacement.",
+	"slot_mute": "Couper les notifications",
 	"slot_mute_failed": "Impossible d'enregistrer la mise en sourdine : {error}",
 	"chat_heading": "Discussion du salon",
 	"chat_empty": "Aucun message pour l'instant",

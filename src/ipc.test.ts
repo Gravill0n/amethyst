@@ -290,9 +290,9 @@ test("mock: a check that gets done moves from missing to done, like the overview
 	const read = async (name = "Gravi_Zelda") => {
 		const { missing, done } = await slot(name);
 		const o = Overview.parse(mock.overview());
-		expect(done).toHaveLength(
-			o.slots.find((r) => r.name === name)?.checked ?? -1,
-		);
+		const row = o.slots.find((r) => r.name === name);
+		expect(done).toHaveLength(row?.checked ?? -1);
+		expect(done.length + missing.length).toBe(row?.total);
 		const ids = [...missing, ...done].map((x) => x.id);
 		expect(new Set(ids).size).toBe(ids.length);
 		const names = done.map((x) => x.name);

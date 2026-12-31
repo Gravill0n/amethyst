@@ -678,8 +678,10 @@ export function createMock(
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
 			slots: (unreadable ? [] : room.slots).map((slot, i): SlotRow => {
 				const mine = room.my_slots.includes(slot.name);
-				const total = 100 + i * 10;
 				const detail = slotDetail(room, slot.name);
+				const total = detail
+					? detail.done.length + detail.missing.length
+					: 100 + i * 10;
 				const checked =
 					detail?.done.length ?? Math.min(total, i * 7 + s.ticks * (i % 3));
 				const goal_status = goalStatus(i);

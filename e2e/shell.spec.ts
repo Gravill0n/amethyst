@@ -61,8 +61,8 @@ test("shows the room, its pages and your games, and marks the current page", asy
 		/^Room 1 Connected, switch room$/,
 		/^Room overview Alt 0$/,
 		/^Hints 5 to find Alt H$/,
-		new RegExp(`^Gravi_Emerald ${emerald} 0 done, 5 in logic, 100 in total$`),
-		new RegExp(`^Gravi_Zelda ${zelda} 7 done, 3 in logic, 110 in total$`),
+		new RegExp(`^Gravi_Emerald ${emerald} 0 done, 5 in logic, 24 in total$`),
+		new RegExp(`^Gravi_Zelda ${zelda} 7 done, 3 in logic, 31 in total$`),
 		/^Settings Ctrl ,$/,
 	];
 	for (const [i, name] of names.entries())

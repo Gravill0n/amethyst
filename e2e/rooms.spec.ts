@@ -224,7 +224,7 @@ test("going back to a disconnected room offers Connect and connects nothing", as
 		.getByRole("main")
 		.getByRole("link", { name: "Gravi_Emerald" })
 		.click();
-	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: /^Room overview/ }).click();
 	await page.getByRole("link", { name: /^Hints/ }).click();
 	await page.getByRole("link", { name: "Back to the room" }).click();
 	await page.getByRole("link", { name: /switch room$/ }).click();
@@ -267,7 +267,7 @@ test("going back to a replaced room keeps the new one connected", async ({
 		.getByRole("main")
 		.getByRole("link", { name: "Gravi_Emerald" })
 		.click();
-	await page.getByRole("link", { name: "Back to the room" }).click();
+	await page.getByRole("link", { name: /^Room overview/ }).click();
 	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("button", { name: "Connect to Room 2" }).click();
 	await expect(page).toHaveURL(/\/room\/room-2$/);
