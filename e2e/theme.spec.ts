@@ -58,3 +58,42 @@ for (const path of ROUTES)
 		expect(light).toEqual([]);
 		expect(errors).toEqual([]);
 	});
+
+for (const locale of ["en", "fr"])
+	test(`text and headings use the app's own fonts in ${locale}`, async ({
+		page,
+		baseURL,
+	}) => {
+		const outside: string[] = [];
+		page.on("request", (r) => {
+			const { origin, protocol } = new URL(r.url());
+			if (protocol !== "data:" && origin !== new URL(baseURL ?? "").origin)
+				outside.push(r.url());
+		});
+		await page.addInitScript(
+			(l) => localStorage.setItem("PARAGLIDE_LOCALE", l),
+			locale,
+		);
+		await page.goto("/settings?mockRooms=1&mockActive=1");
+		await expect(page.getByRole("heading", { level: 2 })).toHaveCSS(
+			"font-family",
+			/^Geologica,/,
+		);
+		await expect(page.locator("body")).toHaveCSS(
+			"font-family",
+			/^"Atkinson Hyperlegible Next",/,
+		);
+		// `load` rejects on a missing or broken file.
+		const loaded = await page.evaluate(async () => {
+			const faces = await Promise.all([...document.fonts].map((f) => f.load()));
+			return faces.map((f) => `${f.family} ${f.weight}`);
+		});
+		expect(loaded).toHaveLength(4);
+		expect(
+			await page.evaluate(() => [
+				document.fonts.check('600 1em "Geologica"', "œéç ł"),
+				document.fonts.check('1em "Atkinson Hyperlegible Next"', "œéç ł"),
+			]),
+		).toEqual([true, true]);
+		expect(outside).toEqual([]);
+	});

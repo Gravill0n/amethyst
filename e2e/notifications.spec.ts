@@ -120,6 +120,8 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 	const main = page.getByRole("main");
 	await expect(main).toBeVisible();
+	// A font that arrives later changes the height of the text.
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
 	const before = await main.boundingBox();
 	await expect(boxes(page)).toHaveCount(0);
 
