@@ -378,14 +378,14 @@ test("a new check in logic raises its region's count without opening it", async 
 	page,
 }) => {
 	await useLocale(page, "en");
-	await page.goto(EMERALD);
+	await page.goto(QUIET);
 	await show(page, "All left");
 	const chimney = region(page, "Mt. Chimney");
 	const bar = chimney.getByRole("img");
 	await expect(bar).toHaveAccessibleName("0 done, 0 in logic, 3 in total");
 	await tickAndReload(page);
 	await tickAndReload(page);
-	await expect(bar).toHaveAccessibleName(/^0 done, [1-3] in logic, 3 in/);
+	await expect(bar).toHaveAccessibleName("0 done, 1 in logic, 3 in total");
 	await expect(chimney.locator("li")).toHaveCount(0);
 });
 
@@ -1053,6 +1053,28 @@ test("the header counts the checks like the sidebar, with and without logic, EN 
 	await expect(
 		page.getByRole("navigation").getByRole("link", { name: /^Gravi_Zelda/ }),
 	).toHaveAccessibleName(/7 done, 3 in logic, 31 in total$/);
+	// Its bars, in the sidebar and on this page, then on the overview: as wide as the numbers say.
+	const bars = page.locator(
+		'[role=img][aria-label="7 done, 3 in logic, 31 in total"]',
+	);
+	const parts = () =>
+		bars.evaluateAll((all) =>
+			all.map((bar) =>
+				[".bg-done", ".bg-ok"].map((part) => {
+					const el = bar.querySelector(part);
+					const width = (e: Element) =>
+						Number.parseFloat(getComputedStyle(e).width);
+					return el && (width(el) / width(bar)).toFixed(2);
+				}),
+			),
+		);
+	const drawn = [(7 / 31).toFixed(2), (3 / 31).toFixed(2)];
+	expect(await parts()).toEqual([drawn, drawn]);
+	await page.keyboard.press("Alt+0");
+	await expect(page.getByRole("table")).toHaveCount(2);
+	expect(await parts()).toEqual([drawn, drawn]);
+	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(legend(page)).toHaveCount(3);
 	await tick(page);
 	await expect(legend(page)).toHaveText([
 		"8 done",

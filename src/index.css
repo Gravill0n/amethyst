@@ -84,6 +84,8 @@
 	body {
 		background: var(--color-page);
 		color: var(--color-ink);
+		/* Names come from the server: one longer than its line breaks, wherever it is shown. */
+		overflow-wrap: break-word;
 	}
 
 	h1,

@@ -1,5 +1,5 @@
-import { expect, type Page, test } from "@playwright/test";
-import { hold } from "./hold.ts";
+import { expect, type Locator, type Page, test } from "@playwright/test";
+import { fail, hold } from "./hold.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -154,20 +154,7 @@ test("a failure to disconnect, connect or delete is announced, and keeps the foc
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=2&mockActive=1&mockTicks=0");
 	await page.getByRole("link", { name: /switch room$/ }).click();
-	await page.evaluate(() => {
-		const tauri = (
-			window as unknown as {
-				__TAURI_INTERNALS__: {
-					invoke: (cmd: string, ...a: unknown[]) => unknown;
-				};
-			}
-		).__TAURI_INTERNALS__;
-		const { invoke } = tauri;
-		tauri.invoke = async (cmd, ...a) => {
-			if (/^(disconnect_room|activate_room|delete_room)$/.test(cmd)) throw "no";
-			return invoke(cmd, ...a);
-		};
-	});
+	await fail(page, /^(disconnect_room|activate_room|delete_room)$/);
 	const alert = page.getByRole("alert");
 	const disconnect = page.getByRole("button", { name: "Disconnect" });
 	await disconnect.click();
@@ -384,4 +371,67 @@ test("a room that connects after you went elsewhere doesn't pull you to its page
 	await page.waitForTimeout(200);
 	await expect(page).toHaveURL((u) => u.pathname === "/settings");
 	await expect(settings).toBeVisible();
+});
+
+test("a double click on Connect, Disconnect or Delete sends one command", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/settings?mockRooms=6&mockActive=1&mockTicks=0");
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	const sent = () =>
+		page.evaluate(() =>
+			(
+				window as unknown as { __mockIpcCalls: { cmd: string }[] }
+			).__mockIpcCalls
+				.map((c) => c.cmd)
+				.filter((c) => /^(activate|disconnect|delete)_room$/.test(c)),
+		);
+
+	// Answered before the second click, which must not connect again.
+	await page
+		.getByRole("button", { name: "Disconnect" })
+		.dblclick({ delay: 60 });
+	const connect = page.getByRole("button", { name: "Connect to Room 1" });
+	await expect(connect).toBeVisible();
+	expect(await sent()).toEqual(["disconnect_room"]);
+
+	// Answered after it.
+	const connecting = await hold(page, "activate_room");
+	await connect.dblclick();
+	await connecting();
+	await expect(page).toHaveURL(/\/room\/room-1$/);
+	expect(await sent()).toEqual(["disconnect_room", "activate_room"]);
+	await page.keyboard.press("Alt+ArrowLeft");
+
+	// Delete only asks, also in a window where the answer's button comes under the pointer.
+	const remove = page.getByRole("button", { name: "Delete Room 4" });
+	const confirm = page
+		.getByRole("dialog")
+		.getByRole("button", { name: "Delete" });
+	const box = async (of: Locator) => {
+		const b = await of.boundingBox();
+		if (!b) throw new Error("not shown");
+		return { x: b.x + b.width / 2, y: b.y + b.height / 2 };
+	};
+	await page.setViewportSize({ width: 1085, height: 700 });
+	await remove.click();
+	const [from, to] = [await box(remove), await box(confirm)];
+	await page.keyboard.press("Escape");
+	// The dialog stays in the middle.
+	const height = Math.round(700 + 2 * (from.y - to.y));
+	await page.setViewportSize({ width: 1085, height });
+	await remove.dblclick();
+	await expect(confirm).toBeVisible();
+	const [under, over] = [await box(remove), await box(confirm)];
+	expect(Math.abs(under.x - over.x)).toBeLessThan(20);
+	expect(Math.abs(under.y - over.y)).toBeLessThan(10);
+	expect(await sent()).not.toContain("delete_room");
+
+	const deleting = await hold(page, "delete_room");
+	await confirm.dblclick();
+	await page.keyboard.press("Enter");
+	await deleting();
+	await expect(remove).toHaveCount(0);
+	expect((await sent()).filter((c) => c === "delete_room")).toHaveLength(1);
 });

@@ -571,7 +571,7 @@ export function RoomOverview() {
 				{notice && (
 					<p className="flex items-center gap-2 rounded border border-accent bg-panel p-3">
 						<Info aria-hidden size={16} className="shrink-0" />
-						<span className="grow">
+						<span className="min-w-0 grow">
 							{m.overview_notice_port_changed({
 								server: notice.detail.server,
 							})}

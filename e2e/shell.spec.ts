@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { fail } from "./hold.ts";
 
 function trackErrors(page: Page) {
 	const errors: string[] = [];
@@ -533,3 +534,85 @@ for (const [logic, brief, words] of [
 		await expect(label.getByText(words, { exact: true })).toBeVisible();
 		await expect(label.getByText("Alt 1")).toBeVisible();
 	});
+
+test("a page that can't be loaded says so, and opens once it can", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto("/rooms/new?mockRooms=1&mockActive=1&mockTicks=0");
+	const restore = await fail(
+		page,
+		/^(list_rooms|get_overview|get_room|get_logic_setup)$/,
+	);
+	const open = (path: string) =>
+		page.evaluate((p) => history.pushState(null, "", p), path);
+	const alert = page.getByRole("alert");
+	for (const [path, text] of [
+		["/", "Could not load the saved rooms."],
+		["/room/room-1", "Could not open the room."],
+		["/room/room-1/edit", "Could not load this room."],
+		["/settings", "Could not load the settings."],
+		["/room/room-1/hints", "Could not open the room."],
+		["/room/room-1/slot/Gravi_Emerald", "Could not open the room."],
+	]) {
+		await open(path);
+		await expect(page).toHaveURL((u) => u.pathname === path);
+		await expect(alert).toHaveText(text);
+		await expect(entry(page, /^Settings/)).toBeVisible();
+	}
+	await restore();
+	for (const path of ["/", "/room/room-1", "/room/room-1/edit", "/settings"]) {
+		await open(path);
+		await expect(page.getByRole("main")).toBeVisible();
+		await expect(alert).toHaveCount(0);
+	}
+});
+
+test("a game opens whatever is in its player's name, which is only ever text", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0&mockNames=long");
+	const name = "50%/?#<b>&x</b>";
+	const main = page.getByRole("main");
+	const ways = {
+		overview: () => main.getByRole("link", { name, exact: true }).click(),
+		sidebar: () => sidebar(page).getByRole("link", { name }).click(),
+		search: async () => {
+			await page.keyboard.press("Control+k");
+			await page.keyboard.type(name);
+			await expect(page.getByRole("option", { selected: true })).toContainText(
+				name,
+			);
+			await page.keyboard.press("Enter");
+		},
+	};
+	const opened = async () => {
+		await expect(main.getByRole("heading", { level: 1 })).toHaveText(name);
+		await expect(main.getByRole("list").first()).toContainText("7 done");
+		await expect(current(page)).toHaveAccessibleName(/^50%\//);
+		expect(new URL(page.url()).pathname).toBe(
+			`/room/room-1/slot/${encodeURIComponent(name)}`,
+		);
+	};
+	for (const open of Object.values(ways)) {
+		await expect(page).toHaveURL(/\/room\/room-1$/);
+		await open();
+		await opened();
+		await page.keyboard.press("Alt+0");
+	}
+	await page.keyboard.press("Alt+ArrowLeft");
+	await opened();
+	await page.reload();
+	await opened();
+
+	// The strip's panel holds a long name and a long game.
+	await page.setViewportSize({ width: 900, height: 600 });
+	const long = entry(page, /^Gravi_EmeraldLong/);
+	await long.hover();
+	const panel = long.locator("> span").first();
+	await expect(panel).toHaveCSS("opacity", "1");
+	expect(await panel.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+	expect(errors).toEqual([]);
+});

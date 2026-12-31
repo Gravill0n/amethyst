@@ -68,7 +68,8 @@ export function DeleteRoom(props: {
 				</button>
 				<button
 					type="button"
-					onClick={onConfirm}
+					// Not the rest of a double click on what opened this, which was in its place.
+					onClick={(e) => e.detail < 2 && onConfirm()}
 					aria-disabled={pending}
 					className={`${button} bg-danger font-bold text-deep hover:bg-danger/90 aria-disabled:opacity-50`}
 				>

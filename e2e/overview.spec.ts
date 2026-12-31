@@ -409,17 +409,27 @@ test("hosted room: port changed notice, EN and FR, dismissible", async ({
 			localStorage.setItem("PARAGLIDE_LOCALE", "en");
 	});
 	await page.goto(
-		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockPortChanged=1",
+		"/?mockRooms=1&mockActive=1&mockWebTracker=1&mockPortChanged=1&mockTicks=0",
 	);
 	await expect(slotRows(page)).toHaveCount(12);
 	const notice = page.getByRole("status").filter({ hasText: "Port" });
 	await expect(notice).toHaveText("Port changed: now archipelago.gg:38282");
 	await expect(notice).toHaveAttribute("aria-live", "polite");
-	// One real (2 s interval) tick later the table is still live and the notice still there.
+	// One tick later the table is still live and the notice still there.
 	const before = await done(page, /^Gravi_Zelda/);
+	await tick(page);
 	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBeGreaterThan(before);
 	await expect(notice).toBeVisible();
 	await noHorizontalScroll(page);
+
+	// Dismissed, it stays away through updates, until the port changes again.
+	await page.getByRole("button", { name: "Dismiss" }).click();
+	await expect(notice).toHaveCount(0);
+	await tick(page);
+	await expect.poll(() => done(page, /^Gravi_Zelda/)).toBe(before + 2);
+	await expect(notice).toHaveCount(0);
+	await update(page, {}, { port: 38299 });
+	await expect(notice).toHaveText("Port changed: now archipelago.gg:38299");
 
 	await switchLocale(page, "fr");
 	await expect(notice).toHaveText(
@@ -619,26 +629,46 @@ test("filter by checks in logic or stuck, combined with sort, kept on reload, EN
 	expect(errors).toEqual([]);
 });
 
-/** An update of the room in which these games have so many checks in logic. */
-const update = (page: Page, inLogic: Record<string, number>) =>
-	page.evaluate(async (inLogic) => {
-		type Slot = { name: string; logic: unknown; stuck: boolean };
-		const { invoke } = (
-			window as unknown as {
-				__TAURI_INTERNALS__: {
-					invoke: (cmd: string, args?: object) => Promise<{ slots: Slot[] }>;
+/** An update of the room in which these games have so many checks in logic, its port changed to
+ * `port` and player `offline` never connected. */
+const update = (
+	page: Page,
+	inLogic: Record<string, number>,
+	more: { port?: number; offline?: string } = {},
+) =>
+	page.evaluate(
+		async ([inLogic, { port, offline }]) => {
+			type Slot = {
+				name: string;
+				logic: unknown;
+				stuck: boolean;
+				goal_status: number | null;
+			};
+			type Room = { slots: Slot[]; notice: unknown };
+			const { invoke } = (
+				window as unknown as {
+					__TAURI_INTERNALS__: {
+						invoke: (cmd: string, args?: object) => Promise<Room>;
+					};
+				}
+			).__TAURI_INTERNALS__;
+			const payload = await invoke("get_overview");
+			if (port)
+				payload.notice = {
+					kind: "PortChanged",
+					detail: { server: `archipelago.gg:${port}` },
 				};
+			for (const s of payload.slots) {
+				if (s.name === offline) s.goal_status = 0;
+				const in_logic = inLogic[s.name];
+				if (in_logic === undefined) continue;
+				s.logic = { kind: "Ready", detail: { in_logic, goal: false } };
+				s.stuck = in_logic === 0;
 			}
-		).__TAURI_INTERNALS__;
-		const payload = await invoke("get_overview");
-		for (const s of payload.slots) {
-			const in_logic = inLogic[s.name];
-			if (in_logic === undefined) continue;
-			s.logic = { kind: "Ready", detail: { in_logic, goal: false } };
-			s.stuck = in_logic === 0;
-		}
-		await invoke("plugin:event|emit", { event: "overview", payload });
-	}, inLogic);
+			await invoke("plugin:event|emit", { event: "overview", payload });
+		},
+		[inLogic, more] as const,
+	);
 
 test("the focus stays on the page when an update empties what the filter shows", async ({
 	page,
@@ -660,9 +690,25 @@ test("the focus stays on the page when an update empties what the filter shows",
 
 	// The whole table goes, with the sort button that had the focus.
 	await header(mine(page), "Checks").getByRole("button").focus();
-	await update(page, { Gravi_Emerald: 0, Gravi_Zelda: 0 });
+	await update(
+		page,
+		{ Gravi_Emerald: 0, Gravi_Zelda: 0 },
+		{ offline: "Lucas" },
+	);
 	await expect(page.getByText("No game matches this filter")).toBeVisible();
 	await expect(filter("Stuck")).toBeFocused();
+	await expect(
+		page.getByText(
+			"0 checks in logic across your 2 games. 2 games are stuck.",
+			{ exact: true },
+		),
+	).toBeVisible();
+	// The other players: one was never there.
+	await filter("All").click();
+	await expect(others(page).getByText("Offline", { exact: true })).toHaveCount(
+		1,
+	);
+	await expect(cell(page, /^Lucas/, 2)).toHaveText("Offline");
 	expect(errors).toEqual([]);
 });
 

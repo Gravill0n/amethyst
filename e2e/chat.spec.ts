@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { fail } from "./hold.ts";
 import { switchLocale } from "./switch-locale.ts";
 
 function trackErrors(page: Page) {
@@ -254,6 +255,27 @@ test("sends messages and commands as the chat slot", async ({ page }) => {
 	);
 	await expect(input).toHaveValue("a\u0007b");
 	expect(await sends(page)).toEqual(["hello", "!hint Surf"]);
+
+	// Refused by Rust, for a reason it knows or not: the text is kept, and can be sent again.
+	for (const [error, text] of [
+		["NotConnected", "still"],
+		["a panic", "still here"],
+	]) {
+		const restore = await fail(page, /^send_chat$/, error);
+		await input.fill(text);
+		await expect(page.locator("#chat-note")).toBeEmpty();
+		await input.press("Enter");
+		await expect(input).toHaveAccessibleDescription(
+			"Not sent: Gravi_Emerald isn't connected to the room.",
+		);
+		await expect(input).toHaveValue(text);
+		await expect(input).toBeFocused();
+		await restore();
+	}
+	await input.press("Enter");
+	await expect(input).toHaveValue("");
+	await expect(page.locator("#chat-note")).toBeEmpty();
+	expect(await sends(page)).toEqual(["hello", "!hint Surf", "still here"]);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });

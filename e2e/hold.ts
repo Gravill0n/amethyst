@@ -34,3 +34,26 @@ export async function hold(page: Page, cmd: string, early = false) {
 			(window as unknown as { __release: () => void }).__release(),
 		);
 }
+
+/** From now on, the commands that `cmd` matches fail with `error`, until the returned function is
+ * called. */
+export async function fail(page: Page, cmd: RegExp, error = "no") {
+	await page.waitForFunction(() => "__TAURI_INTERNALS__" in window);
+	const restore = await page.evaluateHandle(
+		([cmd, error]) => {
+			const tauri = (
+				window as unknown as { __TAURI_INTERNALS__: { invoke: Invoke } }
+			).__TAURI_INTERNALS__;
+			const { invoke } = tauri;
+			tauri.invoke = async (c, ...rest) => {
+				if (new RegExp(cmd).test(c)) throw error;
+				return invoke(c, ...rest);
+			};
+			return () => {
+				tauri.invoke = invoke;
+			};
+		},
+		[cmd.source, error] as const,
+	);
+	return () => restore.evaluate((f) => f());
+}

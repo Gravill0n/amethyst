@@ -194,9 +194,7 @@ function Game(props: {
 			<span className={label}>
 				{/* A name that a long state would cut keeps its line: the state goes under it. */}
 				<span className="flex flex-wrap items-center gap-x-2 strip:flex-nowrap">
-					<span className="min-w-0 flex-auto truncate strip:whitespace-normal strip:wrap-anywhere">
-						{s.name}
-					</span>{" "}
+					<span className="min-w-0 flex-auto wrap-anywhere">{s.name}</span>{" "}
 					<span className="ml-auto flex items-center gap-2">
 						<span
 							aria-hidden={!!full && full !== brief}

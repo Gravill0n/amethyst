@@ -94,6 +94,9 @@ function measure(): Look {
 
 const MOCK = "mockRooms=2&mockActive=1&mockMine=9&mockTicks=0";
 const SLOT = "/room/room-1/slot/Gravi_Emerald";
+const LONG_NAME = `Gravi_Emerald${"LongUnbroken".repeat(5)}`;
+const LONG = `${MOCK}&mockNames=long&mockPortChanged=1`;
+const LONG_SLOT = `/room/room-1/slot/${LONG_NAME}`;
 /** Each page and dialog: its address, then what opens it. The locators fit both languages. */
 const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 	overview: [`/room/room-1?${MOCK}`],
@@ -120,14 +123,7 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 	"a room that no longer exists": [`/room/gone/edit?${MOCK}`],
 	"add a room": [`/rooms/new?${MOCK}`],
 	"add a room, step 2": [`/rooms/new?${MOCK}`, findPlayers],
-	"room added": [
-		`/rooms/new?${MOCK}`,
-		async (page) => {
-			await findPlayers(page);
-			await page.locator("main [type=submit]").click();
-			await expect(page).toHaveURL(/\?room=/);
-		},
-	],
+	"room added": [`/rooms/new?${MOCK}`, addRoom],
 	"go to anything": [
 		`/room/room-1?${MOCK}`,
 		async (page) => {
@@ -144,9 +140,35 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 	],
 };
 
-async function findPlayers(page: Page) {
+async function addRoom(page: Page, slot?: string) {
+	await findPlayers(page, slot);
+	await page.locator("main [type=submit]").click();
+	await expect(page).toHaveURL(/\?room=/);
+}
+
+/** The same with long names without a space, where names show. */
+const LONG_SCREENS: typeof SCREENS = {
+	overview: [`/room/room-1?${LONG}&mockLogic=Stuck`],
+	game: [`${LONG_SLOT}?view=left&items=all&${LONG}`],
+	"game, checks done": [
+		`/room/room-1/slot/${encodeURIComponent("50%/?#<b>&x</b>")}?view=done&items=all&${LONG}`,
+	],
+	hints: [`/room/room-1/hints?state=all&${LONG}&mockChatDown=1`],
+	rooms: [`/settings?${LONG}`, SCREENS.rooms[1]],
+	"edit a room": [`/room/room-1/edit?${LONG}`, SCREENS["edit a room"][1]],
+	"add a room, step 2": [
+		`/rooms/new?${LONG}`,
+		(page) => findPlayers(page, LONG_NAME),
+	],
+	"room added": [`/rooms/new?${LONG}`, (page) => addRoom(page, LONG_NAME)],
+	"go to anything": [`/room/room-1?${LONG}`, SCREENS["go to anything"][1]],
+	"hint form": [`${LONG_SLOT}?${LONG}`, SCREENS["hint form"][1]],
+	"delete a room": [`/room/room-1/edit?${LONG}`, SCREENS["delete a room"][1]],
+};
+
+async function findPlayers(page: Page, slot = "Gravi_Emerald") {
 	await page.locator("#server").fill("localhost:38281");
-	await page.locator("#slot").fill("Gravi_Emerald");
+	await page.locator("#slot").fill(slot);
 	await page.locator("main [type=submit]").click();
 	await expect(page.locator("main table")).toBeVisible();
 }
@@ -156,7 +178,13 @@ test.describe("every page and dialog", () => {
 	test.skip(({ viewport }) => viewport?.width !== 1440, "once is enough");
 
 	for (const locale of ["en", "fr"])
-		for (const [name, [url, open]] of Object.entries(SCREENS))
+		for (const [name, [url, open]] of [
+			...Object.entries(SCREENS),
+			// Long in any language: French, whose own words are the longer ones.
+			...Object.entries(locale === "fr" ? LONG_SCREENS : {}).map(
+				([name, screen]) => [`${name}, long names`, screen] as const,
+			),
+		])
 			test(`${name}: dark, and whole at every size, ${locale}`, async ({
 				page,
 			}) => {

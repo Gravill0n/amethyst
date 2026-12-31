@@ -127,6 +127,8 @@ export type MockState = {
 	setup?: LogicSetup | null;
 	/** `mockSetup=error`: choose_archipelago and set_up_helper fail. */
 	setupError?: boolean;
+	/** `mockNames=long`. */
+	longNames?: boolean;
 	/** What probe_room finds beside SLOTS. */
 	morePlayers: ProbeSlot[];
 };
@@ -291,6 +293,38 @@ const SEED_HINTS: HintRow[] = [
 		item_flags: 0,
 	}),
 ];
+
+const long = (s: string) => `${s}${"LongUnbroken".repeat(5)}`;
+/** For `mockNames=long`: what the app gets in place of each of these, wherever it comes. */
+const LONG_NAMES: Record<string, string> = {
+	...Object.fromEntries(
+		[
+			"Gravi_Emerald",
+			"Ash",
+			"Kirby",
+			"Room 1",
+			"Pokemon Emerald",
+			"Surf",
+			"Mach Bike",
+			"Granite Cave",
+			"Granite Cave - Item 1",
+			"Granite Cave - Hidden Item 1",
+			"Route 119 - Hidden Item",
+			"Misery Mire",
+		].map((s) => [s, long(s)]),
+	),
+	Gravi_Zelda: "50%/?#<b>&x</b>",
+	"archipelago.gg:38280": `${long("archipelago")}.gg:38280`,
+	"archipelago.gg:38282": `${long("archipelago")}.gg:38282`,
+};
+const SHORT_NAMES = Object.fromEntries(
+	Object.entries(LONG_NAMES).map(([short, name]) => [name, short]),
+);
+/** `value` with every string that is in `names` replaced. */
+const rename = <T>(value: T, names: Record<string, string>): T =>
+	JSON.parse(JSON.stringify(value ?? null), (_, v) =>
+		typeof v === "string" && Object.hasOwn(names, v) ? names[v] : v,
+	);
 
 /** Like Rust's order. */
 const byName = (a: { name: string }, b: { name: string }) =>
@@ -461,6 +495,9 @@ const SEED_CHAT: ChatLine[] = [
  * one shown, or the usual one with `none`; `error` is `found`, but it refuses the file,
  * set_up_helper can't write and the two folders can't be read.
  * A room just added has no logic at first: one of your slots gets its own at each tick.
+ * `mockNames=long`: the first room, its server, your first game, two other players, an item received, an
+ * item hinted, and a region have long names without a space, and your second player's has `/?#%` and HTML
+ * (LONG_NAMES).
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -531,6 +568,7 @@ export function seedMock(params: URLSearchParams): MockState {
 				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
 			],
 		setupError: params.get("mockSetup") === "error",
+		longNames: params.get("mockNames") === "long",
 		morePlayers: Array.from(
 			{ length: Number(params.get("mockPlayers")) },
 			(_, i) => ({
@@ -821,8 +859,18 @@ export function createMock(
 		return null;
 	}
 
+	/** `value` as the app gets it. */
+	const out = <T>(value: T) =>
+		s.longNames ? rename(value, LONG_NAMES) : value;
+
 	async function handle(cmd: string, args: unknown): Promise<unknown> {
 		calls.push({ cmd, args });
+		return out(
+			await answer(cmd, s.longNames ? rename(args, SHORT_NAMES) : args),
+		);
+	}
+
+	async function answer(cmd: string, args: unknown): Promise<unknown> {
 		const a = (args ?? {}) as Record<string, unknown>;
 		switch (cmd) {
 			case "list_rooms":
@@ -1028,7 +1076,7 @@ export function createMock(
 	return {
 		calls,
 		handle,
-		overview,
+		overview: () => out(overview()),
 		/** Advances the counts, sends one item and returns the active room's overview. */
 		tick() {
 			s.ticks++;
@@ -1055,13 +1103,14 @@ export function createMock(
 					],
 				};
 			}
-			return overview();
+			return out(overview());
 		},
 		/** Emits the chat lines added since the last emit, like Rust's `chat` event. */
 		async emitChat() {
 			const lines = s.active ? s.chat.filter((e) => e.id >= emittedId) : [];
 			emittedId = s.chatNextId;
-			if (lines.length) await emit("chat", { runner: s.runner, lines });
+			if (lines.length)
+				await emit("chat", { runner: s.runner, lines: out(lines) });
 		},
 		restart,
 		/** The user installs Universal Tracker. */

@@ -271,18 +271,28 @@ test("filters hints by game and state, kept in the URL but not in the history", 
 	expect(errors).toEqual([]);
 });
 
-test("an old or unknown address still opens the hints to find", async ({
+test("an old or unknown address opens the hints to find; a filter that matches none says so", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useEnglish(page);
 	await page.goto(
-		"/room/room-1/hints?mockRooms=1&mockActive=1&state=bogus&dir=against&slot=Nobody",
+		"/room/room-1/hints?mockRooms=1&mockActive=1&mockMine=5&state=bogus&dir=against&slot=Nobody",
 	);
 	await expect(hintRows(page)).toHaveCount(5);
 	await expect(game(page)).toHaveValue("");
 	await expect(show(page, "To find")).toHaveAttribute("aria-pressed", "true");
 	await expect(page).not.toHaveURL(/dir=|bogus/);
+
+	// A game without a hint: what is empty is what you asked for, not the room.
+	await game(page).selectOption("Brock");
+	for (const state of ["Found", "All"]) {
+		await show(page, state).click();
+		await expect(
+			page.getByText("No hint matches these filters", { exact: true }),
+		).toBeVisible();
+	}
+	await expect(page.getByRole("table")).toHaveCount(0);
 	expect(errors).toEqual([]);
 });
 
