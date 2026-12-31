@@ -2,8 +2,9 @@ import { m } from "./paraglide/messages.js";
 import { SHORTCUTS, type ShortcutId } from "./shortcuts.ts";
 
 /** The keys of a shortcut, or nothing if it has none. */
-export function Kbd({ id }: { id: ShortcutId }) {
-	const keys = SHORTCUTS[id];
+export function Kbd(props: { id: ShortcutId; inList?: boolean }) {
+	const shortcut = SHORTCUTS[props.id];
+	const keys = (props.inList && shortcut?.listKeys?.()) || shortcut?.keys;
 	return (
 		keys && (
 			<kbd className="shrink-0 rounded-sm border border-line px-1.5 font-sans text-xs leading-4.5 font-normal whitespace-nowrap text-dim">

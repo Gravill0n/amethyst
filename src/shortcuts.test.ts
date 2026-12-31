@@ -31,6 +31,7 @@ test("each key triggers its own shortcut only", () => {
 	expect(hit({ ...alt, key: "8", code: "Digit8" })).toEqual(["game8"]);
 	expect(hit({ ...alt, key: "9", code: "Digit9" })).toEqual([]);
 	expect(hit({ ...alt, key: "h", code: "KeyH" })).toEqual(["hints"]);
+	expect(hit({ ...alt, key: "c", code: "KeyC" })).toEqual(["chat"]);
 	expect(hit({ ctrlKey: true, key: ",", code: "Comma" })).toEqual(["settings"]);
 });
 
@@ -42,6 +43,17 @@ test("AZERTY: digits by their place, letters and the comma by what they type", (
 	expect(hit({ ctrlKey: true, key: ",", code: "KeyM" })).toEqual(["settings"]);
 	// The key where QWERTY has its comma types a semicolon.
 	expect(hit({ ctrlKey: true, key: ";", code: "Comma" })).toEqual([]);
+});
+
+test("? with or without Shift, and Esc", () => {
+	expect(hit({ key: "?", code: "Slash", shiftKey: true })).toEqual(["list"]);
+	expect(hit({ key: "?", code: "KeyM", shiftKey: true })).toEqual(["list"]);
+	expect(hit({ key: "?", code: "KeyW" })).toEqual(["list"]);
+	expect(hit({ key: "Escape", code: "Escape" })).toEqual(["leave"]);
+	expect(hit({ key: "?", altKey: true })).toEqual([]);
+	expect(hit({ key: "?", ctrlKey: true, altKey: true })).toEqual([]);
+	expect(hit({ key: "?", isComposing: true })).toEqual([]);
+	expect(hit({ key: "Escape", isComposing: true })).toEqual([]);
 });
 
 test("Caps Lock changes nothing", () => {

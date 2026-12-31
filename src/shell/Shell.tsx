@@ -3,6 +3,8 @@ import { useEffect, useRef } from "react";
 import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
+import { useShortcut } from "../shortcuts.ts";
+import { openShortcuts, ShortcutsDialog } from "./ShortcutsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
 
@@ -28,6 +30,10 @@ export function Shell() {
 			}),
 		[router],
 	);
+
+	useShortcut("list", openShortcuts);
+	// Not only out of the field: Page Down and the arrows then scroll the page.
+	useShortcut("leave", () => page.current?.focus());
 
 	// Not `display: none`, which would lose the scroll positions.
 	const side = adding ? "invisible absolute inset-y-0 flex" : "flex shrink-0";
@@ -58,6 +64,7 @@ export function Shell() {
 					<ChatPanel key={o.room_id} overview={o} />
 				</div>
 			)}
+			<ShortcutsDialog />
 		</div>
 	);
 }

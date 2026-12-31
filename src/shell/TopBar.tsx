@@ -34,8 +34,14 @@ export function TopBar() {
 		<header className="flex px-4 pt-4">
 			{(
 				[
-					[m.nav_back(), SHORTCUTS.back, ArrowLeft, back, at > 0],
-					[m.nav_forward(), SHORTCUTS.forward, ArrowRight, forward, at < last],
+					[m.nav_back(), SHORTCUTS.back?.keys, ArrowLeft, back, at > 0],
+					[
+						m.nav_forward(),
+						SHORTCUTS.forward?.keys,
+						ArrowRight,
+						forward,
+						at < last,
+					],
 				] as const
 			).map(([name, keys, Icon, go, can]) => (
 				<button

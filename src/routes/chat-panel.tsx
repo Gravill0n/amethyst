@@ -11,6 +11,8 @@ import {
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
+import { useShortcut } from "../shortcuts.ts";
+import { Kbd } from "../ui.tsx";
 
 const MAX_LINES = 500;
 const MAX_SAY = 2000;
@@ -125,6 +127,9 @@ function ChatInput(props: {
 	const [error, setError] = useState<SayError | null>(null);
 	const busy = useRef(false);
 	const [sending, setSending] = useState(false);
+	const input = useRef<HTMLInputElement>(null);
+	// Does nothing on "Add a room", where the chat is hidden.
+	useShortcut("chat", () => input.current?.focus());
 
 	async function submit(e: React.FormEvent) {
 		e.preventDefault();
@@ -158,14 +163,21 @@ function ChatInput(props: {
 			onSubmit={submit}
 			className="flex flex-col gap-2 border-t border-line px-4.5 pt-3.5 pb-4.5"
 		>
-			<label htmlFor="chat-input" className="text-sm text-dim">
-				{m.chat_send_as()}{" "}
-				<span className="font-semibold wrap-anywhere text-mine">
-					{props.slot}
-				</span>
+			<label
+				htmlFor="chat-input"
+				className="flex items-start justify-between gap-2 text-sm text-dim"
+			>
+				<span className="min-w-0">
+					{m.chat_send_as()}{" "}
+					<span className="font-semibold wrap-anywhere text-mine">
+						{props.slot}
+					</span>
+				</span>{" "}
+				<Kbd id="chat" />
 			</label>
 			<div className="flex gap-2">
 				<input
+					ref={input}
 					id="chat-input"
 					type="text"
 					autoComplete="off"
