@@ -2,6 +2,7 @@ pub mod ap;
 pub mod app;
 pub mod archipelago;
 pub mod helper;
+pub mod history;
 pub mod last_seen;
 pub mod logic;
 pub mod notify;

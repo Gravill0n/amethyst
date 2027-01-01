@@ -1,10 +1,10 @@
 //! Desktop notifications: which ones a change calls for, and their text, from the same
-//! `messages/{en,fr}.json` as the UI. No Tauri here: `app.rs` shows the [`Note`]s.
+//! `messages/{en,fr}.json` as the UI. No Tauri here: `app.rs` keeps and shows the [`Note`]s.
 //!
 //! Player, item and location names come from the AP server and notification servers may render
 //! markup, so the order matters: each value is cleaned and capped, then placeholders are filled in
-//! one pass, then the finished body (not the title, which is plain text) goes through
-//! [`escape_body`].
+//! one pass. A [`Note`] is plain text: only for a desktop notification does its finished body (not
+//! the title, which is never markup) go through [`escape_body`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -52,9 +52,25 @@ pub enum Locale {
     Fr,
 }
 
-/// One desktop notification, ready to show: `body` already went through [`escape_body`].
+/// What a notification is about, for its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// New checks, or a slot no longer stuck.
+    Checks,
+    Hint,
+    /// A goal reached or in logic.
+    Goal,
+    /// A password left in the keyring.
+    Keyring,
+}
+
+/// One notification, as plain text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
+    pub kind: Kind,
+    /// The slot of yours it is about. None when it is about no single one, as for goals reached.
+    pub slot: Option<String>,
     pub title: String,
     pub body: String,
 }
@@ -476,6 +492,14 @@ impl Notifier {
             slot.logic_saved = false;
             slot.logic_since = None;
         }
+        // That of the most important line: the goal, then the checks, then the hints.
+        let kind = if lines.contains(&text(locale, "notify_goal_in_logic", &[])) {
+            Kind::Goal
+        } else if !lines.is_empty() {
+            Kind::Checks
+        } else {
+            Kind::Hint
+        };
         match (&mut slot.logic, current) {
             (Some(Base { epoch, state, .. }), Some(l)) if *epoch == Some(l.epoch) => {
                 if !on.unlocked {
@@ -517,8 +541,10 @@ impl Notifier {
         }
         slot.noted_at = Some(now);
         Some(Note {
+            kind,
+            slot: Some(v.name.clone()),
             title: title(locale, &v.name, since),
-            body: escape_body(&lines.join("\n")),
+            body: lines.join("\n"),
         })
     }
 
@@ -577,8 +603,10 @@ impl Notifier {
         }
         self.urgent = true;
         Some(Note {
+            kind: Kind::Goal,
+            slot: None,
             title: title(locale, &text(locale, "notify_goal_reached", &[]), since),
-            body: escape_body(&names.join(", ")),
+            body: names.join(", "),
         })
     }
 }
@@ -788,6 +816,8 @@ mod tests {
 
     fn goal_note(body: &str) -> Note {
         Note {
+            kind: Kind::Goal,
+            slot: None,
             title: "Goal reached".into(),
             body: body.into(),
         }
@@ -866,7 +896,7 @@ mod tests {
             notes,
             [Note {
                 title: "Objectif atteint".into(),
-                body: "Alice, Bob".into(),
+                ..goal_note("Alice, Bob")
             }]
         );
     }
@@ -919,18 +949,14 @@ mod tests {
         assert_eq!(goal(Some(30)), [], "the same goal read again");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn player_names_are_cleaned_and_escaped_in_the_body() {
+    fn player_names_are_cleaned_and_stay_plain_text() {
         let (a, b) = ("<b>A & B</b>\n", "x".repeat(500));
         let mut run = Run::new(Locale::En);
         run.settle(&views(&[(a, Some(20)), (&b, Some(20))]));
         assert_eq!(
             run.settle(&views(&[(a, Some(30)), (&b, Some(30))])),
-            [goal_note(&format!(
-                "&lt;b&gt;A &amp; B&lt;/b&gt; , {}",
-                "x".repeat(80)
-            ))]
+            [goal_note(&format!("<b>A & B</b> , {}", "x".repeat(80)))]
         );
     }
 
@@ -982,8 +1008,24 @@ mod tests {
         }
     }
 
+    /// A note about the slot `title` names, of the kind that the most important line of `body` has.
     fn note(title: &str, body: &str) -> Note {
+        let has = |texts: &[&str]| texts.iter().any(|s| body.contains(s));
+        let kind = if has(&["Goal in logic", "Objectif en logique"]) {
+            Kind::Goal
+        } else if has(&[
+            "No longer stuck",
+            "N'est plus bloqué",
+            " check",
+            " vérification",
+        ]) {
+            Kind::Checks
+        } else {
+            Kind::Hint
+        };
         Note {
+            kind,
+            slot: Some(title.into()),
             title: title.into(),
             body: body.into(),
         }
@@ -1610,6 +1652,26 @@ mod tests {
             .collect()
     }
 
+    /// The goal, then the checks, then the hints.
+    #[test]
+    fn a_note_is_of_the_kind_of_its_most_important_line() {
+        let (before, after) = every_line(1);
+        for (off, kind) in [
+            (&[][..], Kind::Goal),
+            (&["goal_achievable"], Kind::Checks),
+            (&["goal_achievable", "unlocked"], Kind::Checks),
+            (&["goal_achievable", "unstuck"], Kind::Checks),
+            (&["goal_achievable", "unlocked", "unstuck"], Kind::Hint),
+        ] {
+            let mut run = run_from(&before);
+            run.types = without(off);
+            let notes = run.settle(&after);
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].kind, kind, "{off:?} off");
+            assert_eq!(notes[0].slot.as_deref(), Some("Alice"));
+        }
+    }
+
     fn all_but(off: &str) -> Vec<&'static str> {
         TYPES.into_iter().filter(|t| *t != off).collect()
     }
@@ -1836,7 +1898,14 @@ mod tests {
 
     /// `body` as the first note of a run about what came before it.
     fn since(title: &str, body: &str) -> Note {
-        note(&format!("{title} · since last time"), body)
+        let base = match title {
+            "Goal reached" => goal_note(body),
+            slot => note(slot, body),
+        };
+        Note {
+            title: format!("{title} · since last time"),
+            ..base
+        }
     }
 
     /// Your slot Alice before it connects.
@@ -2706,9 +2775,8 @@ mod tests {
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn an_items_name_is_cleaned_and_escaped() {
+    fn an_items_name_is_cleaned_and_stays_plain_text() {
         let game = GameData {
             item_name_to_id: [("<b>Rock & Roll</b>\n".to_owned(), 1)].into(),
             location_name_to_id: Default::default(),
@@ -2725,13 +2793,13 @@ mod tests {
         assert_eq!(run.settle(&named(logic([1], &[]))), []);
         assert_eq!(
             run.settle(&named(logic([1, 2], &[1]))),
-            [alices("&lt;b&gt;Rock &amp; Roll&lt;/b&gt;  → 1 new check")]
+            [alices("<b>Rock & Roll</b>  → 1 new check")]
         );
     }
 
-    #[cfg(target_os = "linux")]
+    /// The slot keeps its name as it is, to be found by it.
     #[test]
-    fn a_hints_names_are_cleaned_and_escaped_in_the_body_only() {
+    fn a_hints_names_are_cleaned_and_stay_plain_text() {
         let row = HintRow {
             item: "<i>{location}</i>\n".into(),
             ..hint("Rock & Roll")
@@ -2740,10 +2808,13 @@ mod tests {
         run.settle(&[hinted("<b>A</b>\n", &[])]);
         assert_eq!(
             run.settle(&[hinted("<b>A</b>\n", &[row])]),
-            [note(
-                "<b>A</b> ",
-                "New hint: Alice's &lt;i&gt;{location}&lt;/i&gt;  is at Rock &amp; Roll in Bob's world"
-            )]
+            [Note {
+                slot: Some("<b>A</b>\n".into()),
+                ..note(
+                    "<b>A</b> ",
+                    "New hint: Alice's <i>{location}</i>  is at Rock & Roll in Bob's world"
+                )
+            }]
         );
     }
 

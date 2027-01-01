@@ -367,11 +367,13 @@ static NEXT_RUNNER: AtomicU64 = AtomicU64::new(0);
 /// A new runner id, never 0 ("no runner"): at least the unix time in ms, so ids stay unique
 /// across app restarts too.
 fn next_runner_id() -> u64 {
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    NEXT_RUNNER.fetch_max(now, Ordering::Relaxed);
-    NEXT_RUNNER.fetch_add(1, Ordering::Relaxed) + 1
+    next_id(&NEXT_RUNNER)
+}
+
+/// An id above `last`, the last one handed out, and above the unix time in ms.
+pub(crate) fn next_id(last: &AtomicU64) -> u64 {
+    last.fetch_max(now_ms(), Ordering::Relaxed);
+    last.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// The connections of one active room.

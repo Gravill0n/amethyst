@@ -1,7 +1,8 @@
 //! Tauri glue: builds the app, holds its state and exposes the IPC commands (see `src/ipc.ts`).
 //! Command logic lives in plain functions so it is testable without Tauri.
 
-use std::collections::HashMap;
+use std::cmp::Reverse;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -12,14 +13,15 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent};
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_notification::NotificationExt;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
 use crate::ap::slot::{ChatBuffer, ChatEntry};
 use crate::archipelago::{self, HelperState, Places, Setup, SetupError};
 use crate::helper::{Why, YamlError};
+use crate::history::{self, Entry};
 use crate::last_seen;
 use crate::logic;
-use crate::notify::{Locale, Note, Notifier, RoomBaseline};
+use crate::notify::{self, Locale, Note, Notifier, RoomBaseline};
 use crate::room::{
     self, HintError, HintKind, HintNames, HintRequest, Overview, ProbeError, RoomBanner,
     RoomNotice, RoomProbe, RoomRunner, SayError, SlotDetail,
@@ -50,7 +52,7 @@ pub struct AppState {
     pub locale: Mutex<Locale>,
     /// Which types of notification are on, as in `settings.json`. Changing it wakes [`watch_notes`].
     pub notify_types: watch::Sender<NotifyTypes>,
-    /// Who may touch each room's `last_seen` file (see [`watch_notes`]).
+    /// Who may touch each room's `last_seen` file, and add to its `history` (see [`watch_notes`]).
     pub last_seen: Mutex<HashMap<RoomId, Arc<tokio::sync::Mutex<()>>>>,
 }
 
@@ -727,7 +729,7 @@ async fn delete_room(app: AppHandle, id: String) -> Result<DeleteResult, String>
 }
 
 /// [`delete_room`]'s body, on a blocking-pool thread. The runner is only dropped once the room is
-/// gone from `rooms.json`, and its `last_seen` file is removed last.
+/// gone from `rooms.json`, and its `last_seen` and `history` files are removed last.
 fn delete_now(state: &AppState, id: &str) -> Result<DeleteResult, String> {
     let mut file = state.rooms.lock().unwrap();
     let was_active = file.active.as_deref() == Some(id);
@@ -956,12 +958,31 @@ fn emit_overviews(app: AppHandle, mut changed: watch::Receiver<()>) {
     });
 }
 
-/// Shows a desktop notification for what changes in the room (see [`watch_notes`]).
+/// A notification for the page: the `note` event's payload, and what `get_notes` gives.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct RoomNote {
+    /// None when it belongs to no room.
+    pub room: Option<RoomId>,
+    #[serde(flatten)]
+    pub entry: Entry,
+}
+
+/// Tells the page what changes in the room, with a desktop notification too (see [`watch_notes`]).
 fn show_notes(app: AppHandle, room: Room, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
-        let show = |note: Note| {
-            let toast = app.notification().builder();
-            if let Err(e) = toast.title(note.title).body(note.body).show() {
+        let id = room.id.clone();
+        let show = |entry: Entry| {
+            let toast = (app.notification().builder())
+                .title(&entry.title)
+                .body(notify::escape_body(&entry.body));
+            let note = RoomNote {
+                room: Some(id.clone()),
+                entry,
+            };
+            if let Err(e) = app.emit("note", note) {
+                eprintln!("could not emit a notification: {e}");
+            }
+            if let Err(e) = toast.show() {
                 eprintln!("could not show a notification: {e}");
             }
         };
@@ -975,17 +996,18 @@ const NOTES_EVERY: Duration = Duration::from_millis(500);
 /// Least time between two saves of changes that can wait (see [`watch_notes`]).
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 
-/// `show`s the notes of the runner behind `changed`, compared with what the last run of `room`
-/// reported. Ends once that runner is gone or is no longer the current one, so its baseline is never
-/// compared with another room.
+/// Keeps in the room's history, then `show`s, the notes of the runner behind `changed`, compared with
+/// what the last run of `room` reported. Ends once that runner is gone or is no longer the current
+/// one, so its baseline is never compared with another room.
 ///
-/// It is the only one to touch the room's file from before it reads it until its last save is done.
-/// So the next runner's watcher reads everything this one reported, and is never overwritten by it.
+/// It is the only one to touch the room's `last_seen` file from before it reads it until its last
+/// save is done. So the next runner's watcher reads everything this one reported, and is never
+/// overwritten by it. The same goes for adding to the history, so that [`forget_room`] comes last.
 async fn watch_notes(
     state: &AppState,
     room: Arc<Room>,
     changed: watch::Receiver<()>,
-    show: impl Fn(Note),
+    show: impl Fn(Entry),
 ) {
     let turn = last_seen_turn(state, &room.id);
     let _turn = turn.lock().await;
@@ -996,11 +1018,40 @@ async fn watch_notes(
     let notifier = Notifier::new(saved.unwrap_or_default());
     let on_disk = Arc::new(notifier.baseline());
     let (save, to_save) = watch::channel(on_disk.clone());
-    // Side by side, so that a slow disk delays no note.
+    let (keep, to_keep) = mpsc::unbounded_channel();
+    let keep = move |note| {
+        // Its receiver lives as long as the join below.
+        let _ = keep.send(note);
+    };
+    // Side by side, so that a slow disk doesn't hold back the notifier's clock.
     tokio::join!(
-        feed_notifier(state, changed, show, notifier, save),
-        save_last_seen(&state.config_dir, room, on_disk, to_save),
+        feed_notifier(state, changed, keep, notifier, save),
+        keep_notes(&state.config_dir, &room.id, to_keep, show),
+        save_last_seen(&state.config_dir, room.clone(), on_disk, to_save),
     );
+}
+
+/// Adds each of `notes` to the history of room `id`, then `show`s it: once the page has it, it can
+/// be marked as read. Ends with the last note of its sender. One that can't be saved is logged and
+/// shown.
+async fn keep_notes(
+    config_dir: &Path,
+    id: &str,
+    mut notes: mpsc::UnboundedReceiver<Note>,
+    show: impl Fn(Entry),
+) {
+    while let Some(note) = notes.recv().await {
+        let entry = Entry::from(note);
+        let add = {
+            let (dir, id, entry) = (config_dir.to_owned(), id.to_owned(), entry.clone());
+            move || history::add(&dir, &id, entry)
+        };
+        let added = tokio::task::spawn_blocking(add).await;
+        if let Err(e) = added.unwrap_or_else(|e| Err(e.into())) {
+            eprintln!("could not keep a notification of room {id}: {e}");
+        }
+        show(entry);
+    }
 }
 
 /// The lock on what is saved of room `id`. Entries stay: they are few and small, and a new one
@@ -1098,16 +1149,39 @@ async fn save_last_seen(
     }
 }
 
-/// Removes what was saved of room `id`, once its runner is dropped: this waits for the last save of
-/// its watcher.
+/// Removes what was saved of room `id` and its history, once its runner is dropped: this waits for
+/// the last save of its watcher.
 async fn forget_room(state: &AppState, id: &str) {
     let turn = last_seen_turn(state, id);
     let _turn = turn.lock().await;
     let (dir, room) = (state.config_dir.clone(), id.to_owned());
-    let removed = tokio::task::spawn_blocking(move || last_seen::remove(&dir, &room)).await;
+    let remove = move || {
+        let removed = last_seen::remove(&dir, &room);
+        history::remove(&dir, &room).and(removed)
+    };
+    let removed = tokio::task::spawn_blocking(remove).await;
     if let Err(e) = removed.unwrap_or_else(|e| Err(e.into())) {
         eprintln!("could not remove what room {id} last reported: {e}");
     }
+}
+
+/// The notifications of the active room, if any, and those that belong to no room, newest first. A
+/// file that can't be read is logged and gives none.
+pub fn notes(state: &AppState) -> Vec<RoomNote> {
+    let active = state.rooms.lock().unwrap().active.clone();
+    let mut notes = Vec::new();
+    for room in active.map(Some).into_iter().chain([None]) {
+        let id = room.as_deref().unwrap_or_default();
+        match history::load(&state.config_dir, id) {
+            Ok(entries) => notes.extend(entries.into_iter().map(|entry| RoomNote {
+                room: room.clone(),
+                entry,
+            })),
+            Err(e) => eprintln!("could not read the notifications of room {id:?}: {e}"),
+        }
+    }
+    notes.sort_by_key(|n| Reverse(n.entry.id));
+    notes
 }
 
 /// The `chat` event's payload: `runner` is [`Overview::runner`], whose ids `lines` follow.
@@ -1218,6 +1292,24 @@ async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
 async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
     blocking(app, move |_, state| {
         say(state.runner.lock().unwrap().as_ref(), &text)
+    })
+    .await
+}
+
+/// See [`notes`]. New ones come as `note` events.
+#[tauri::command]
+async fn get_notes(app: AppHandle) -> Vec<RoomNote> {
+    blocking(app, |_, state| notes(state)).await
+}
+
+/// Marks these notifications as read, whichever room they belong to.
+#[tauri::command]
+async fn read_notes(app: AppHandle, ids: HashSet<u64>) -> Result<(), String> {
+    blocking(app, move |_, state| {
+        history::mark_read(&state.config_dir, &ids).map_err(|e| {
+            eprintln!("could not mark notifications as read: {e}");
+            "could not save the notifications".to_owned()
+        })
     })
     .await
 }
@@ -1363,6 +1455,8 @@ pub fn run() {
             set_slot_muted,
             get_chat,
             send_chat,
+            get_notes,
+            read_notes,
             get_hint_names,
             request_hint,
             resolve_room_page,
@@ -1807,7 +1901,7 @@ mod tests {
         let watcher = {
             let (state, shown, wakes) = (state.clone(), shown.clone(), wakes.clone());
             tokio::spawn(async move {
-                let show = |n: Note| shown.lock().unwrap().push(n.body);
+                let show = |n: Entry| shown.lock().unwrap().push(n.body);
                 let mut watch = std::pin::pin!(watch_notes(&state, room.into(), changed, show));
                 std::future::poll_fn(|cx| {
                     wakes.fetch_add(1, Ordering::Relaxed);
@@ -1973,7 +2067,7 @@ mod tests {
             *self.state.runner.lock().unwrap() = Some(runner);
             let (toasts, room) = (self.clone(), Arc::new(room.clone()));
             tokio::spawn(async move {
-                let show = |n: Note| toasts.shown.lock().unwrap().push((n.title, n.body));
+                let show = |n: Entry| toasts.shown.lock().unwrap().push((n.title, n.body));
                 watch_notes(&toasts.state, room, changed, show).await
             })
         }
@@ -2053,7 +2147,7 @@ mod tests {
         toasts.start(&room, &[("P2", 20), ("P3", 20)], &[]).abort();
         let changed = (toasts.state.runner.lock().unwrap().as_ref().unwrap()).subscribe();
         let next = Mutex::new(None);
-        let show = |n: Note| {
+        let show = |n: Entry| {
             toasts.shown.lock().unwrap().push((n.title, n.body));
             // P3 reaches its goal too, before the old runner is gone: it is the next one's news.
             toasts.set_goal("P3", 30);
@@ -2196,6 +2290,148 @@ mod tests {
         toasts.start(&room, &[("P2", 30)], &[]);
         secs(60).await;
         assert_eq!(toasts.take(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn notes_are_kept_with_their_room_and_read_state_across_restarts() {
+        let dir = temp_dir("history");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let saved = RoomsFile {
+            active: Some("r1".into()),
+            rooms: vec![room.clone()],
+            ..Default::default()
+        };
+        rooms::save(&rooms_path(&dir), &saved).unwrap();
+        let of_no_room = Entry::from(Note {
+            kind: notify::Kind::Keyring,
+            slot: None,
+            title: "No room".into(),
+            body: String::new(),
+        });
+        history::add(&dir, "", of_no_room).unwrap();
+        history::add(
+            &dir,
+            "r2",
+            Entry::from(Note {
+                kind: notify::Kind::Goal,
+                slot: None,
+                title: "Another room".into(),
+                body: String::new(),
+            }),
+        )
+        .unwrap();
+
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20)], &["Cave"]);
+        secs(5).await;
+        {
+            let runner = toasts.state.runner.lock().unwrap();
+            set_hints(runner.as_ref().unwrap(), "P1", &["Cave", "Lake"]);
+        }
+        secs(5).await;
+        toasts.set_goal("P2", 30);
+        secs(5).await;
+        let shown = toasts.take();
+        assert_eq!(shown.len(), 2);
+        let hint = notes(&toasts.state)[1].entry.id;
+        history::mark_read(&dir, &[hint].into()).unwrap();
+
+        let state = app_state(&dir);
+        let got = serde_json::to_value(notes(&state)).unwrap();
+        let of = |i: usize, key: &str| got[i][key].clone();
+        assert_eq!(
+            got,
+            serde_json::json!([
+                {"room": "r1", "id": of(0, "id"), "time": of(0, "time"), "kind": "goal",
+                    "slot": null, "title": shown[1].0, "body": shown[1].1, "read": false},
+                {"room": "r1", "id": hint, "time": of(1, "time"), "kind": "hint",
+                    "slot": "P1", "title": shown[0].0, "body": shown[0].1, "read": true},
+                {"room": null, "id": of(2, "id"), "time": of(2, "time"), "kind": "keyring",
+                    "slot": null, "title": "No room", "body": "", "read": false},
+            ])
+        );
+        state.rooms.lock().unwrap().active = None;
+        let titles: Vec<_> = (notes(&state).into_iter().map(|n| n.entry.title)).collect();
+        assert_eq!(titles, ["No room"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn what_is_silenced_leaves_no_entry() {
+        let dir = temp_dir("history-silenced");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let toasts = Toasts::new(&dir);
+        set_types(&toasts.state, NO_GOALS).unwrap();
+        toasts.start(&room, &[("P2", 20)], &["Cave"]);
+        secs(5).await;
+        {
+            let runner = toasts.state.runner.lock().unwrap();
+            let runner = runner.as_ref().unwrap();
+            runner.set_muted("P1", true);
+            set_hints(runner, "P1", &["Cave", "Lake"]);
+        }
+        toasts.set_goal("P2", 30);
+        secs(60).await;
+        assert_eq!(toasts.take(), []);
+        assert!(!dir.join("history").exists());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_note_that_cannot_be_kept_still_shows() {
+        let dir = temp_dir("history-failing");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("history"), "in the way of the folder").unwrap();
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let toasts = Toasts::new(&dir);
+        toasts.start(&room, &[("P2", 20)], &[]);
+        secs(5).await;
+        toasts.set_goal("P2", 30);
+        secs(5).await;
+        assert_eq!(toasts.take(), [toast("Goal reached", "P2")]);
+    }
+
+    /// Even one whose last note is still to be written when the room goes.
+    #[tokio::test(start_paused = true)]
+    async fn a_deleted_rooms_history_does_not_come_back() {
+        let dir = temp_dir("history-delete");
+        let room = room::tests::room("ws://127.0.0.1:1", &["P1"]);
+        let file = dir.join("history/r1.json");
+        let toasts = Toasts::new(&dir);
+        let turn = last_seen_turn(&toasts.state, "r1");
+        let (keep, to_keep) = mpsc::unbounded_channel();
+        let note = |title: &str| Note {
+            kind: notify::Kind::Goal,
+            slot: None,
+            title: title.into(),
+            body: String::new(),
+        };
+        history::add(&dir, "r1", note("kept").into()).unwrap();
+        history::add(&dir, "", note("of no room").into()).unwrap();
+        assert!(file.exists());
+        // As `watch_notes` does, with the note still on its way.
+        let held = turn.clone().lock_owned().await;
+        let writes = async {
+            secs(1).await;
+            keep.send(note("last")).unwrap();
+            drop(keep);
+            keep_notes(&dir, "r1", to_keep, |_| ()).await;
+            assert!(file.exists());
+            drop(held);
+        };
+        tokio::join!(forget_room(&toasts.state, "r1"), writes);
+        assert!(!file.exists());
+        let left = history::load(&dir, "").unwrap();
+        assert_eq!(left[0].title, "of no room");
+
+        // The whole way, with the room's own watcher.
+        toasts.start(&room, &[("P2", 20)], &[]);
+        secs(5).await;
+        toasts.set_goal("P2", 30);
+        secs(5).await;
+        assert!(file.exists());
+        drop(toasts.state.runner.lock().unwrap().take());
+        forget_room(&toasts.state, "r1").await;
+        secs(60).await;
+        assert!(!file.exists());
     }
 
     #[tokio::test(start_paused = true)]
