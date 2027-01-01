@@ -19,6 +19,11 @@ import { TopBar } from "./TopBar.tsx";
 export function Shell() {
 	const o = useOverview();
 	const adding = useMatch({ from: "/rooms/new", shouldThrow: false });
+	const open = useMatch({
+		from: "/room/$id/slot/$slot",
+		shouldThrow: false,
+		select: (match) => match.params,
+	});
 	const router = useRouter();
 	const page = useRef<HTMLDivElement>(null);
 
@@ -43,6 +48,11 @@ export function Shell() {
 
 	// Not `display: none`, which would lose the scroll positions.
 	const side = adding ? "invisible absolute inset-y-0 flex" : "flex shrink-0";
+	// Not another player's, nor one of a room that isn't connected.
+	const game =
+		o?.room_id === open?.id
+			? o?.slots.find((s) => s.mine && s.name === open?.slot)
+			: undefined;
 	return (
 		<div
 			data-scroll-restoration-id="shell"
@@ -71,7 +81,7 @@ export function Shell() {
 			{o && (
 				<div className={side}>
 					{/* Another room starts over: a message half typed for this one isn't for that one. */}
-					<ChatPanel key={o.room_id} overview={o} />
+					<ChatPanel key={o.room_id} overview={o} game={game?.name ?? null} />
 				</div>
 			)}
 			<JumpDialog

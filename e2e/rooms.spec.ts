@@ -238,7 +238,7 @@ test("going back to a disconnected room offers Connect and connects nothing", as
 	// Connecting stays on the page, and brings its data back.
 	await page.getByRole("button", { name: "Connect" }).click();
 	await expect(
-		page.getByRole("heading", { name: "Gravi_Emerald" }),
+		page.getByRole("heading", { name: "Gravi_Emerald", exact: true }),
 	).toBeVisible();
 	await expect(page.getByText("Acro Bike (useful)")).toBeVisible();
 	await expect(page).toHaveURL(/\/slot\/Gravi_Emerald$/);
@@ -270,7 +270,7 @@ test("going back to a replaced room keeps the new one connected", async ({
 		page.getByRole("heading", { name: "This room isn't connected" }),
 	).toBeVisible();
 	await expect(
-		page.getByRole("heading", { name: "Gravi_Emerald" }),
+		page.getByRole("heading", { name: "Gravi_Emerald", exact: true }),
 	).toHaveCount(0);
 	expect(await connected(page)).toEqual(["room-2"]);
 });

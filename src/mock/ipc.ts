@@ -633,7 +633,7 @@ export function createMock(
 	function addChat(line: ChatLine, asker: string | null = null) {
 		const slots = concerned(line, activeRoom()?.my_slots ?? [], asker);
 		s.chat.push({ id: s.chatNextId++, time: Date.now(), line, slots });
-		if (s.chat.length > 500) s.chat.shift();
+		if (s.chat.length > 2000) s.chat.shift();
 	}
 
 	/** The state of a slot that never connected, else undefined. */

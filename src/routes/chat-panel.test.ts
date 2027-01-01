@@ -4,6 +4,7 @@ import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { ChatEntry } from "../ipc.ts";
 import { createMock } from "../mock/ipc.ts";
 import {
+	chatLines,
 	checkSay,
 	followChat,
 	itemKind,
@@ -24,16 +25,44 @@ const entry = (id: number, text = `line ${id}`): ChatEntry => ({
 	slots: [],
 });
 
-test("merge dedupes by id, keeps id order, caps at the newest 500", () => {
+test("merge dedupes by id, keeps id order, caps at the newest 2,000", () => {
 	const merged = mergeChat([entry(1), entry(2)], [entry(2, "again"), entry(0)]);
 	expect(merged.map((e) => e.id)).toEqual([0, 1, 2]);
 	expect(merged[2].line.parts[0].text).toBe("again");
 	const many = mergeChat(
 		[],
-		Array.from({ length: 600 }, (_, i) => entry(i)),
+		Array.from({ length: 2100 }, (_, i) => entry(i)),
 	);
-	expect(many).toHaveLength(500);
+	expect(many).toHaveLength(2000);
 	expect(many[0].id).toBe(100);
+});
+
+test("a game's chat has its own lines and the players' messages, the newest 500", () => {
+	const line = (id: number, kind: string, slots: string[] = []) => ({
+		...entry(id),
+		line: { kind, parts: [] },
+		slots,
+	});
+	const room = [
+		line(0, "Join"),
+		line(1, "ItemSend", ["A", "B"]),
+		line(2, "ItemSend", ["B"]),
+		line(3, "Chat"),
+		line(4, "CommandResult", ["B"]),
+		line(5, "ServerChat"),
+		line(6, "ItemSend"),
+	];
+	expect(chatLines(room, "A").map((e) => e.id)).toEqual([1, 3, 5]);
+	expect(chatLines(room, null)).toEqual(room);
+
+	// Counted after the filter: the others' 1,500 items don't push A's line out.
+	const release = Array.from({ length: 1500 }, (_, i) =>
+		line(10 + i, "ItemSend", ["B"]),
+	);
+	expect(chatLines([...room, ...release], "A")).toHaveLength(3);
+	expect(chatLines([...room, ...release], "B").map((e) => e.id)).toEqual(
+		release.slice(-500).map((e) => e.id),
+	);
 });
 
 test("item flags: progression > useful > trap > filler", () => {
