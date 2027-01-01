@@ -133,12 +133,36 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 		},
 	],
 	shortcuts: [`/room/room-1?${MOCK}`, (page) => page.keyboard.press("?")],
+	notifications: [
+		`/room/room-1?${MOCK}&mockNotes=6&mockReadNotesError=1`,
+		async (page) => {
+			await page.keyboard.press("Alt+n");
+			// The first is "Mark all as read".
+			await page.getByRole("dialog").getByRole("button").first().click();
+			await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+		},
+	],
+	"notifications, none": [
+		`/room/room-1?${MOCK}`,
+		(page) => page.keyboard.press("Alt+n"),
+	],
+	"pop-ups": [`${SLOT}?${MOCK}`, popUps],
 	"hint form": [`${SLOT}?${MOCK}`, (page) => page.keyboard.press("Alt+r")],
 	"delete a room": [
 		`/room/room-1/edit?${MOCK}`,
 		(page) => page.locator("main form button").last().click(),
 	],
 };
+
+async function popUps(page: Page, title = "Gravi_Emerald") {
+	await page.evaluate(async (title) => {
+		const { __mockNote } = window as unknown as {
+			__mockNote: (n: object) => Promise<unknown>;
+		};
+		for (let i = 0; i < 3; i++) await __mockNote({ title });
+	}, title);
+	await expect(page.locator("[data-pop-ups] button")).toHaveCount(3);
+}
 
 async function addRoom(page: Page, slot?: string) {
 	await findPlayers(page, slot);
@@ -162,6 +186,11 @@ const LONG_SCREENS: typeof SCREENS = {
 	],
 	"room added": [`/rooms/new?${LONG}`, (page) => addRoom(page, LONG_NAME)],
 	"go to anything": [`/room/room-1?${LONG}`, SCREENS["go to anything"][1]],
+	notifications: [
+		`/room/room-1?${LONG}&mockNotes=200&mockReadNotesError=1`,
+		SCREENS.notifications[1],
+	],
+	"pop-ups": [`${LONG_SLOT}?${LONG}`, (page) => popUps(page, LONG_NAME)],
 	"hint form": [`${LONG_SLOT}?${LONG}`, SCREENS["hint form"][1]],
 	"delete a room": [`/room/room-1/edit?${LONG}`, SCREENS["delete a room"][1]],
 };
@@ -198,13 +227,16 @@ test.describe("every page and dialog", () => {
 					(l) => localStorage.setItem("PARAGLIDE_LOCALE", l),
 					locale,
 				);
-				// "Reconnecting in 5 s" stays the same between two sizes.
-				await page.clock.setFixedTime("2026-01-01T12:00:00");
+				// "Reconnecting in 5 s" stays the same between two sizes, and no pop-up goes.
+				await page.clock.install({ time: "2026-01-01T12:00:00" });
+				await page.clock.pauseAt("2026-01-01T12:00:01");
 				await page.goto(url);
 				await expect(page.getByRole("main")).toBeVisible();
 				await open?.(page);
 				await expect(page.locator("dialog[open]")).toHaveCount(
-					/^(go to|shortcuts|hint form|delete)/.test(name) ? 1 : 0,
+					/^(go to|shortcuts|notifications|hint form|delete)/.test(name)
+						? 1
+						: 0,
 				);
 				await expect(page.locator("body")).toHaveCSS(
 					"background-color",

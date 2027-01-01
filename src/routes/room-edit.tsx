@@ -4,14 +4,8 @@ import {
 	useNavigate,
 	useRouter,
 } from "@tanstack/react-router";
-import { ChevronRight, TriangleAlert } from "lucide-react";
-import {
-	type FormEvent,
-	useDeferredValue,
-	useEffect,
-	useRef,
-	useState,
-} from "react";
+import { ChevronRight } from "lucide-react";
+import { type FormEvent, useDeferredValue, useState } from "react";
 import {
 	type PasswordChange,
 	type ProbeSlot,
@@ -21,7 +15,7 @@ import {
 	updateRoom,
 } from "../ipc.ts";
 import { fold } from "../jump.ts";
-import { focusAfter, leaveAfter, useLeft } from "../leave.ts";
+import { leaveAfter, useLeft } from "../leave.ts";
 import { loadOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader } from "../ui.tsx";
@@ -86,11 +80,6 @@ function EditForm({ room }: { room: RoomEdit }) {
 	const [refreshing, setRefreshing] = useState(false);
 	const [refreshErr, setRefreshErr] = useState<string | null>(null);
 	const [deleting, setDeleting] = useState<RoomEdit | null>(null);
-	/** Saved or deleted, but its password is still in the keyring; then where to go. */
-	const [warning, setWarning] = useState<{
-		text: string;
-		leave: () => unknown;
-	} | null>(null);
 	const page = useRoomPage(server, setServer, room.server);
 	const busy = !!pending || refreshing;
 
@@ -203,8 +192,6 @@ function EditForm({ room }: { room: RoomEdit }) {
 			await loadOverview().catch((e) => console.warn("overview failed", e));
 			// The list of rooms may be the page now.
 			if (left()) await router.invalidate();
-			else if (res.value.keyring_unavailable)
-				setWarning({ text: m.edit_keyring_warning(), leave: back });
 			else await leaveAfter(back);
 		} catch {
 			setErrors({ form: m.setup_error_unexpected() });
@@ -212,8 +199,6 @@ function EditForm({ room }: { room: RoomEdit }) {
 			if (!saved) setPending(null);
 		}
 	}
-
-	if (warning) return <Warning name={room.name} {...warning} />;
 
 	const none = mine.size === 0;
 	return (
@@ -345,36 +330,12 @@ function EditForm({ room }: { room: RoomEdit }) {
 			<DeleteRoom
 				room={deleting}
 				onClose={() => setDeleting(null)}
-				onDeleted={(text, left) => {
-					const leave = () => navigate({ to: "/" });
+				onDeleted={(left) => {
 					// The list of rooms may be the page now.
 					if (left) router.invalidate();
-					else if (text) setWarning({ text, leave });
-					else leaveAfter(leave);
+					else leaveAfter(() => navigate({ to: "/" }));
 				}}
 			/>
-		</main>
-	);
-}
-
-/** What went wrong with the keyring after the room was saved or deleted. */
-function Warning(props: { name: string; text: string; leave: () => unknown }) {
-	const page = useRef<HTMLElement>(null);
-	// Not the button: a second Enter would close it unread.
-	useEffect(() => focusAfter(page.current), []);
-	return (
-		<main ref={page} tabIndex={-1} className={`${main} outline-none`}>
-			<PageHeader title={props.name} />
-			<p
-				role="alert"
-				className="flex items-center gap-2 rounded border border-warn bg-panel p-3"
-			>
-				<TriangleAlert aria-hidden size={16} className="shrink-0" />
-				{props.text}
-			</p>
-			<button type="button" onClick={props.leave} className={primary}>
-				{m.edit_done()}
-			</button>
 		</main>
 	);
 }

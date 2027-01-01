@@ -1,10 +1,10 @@
 //! Desktop notifications: which ones a change calls for, and their text, from the same
-//! `messages/{en,fr}.json` as the UI. No Tauri here: `app.rs` shows the [`Note`]s.
+//! `messages/{en,fr}.json` as the UI. No Tauri here: `app.rs` keeps and shows the [`Note`]s.
 //!
 //! Player, item and location names come from the AP server and notification servers may render
 //! markup, so the order matters: each value is cleaned and capped, then placeholders are filled in
-//! one pass, then the finished body (not the title, which is plain text) goes through
-//! [`escape_body`].
+//! one pass. A [`Note`] is plain text: only for a desktop notification does its finished body (not
+//! the title, which is never markup) go through [`escape_body`].
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
@@ -22,7 +22,7 @@ use crate::settings::NotifyTypes;
 /// A remote name longer than this is cut.
 const VALUE_MAX_CHARS: usize = 80;
 
-/// Players a "Goal reached" note names before it ends in "…".
+/// Players a note about several goals names before it ends in "…".
 const GOAL_NAMES: usize = 10;
 
 /// A slot (or the goals) is reported once nothing about it changed for this long…
@@ -52,9 +52,25 @@ pub enum Locale {
     Fr,
 }
 
-/// One desktop notification, ready to show: `body` already went through [`escape_body`].
+/// What a notification is about, for its icon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// New checks, or a slot no longer stuck.
+    Checks,
+    Hint,
+    /// A goal reached or in logic.
+    Goal,
+    /// A password left in the keyring.
+    Keyring,
+}
+
+/// One notification, as plain text.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Note {
+    pub kind: Kind,
+    /// The slot of yours it is about. None when it is about no single one, as for goals reached.
+    pub slot: Option<String>,
     pub title: String,
     pub body: String,
 }
@@ -433,8 +449,8 @@ impl Notifier {
             (Some(base), Some(pending)) => logic_lines(locale, on, v, &base.state, pending),
             _ => Vec::new(),
         };
-        let hint_line =
-            hint_line(locale, slot.hints.as_deref(), v.hints.as_deref()).filter(|_| on.hint);
+        let hint_line = hint_line(locale, &v.name, slot.hints.as_deref(), v.hints.as_deref())
+            .filter(|_| on.hint);
 
         let hint_overdue = overdue(&mut slot.hint_since, now, hint_line.is_some());
         let logic_overdue = overdue(&mut slot.logic_since, now, !logic_lines.is_empty());
@@ -476,6 +492,14 @@ impl Notifier {
             slot.logic_saved = false;
             slot.logic_since = None;
         }
+        // That of the most important line: the goal, then the checks, then the hints.
+        let kind = if lines.contains(&text(locale, "notify_goal_in_logic", &[])) {
+            Kind::Goal
+        } else if !lines.is_empty() {
+            Kind::Checks
+        } else {
+            Kind::Hint
+        };
         match (&mut slot.logic, current) {
             (Some(Base { epoch, state, .. }), Some(l)) if *epoch == Some(l.epoch) => {
                 if !on.unlocked {
@@ -516,9 +540,18 @@ impl Notifier {
             return None;
         }
         slot.noted_at = Some(now);
+        let mut heading = clean(&v.name);
+        if lines[0] == unstuck_text(locale, v) {
+            heading = lines.remove(0);
+        }
+        if lines.is_empty() {
+            lines.push(clean(&v.game));
+        }
         Some(Note {
-            title: title(locale, &v.name, since),
-            body: escape_body(&lines.join("\n")),
+            kind,
+            slot: Some(v.name.clone()),
+            title: title(locale, heading, since),
+            body: lines.join("\n"),
         })
     }
 
@@ -563,11 +596,24 @@ impl Notifier {
         if !self.goal_window.due(now, count > 0, count > before) {
             return None;
         }
-        let mut names: Vec<_> = self.reached.iter().map(|n| clean(n)).collect();
-        if count > GOAL_NAMES {
-            names.truncate(GOAL_NAMES);
-            names.push("…".to_owned());
-        }
+        let (heading, body) = if let [name] = &self.reached[..] {
+            let game = views.iter().find(|v| v.name == *name).map(|v| &*v.game);
+            (
+                text(locale, "notify_goal_reached_one", &[("name", name)]),
+                clean(game.unwrap_or_default()),
+            )
+        } else {
+            let mut names: Vec<_> = self.reached.iter().map(|n| clean(n)).collect();
+            if count > GOAL_NAMES {
+                names.truncate(GOAL_NAMES);
+                names.push("…".to_owned());
+            }
+            let count = count.to_string();
+            (
+                text(locale, "notify_goal_reached_many", &[("count", &count)]),
+                names.join(", "),
+            )
+        };
         let since = self.reached.iter().any(|n| self.goals_saved.contains(n));
         if since {
             self.goals_saved.clear();
@@ -577,22 +623,31 @@ impl Notifier {
         }
         self.urgent = true;
         Some(Note {
-            title: title(locale, &text(locale, "notify_goal_reached", &[]), since),
-            body: escape_body(&names.join(", ")),
+            kind: Kind::Goal,
+            slot: None,
+            title: title(locale, heading, since),
+            body,
         })
     }
 }
 
-/// `title` cleaned, marked when the note is about what came before this run.
-fn title(locale: Locale, title: &str, since: bool) -> String {
+/// `title`, marked when the note is about what came before this run. Appended, since [`fill`] would
+/// cut a whole sentence as it cuts a name.
+fn title(locale: Locale, title: String, since: bool) -> String {
     if since {
-        text(locale, "notify_since_last_time", &[("title", title)])
+        let mark = text(locale, "notify_since_last_time", &[]);
+        format!("{title} · {mark}")
     } else {
-        clean(title)
+        title
     }
 }
 
-/// The lines of the types `on` about what `now` has that `before` had not: "No longer stuck", then
+/// The first of [`logic_lines`] when the slot is no longer stuck, then the title of its note.
+fn unstuck_text(locale: Locale, view: &SlotView) -> String {
+    text(locale, "notify_unstuck", &[("name", &view.name)])
+}
+
+/// The lines of the types `on` about what `now` has that `before` had not: [`unstuck_text`], then
 /// the goal, then the new checks. None when the server lost progress in between, or when the logic
 /// comes from other versions or another YAML.
 fn logic_lines(
@@ -610,7 +665,7 @@ fn logic_lines(
         return lines;
     }
     if on.unstuck && before.stuck && !now.in_logic.is_empty() {
-        lines.push(text(locale, "notify_unstuck", &[]));
+        lines.push(unstuck_text(locale, view));
     }
     if on.goal_achievable
         && before.goal == Some(false)
@@ -639,16 +694,19 @@ fn logic_lines(
                     &[("count", &items.len().to_string())],
                 )
             };
-            format!("{cause} → {checks}")
+            let args = [("cause", &*cause), ("checks", &*checks)];
+            text(locale, "notify_opened", &args)
         }
     });
     lines
 }
 
 /// The line about the unfound hints of `now` that are not in `before`: None without one, or
-/// without a list to compare.
+/// without a list to compare. One hint is told from the side of `slot`, whose hints they are, and
+/// has its location only when the item is in its world.
 fn hint_line(
     locale: Locale,
+    slot: &str,
     before: Option<&Vec<HintRow>>,
     now: Option<&Vec<HintRow>>,
 ) -> Option<String> {
@@ -661,7 +719,13 @@ fn hint_line(
         [] => None,
         [h] => Some(text(
             locale,
-            "notify_hint_one",
+            match (h.receiving == slot, h.finding == slot) {
+                (true, false) => "notify_hint_one",
+                (true, true) => "notify_hint_own",
+                (false, true) => "notify_hint_from_you",
+                // For an item-link group the slot is in.
+                (false, false) => "notify_hint_group",
+            },
             &[
                 ("receiving", &h.receiving),
                 ("item", &h.item),
@@ -674,6 +738,22 @@ fn hint_line(
             "notify_hint_many",
             &[("count", &new.len().to_string())],
         )),
+    }
+}
+
+/// The note about the password of `room`, still in the keyring after the room was `deleted`, or else
+/// edited to have none.
+pub fn password_left(locale: Locale, room: &str, deleted: bool) -> Note {
+    let key = if deleted {
+        "notify_password_left_deleted"
+    } else {
+        "notify_password_left_cleared"
+    };
+    Note {
+        kind: Kind::Keyring,
+        slot: None,
+        title: clean(room),
+        body: text(locale, key, &[]),
     }
 }
 
@@ -776,6 +856,7 @@ mod tests {
             .enumerate()
             .map(|(i, (name, goal_status))| SlotView {
                 name: (*name).to_owned(),
+                game: format!("{name}'s game"),
                 mine: i == 0,
                 muted: false,
                 goal_status: *goal_status,
@@ -786,10 +867,21 @@ mod tests {
             .collect()
     }
 
-    fn goal_note(body: &str) -> Note {
+    /// The note about the goal of `name`, one of [`views`].
+    fn goal_note(name: &str) -> Note {
         Note {
-            title: "Goal reached".into(),
-            body: body.into(),
+            kind: Kind::Goal,
+            slot: None,
+            title: format!("{name} reached their goal"),
+            body: format!("{name}'s game"),
+        }
+    }
+
+    fn goal_notes(count: usize, names: &str) -> Note {
+        Note {
+            title: format!("{count} players reached their goals"),
+            body: names.into(),
+            ..goal_note("")
         }
     }
 
@@ -865,10 +957,34 @@ mod tests {
         assert_eq!(
             notes,
             [Note {
-                title: "Objectif atteint".into(),
-                body: "Alice, Bob".into(),
+                title: "2 objectifs atteints".into(),
+                ..goal_notes(2, "Alice, Bob")
             }]
         );
+    }
+
+    #[test]
+    fn one_goal_reached_names_the_player_and_the_game() {
+        for (locale, title) in [
+            (Locale::En, "<b>Bob</b>  reached their goal"),
+            (Locale::Fr, "<b>Bob</b>  a atteint son objectif"),
+        ] {
+            let goals = |status| {
+                let mut v = views(&[("Alice", Some(20)), ("<b>Bob</b>\n", Some(status))]);
+                v[1].game = "Rock & Roll\n".into();
+                v
+            };
+            let mut run = Run::new(locale);
+            run.settle(&goals(20));
+            assert_eq!(
+                run.settle(&goals(30)),
+                [Note {
+                    title: title.into(),
+                    body: "Rock & Roll ".into(),
+                    ..goal_note("")
+                }]
+            );
+        }
     }
 
     #[test]
@@ -881,7 +997,7 @@ mod tests {
         assert_eq!(run.after(1900, &goals(30, 30, 20)), []);
         assert_eq!(
             run.after(100, &goals(30, 30, 20)),
-            [goal_note("Bob, Alice")]
+            [goal_notes(2, "Bob, Alice")]
         );
         run.now += MIN_GAP;
         assert_eq!(run.settle(&goals(30, 30, 30)), [goal_note("Cleo")]);
@@ -919,18 +1035,14 @@ mod tests {
         assert_eq!(goal(Some(30)), [], "the same goal read again");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn player_names_are_cleaned_and_escaped_in_the_body() {
+    fn player_names_are_cleaned_and_stay_plain_text() {
         let (a, b) = ("<b>A & B</b>\n", "x".repeat(500));
         let mut run = Run::new(Locale::En);
         run.settle(&views(&[(a, Some(20)), (&b, Some(20))]));
         assert_eq!(
             run.settle(&views(&[(a, Some(30)), (&b, Some(30))])),
-            [goal_note(&format!(
-                "&lt;b&gt;A &amp; B&lt;/b&gt; , {}",
-                "x".repeat(80)
-            ))]
+            [goal_notes(2, &format!("<b>A & B</b> , {}", "x".repeat(80)))]
         );
     }
 
@@ -951,7 +1063,7 @@ mod tests {
         ] {
             let mut run = Run::new(Locale::En);
             run.settle(&all(count, Some(20)));
-            assert_eq!(run.settle(&all(count, Some(30))), [goal_note(body)]);
+            assert_eq!(run.settle(&all(count, Some(30))), [goal_notes(count, body)]);
         }
     }
 
@@ -973,6 +1085,7 @@ mod tests {
     fn hinted(name: &str, hints: &[HintRow]) -> SlotView {
         SlotView {
             name: name.into(),
+            game: "Game".into(),
             mine: true,
             muted: false,
             goal_status: Some(20),
@@ -982,8 +1095,19 @@ mod tests {
         }
     }
 
+    /// A note about the slot `title` names, of the kind that the most important line of `body` has.
     fn note(title: &str, body: &str) -> Note {
+        let has = |texts: &[&str]| texts.iter().any(|s| body.contains(s));
+        let kind = if has(&["Your goal is in logic", "Votre objectif est en logique"]) {
+            Kind::Goal
+        } else if has(&[" check", " vérification"]) {
+            Kind::Checks
+        } else {
+            Kind::Hint
+        };
         Note {
+            kind,
+            slot: Some(title.into()),
             title: title.into(),
             body: body.into(),
         }
@@ -992,20 +1116,57 @@ mod tests {
     #[test]
     fn one_new_hint_is_spelled_out() {
         for (locale, body) in [
-            (
-                Locale::En,
-                "New hint: Alice's Potion is at Cave in Bob's world",
-            ),
-            (
-                Locale::Fr,
-                "Nouvel indice : Potion pour Alice, chez Bob (lieu : Cave)",
-            ),
+            (Locale::En, "New hint: Potion is in Bob's world"),
+            (Locale::Fr, "Nouvel indice : Potion, chez Bob"),
         ] {
             let mut run = Run::new(locale);
             assert_eq!(run.settle(&[hinted("Alice", &[hint("Lab")])]), []);
             let v = [hinted("Alice", &[hint("Lab"), hint("Cave")])];
             assert_eq!(run.settle(&v), [note("Alice", body)]);
             assert_eq!(run.settle(&v), [], "reported once");
+        }
+    }
+
+    /// Alice's hints, by who receives the item and in whose world it is. Only what is in her own
+    /// world has its location.
+    #[test]
+    fn a_hint_is_told_from_the_side_of_its_slot() {
+        for (receiving, finding, en, fr) in [
+            (
+                "Alice",
+                "Bob",
+                "New hint: Potion is in Bob's world",
+                "Nouvel indice : Potion, chez Bob",
+            ),
+            (
+                "Bob",
+                "Alice",
+                "New hint: Bob's Potion is in your world, at Cave",
+                "Nouvel indice : Potion pour Bob, dans votre monde (lieu : Cave)",
+            ),
+            (
+                "Alice",
+                "Alice",
+                "New hint: Potion is in your own world, at Cave",
+                "Nouvel indice : Potion, dans votre propre monde (lieu : Cave)",
+            ),
+            (
+                "Everyone",
+                "Bob",
+                "New hint: Everyone's Potion is in Bob's world",
+                "Nouvel indice : Potion pour Everyone, chez Bob",
+            ),
+        ] {
+            for (locale, body) in [(Locale::En, en), (Locale::Fr, fr)] {
+                let row = HintRow {
+                    receiving: receiving.into(),
+                    finding: finding.into(),
+                    ..hint("Cave")
+                };
+                let mut run = Run::new(locale);
+                run.settle(&[hinted("Alice", &[])]);
+                assert_eq!(run.settle(&[hinted("Alice", &[row])]), [alices(body)]);
+            }
         }
     }
 
@@ -1034,10 +1195,12 @@ mod tests {
         let both = |rows: &[HintRow]| [hinted("Alice", rows), hinted("Bob", rows)];
         let mut run = Run::new(Locale::En);
         run.settle(&both(&[]));
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
         assert_eq!(
             run.settle(&both(&[hint("Cave")])),
-            [note("Alice", body), note("Bob", body)]
+            [
+                note("Alice", "New hint: Potion is in Bob's world"),
+                note("Bob", "New hint: Alice's Potion is in your world, at Cave"),
+            ]
         );
     }
 
@@ -1173,18 +1336,40 @@ mod tests {
         note("Alice", body)
     }
 
+    /// The same, when Alice is no longer stuck.
+    fn unstuck(body: &str) -> Note {
+        Note {
+            title: "Alice is no longer stuck".into(),
+            ..alices(body)
+        }
+    }
+
     #[test]
     fn new_checks_name_the_item_or_count_the_items() {
         let (en, fr) = (Locale::En, Locale::Fr);
         for (locale, items, opened, body) in [
-            (en, &[SURF][..], 12, "Surf → 12 new checks"),
-            (en, &[SURF], 1, "Surf → 1 new check"),
-            (en, &[SURF, SURF], 2, "Surf → 2 new checks"),
-            (en, &[SURF, CUT, SURF], 12, "3 items → 12 new checks"),
+            (en, &[SURF][..], 12, "Surf opened 12 new checks"),
+            (en, &[SURF], 1, "Surf opened 1 new check"),
+            (en, &[SURF, SURF], 2, "Surf opened 2 new checks"),
+            (en, &[SURF, CUT, SURF], 12, "3 items opened 12 new checks"),
             (en, &[], 12, "12 new checks"),
             (en, &[], 1, "1 new check"),
-            (fr, &[SURF], 1, "Surf → 1 nouvelle vérification"),
-            (fr, &[SURF, CUT], 2, "2 objets → 2 nouvelles vérifications"),
+            (fr, &[SURF], 12, "12 nouvelles vérifications grâce à Surf"),
+            (fr, &[SURF], 1, "1 nouvelle vérification grâce à Surf"),
+            (
+                fr,
+                &[SURF, SURF],
+                2,
+                "2 nouvelles vérifications grâce à Surf",
+            ),
+            (
+                fr,
+                &[SURF, CUT],
+                2,
+                "2 nouvelles vérifications grâce à 2 objets",
+            ),
+            (fr, &[], 12, "12 nouvelles vérifications"),
+            (fr, &[], 1, "1 nouvelle vérification"),
         ] {
             let mut run = Run::new(locale);
             assert_eq!(run.settle(&at(&logic([1], &[POTION]))), []);
@@ -1214,7 +1399,7 @@ mod tests {
         assert_eq!(run.settle(&at(&logic([1], &[POTION, POTION]))), []);
         assert_eq!(
             run.settle(&at(&logic([1, 2], &[POTION, POTION, SURF]))),
-            [alices("Surf → 1 new check")]
+            [alices("Surf opened 1 new check")]
         );
     }
 
@@ -1228,14 +1413,16 @@ mod tests {
 
     #[test]
     fn a_release_gives_one_note_with_every_line() {
-        for (locale, body) in [
+        for (locale, title, body) in [
             (
                 Locale::En,
-                "No longer stuck\n500 items → 500 new checks\n2 new hints",
+                "Alice is no longer stuck",
+                "500 items opened 500 new checks\n2 new hints",
             ),
             (
                 Locale::Fr,
-                "N'est plus bloqué\n500 objets → 500 nouvelles vérifications\n2 nouveaux indices",
+                "Alice n'est plus bloqué",
+                "500 nouvelles vérifications grâce à 500 objets\n2 nouveaux indices",
             ),
         ] {
             let mut run = Run::new(locale);
@@ -1249,7 +1436,13 @@ mod tests {
             }
             let l = LogicView::CaughtUp(logic(0..500, &items));
             let done = alice(l, &[hint("Lab"), hint("Cave")]);
-            assert_eq!(run.settle(&done), [alices(body)]);
+            assert_eq!(
+                run.settle(&done),
+                [Note {
+                    title: title.into(),
+                    ..alices(body)
+                }]
+            );
         }
     }
 
@@ -1262,14 +1455,38 @@ mod tests {
             let ms = if second == 0 { 0 } else { 500 };
             let l = logic(0..=second, &vec![SURF; second as usize + 1]);
             for n in run.after(ms, &at(&l)) {
-                shown.push((second, n.body));
+                shown.push((second, n));
             }
             assert_eq!(run.after(500, &behind()), []);
         }
-        assert_eq!(
-            shown,
-            [(10, "No longer stuck\nSurf → 11 new checks".to_owned())]
-        );
+        assert_eq!(shown, [(10, unstuck("Surf opened 11 new checks"))]);
+    }
+
+    /// The checks that end it are not told when their type is off.
+    #[test]
+    fn no_longer_stuck_alone_has_the_game_as_its_body() {
+        for (locale, title) in [
+            (Locale::En, "Alice is no longer stuck"),
+            (Locale::Fr, "Alice n'est plus bloqué"),
+        ] {
+            let with_game = |l| {
+                let mut v = at(&l);
+                v[0].game = "Rock & Roll\n".into();
+                v
+            };
+            let mut run = Run::new(locale);
+            run.types = without(&["unlocked"]);
+            assert_eq!(run.settle(&with_game(logic([], &[]))), []);
+            assert_eq!(
+                run.settle(&with_game(logic([1], &[SURF]))),
+                [Note {
+                    kind: Kind::Checks,
+                    slot: Some("Alice".into()),
+                    title: title.into(),
+                    body: "Rock & Roll ".into(),
+                }]
+            );
+        }
     }
 
     #[test]
@@ -1283,7 +1500,7 @@ mod tests {
         // It wasn't stuck, so it can't stop being so.
         assert_eq!(
             run.settle(&at(&logic([1], &[POTION, SURF]))),
-            [alices("Surf → 1 new check")]
+            [alices("Surf opened 1 new check")]
         );
     }
 
@@ -1300,7 +1517,7 @@ mod tests {
         assert_eq!(run.settle(&at(&l)), []);
         assert_eq!(
             run.settle(&at(&logic([1, 2, 3, 4], &[POTION, SURF, CUT]))),
-            [alices("Cut → 1 new check")]
+            [alices("Cut opened 1 new check")]
         );
     }
 
@@ -1333,11 +1550,10 @@ mod tests {
             epoch: 2,
             ..logic([1, 2], &[POTION, SURF])
         };
-        let body = "No longer stuck\nSurf → 2 new checks\n\
-                    New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "Surf opened 2 new checks\nNew hint: Potion is in Bob's world";
         assert_eq!(
             run.settle(&alice(LogicView::CaughtUp(l), &cave)),
-            [alices(body)]
+            [unstuck(body)]
         );
     }
 
@@ -1350,7 +1566,7 @@ mod tests {
         assert_eq!(run.after(60_000, &behind()), []);
         // The 10 s are long over, but the replay must still be quiet. A new hint waits for it.
         l.epoch = 2;
-        let body = "Surf → 1 new check\nNew hint: Alice's Potion is at Cave in Bob's world";
+        let body = "Surf opened 1 new check\nNew hint: Potion is in Bob's world";
         assert_eq!(
             run.settle(&alice(LogicView::CaughtUp(l), &[hint("Cave")])),
             [alices(body)]
@@ -1365,12 +1581,12 @@ mod tests {
         let replay = |l: CaughtUp| alice(LogicView::CaughtUp(CaughtUp { epoch: 2, ..l }), &cave);
         let halfway = replay(logic([1], &[POTION]));
         assert_eq!(run.after(9900, &halfway), []);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         assert_eq!(run.after(100, &halfway), [alices(body)]);
         run.now += MIN_GAP;
         // The logic is still compared with the state before the reconnect.
         let done = replay(logic([1, 2, 3], &[POTION, SURF, CUT]));
-        assert_eq!(run.settle(&done), [alices("Cut → 1 new check")]);
+        assert_eq!(run.settle(&done), [alices("Cut opened 1 new check")]);
     }
 
     #[test]
@@ -1379,7 +1595,7 @@ mod tests {
         let cave = alice(LogicView::Behind, &[hint("Cave")]);
         assert_eq!(run.after(0, &cave), []);
         assert_eq!(run.after(9999, &cave), []);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         assert_eq!(run.after(1, &cave), [alices(body)]);
         assert!(!run.notifier.is_pending());
     }
@@ -1402,21 +1618,29 @@ mod tests {
     }
 
     #[test]
-    fn a_goal_that_comes_into_logic_gives_one_line_after_no_longer_stuck() {
-        for (locale, body) in [
+    fn a_goal_that_comes_into_logic_gives_one_line_before_the_checks() {
+        for (locale, title, body) in [
             (
                 Locale::En,
-                "No longer stuck\nGoal in logic\nSurf → 2 new checks",
+                "Alice is no longer stuck",
+                "Your goal is in logic\nSurf opened 2 new checks",
             ),
             (
                 Locale::Fr,
-                "N'est plus bloqué\nObjectif en logique\nSurf → 2 nouvelles vérifications",
+                "Alice n'est plus bloqué",
+                "Votre objectif est en logique\n2 nouvelles vérifications grâce à Surf",
             ),
         ] {
             let mut run = Run::new(locale);
             assert_eq!(run.settle(&at(&with_goal(false, logic([], &[])))), []);
             let after = at(&with_goal(true, logic([1, 2], &[SURF])));
-            assert_eq!(run.settle(&after), [alices(body)]);
+            assert_eq!(
+                run.settle(&after),
+                [Note {
+                    title: title.into(),
+                    ..alices(body)
+                }]
+            );
             assert_eq!(run.settle(&after), [], "reported once");
         }
     }
@@ -1425,7 +1649,7 @@ mod tests {
     fn a_goal_that_opens_no_check_is_reported_alone() {
         let mut run = run_from(&with_goal(false, logic([1], &[])));
         let after = at(&with_goal(true, logic([1], &[SURF])));
-        assert_eq!(run.settle(&after), [alices("Goal in logic")]);
+        assert_eq!(run.settle(&after), [alices("Your goal is in logic")]);
     }
 
     #[test]
@@ -1496,12 +1720,15 @@ mod tests {
         let [note] = &run.settle(&mute("Alice", after.clone()))[..] else {
             panic!("not one note");
         };
-        assert_eq!((note.title.as_str(), note.body.lines().count()), ("Bob", 4));
+        assert_eq!(
+            (note.title.as_str(), note.body.lines().count()),
+            ("Bob is no longer stuck", 3)
+        );
         assert_eq!(run.settle(&after), [], "unmuted");
 
         let mut next = after;
         next[0].logic = LogicView::CaughtUp(with_goal(true, logic([1, 2, 3], &[SURF, CUT])));
-        assert_eq!(run.settle(&next), [alices("Cut → 1 new check")]);
+        assert_eq!(run.settle(&next), [alices("Cut opened 1 new check")]);
     }
 
     #[test]
@@ -1525,7 +1752,7 @@ mod tests {
         // What comes right after is news.
         assert_eq!(
             run.settle(&v(logic([1, 2, 3], &[SURF, CUT]))),
-            [alices("Cut → 1 new check")]
+            [alices("Cut opened 1 new check")]
         );
     }
 
@@ -1601,13 +1828,39 @@ mod tests {
         (with_goal(false, logic([], &[])), after)
     }
 
-    /// Which of [`TYPES`] the lines of `notes` are about.
+    /// Which of [`TYPES`] the titles and the lines of `notes` are about.
     fn types_of(notes: &[Note]) -> Vec<&'static str> {
-        let lines = notes.iter().flat_map(|n| n.body.lines());
-        let starts = ["No longer stuck", "Goal in logic", "Surf", "New hint"];
-        lines
-            .map(|line| TYPES[starts.iter().position(|s| line.starts_with(s)).unwrap()])
-            .collect()
+        let starts = ["Your goal is in logic", "Surf", "New hint"];
+        let mut types = Vec::new();
+        for n in notes {
+            types.extend((n.title.contains(" is no longer stuck")).then_some("unstuck"));
+            types.extend(
+                (n.body.lines()).map(|line| {
+                    TYPES[1 + starts.iter().position(|s| line.starts_with(s)).unwrap()]
+                }),
+            );
+        }
+        types
+    }
+
+    /// The goal, then the checks, then the hints.
+    #[test]
+    fn a_note_is_of_the_kind_of_its_most_important_line() {
+        let (before, after) = every_line(1);
+        for (off, kind) in [
+            (&[][..], Kind::Goal),
+            (&["goal_achievable"], Kind::Checks),
+            (&["goal_achievable", "unlocked"], Kind::Checks),
+            (&["goal_achievable", "unstuck"], Kind::Checks),
+            (&["goal_achievable", "unlocked", "unstuck"], Kind::Hint),
+        ] {
+            let mut run = run_from(&before);
+            run.types = without(off);
+            let notes = run.settle(&after);
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].kind, kind, "{off:?} off");
+            assert_eq!(notes[0].slot.as_deref(), Some("Alice"));
+        }
     }
 
     fn all_but(off: &str) -> Vec<&'static str> {
@@ -1637,7 +1890,7 @@ mod tests {
         // The next change is counted from the last state, not from when the type went off.
         assert_eq!(
             run.settle(&at(&logic([1, 2, 3], &[SURF, CUT]))),
-            [alices("Cut → 1 new check")]
+            [alices("Cut opened 1 new check")]
         );
     }
 
@@ -1670,8 +1923,8 @@ mod tests {
             v
         };
         for (on, muted, want) in [
-            (true, false, Some("Alice, Bob")),
-            (true, true, Some("Bob")),
+            (true, false, Some(goal_notes(2, "Alice, Bob"))),
+            (true, true, Some(goal_note("Bob"))),
             (false, false, None),
             (false, true, None),
         ] {
@@ -1680,7 +1933,7 @@ mod tests {
                 run.types = without(&["goal_reached"]);
             }
             assert_eq!(run.settle(&goals(20, muted)), []);
-            let want: Vec<_> = want.into_iter().map(goal_note).collect();
+            let want: Vec<_> = want.into_iter().collect();
             assert_eq!(run.settle(&goals(30, muted)), want);
             run.types = without(&[]);
             assert_eq!(run.settle(&goals(30, muted)), [], "nothing replayed");
@@ -1725,7 +1978,7 @@ mod tests {
         assert_eq!(run.after(500, &surf), []);
         assert_eq!(
             run.settle(&at(&logic([1, 2, 3], &[SURF, CUT]))),
-            [alices("Cut → 1 new check")]
+            [alices("Cut opened 1 new check")]
         );
     }
 
@@ -1792,10 +2045,10 @@ mod tests {
         let v = |n: usize| alice(LogicView::CaughtUp(logic([1, 2], &[SURF])), &rows[..n]);
         assert_eq!(run.after(0, &v(0)), []);
         assert_eq!(run.after(1000, &v(1)), []);
-        assert_eq!(run.after(1000, &v(2)), [alices("Surf → 1 new check")]);
+        assert_eq!(run.after(1000, &v(2)), [alices("Surf opened 1 new check")]);
 
         // The logic keeps moving, or is behind, while a hint waits to be shown.
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         let cave = [hint("Cave")];
         let moved = |n: i64| alice(LogicView::CaughtUp(logic(1..n, &[])), &cave);
         let late = alice(LogicView::Behind, &cave);
@@ -1834,9 +2087,12 @@ mod tests {
         }
     }
 
-    /// `body` as the first note of a run about what came before it.
-    fn since(title: &str, body: &str) -> Note {
-        note(&format!("{title} · since last time"), body)
+    /// `note` as the first one of a run about what came before it.
+    fn since(note: Note) -> Note {
+        Note {
+            title: format!("{} · since last time", note.title),
+            ..note
+        }
     }
 
     /// Your slot Alice before it connects.
@@ -1855,8 +2111,11 @@ mod tests {
         let (before, after) = every_line(1);
         let cave = [hint("Cave")];
         for (locale, title) in [
-            (Locale::En, "Alice · since last time"),
-            (Locale::Fr, "Alice · depuis la dernière fois"),
+            (Locale::En, "Alice is no longer stuck · since last time"),
+            (
+                Locale::Fr,
+                "Alice n'est plus bloqué · depuis la dernière fois",
+            ),
         ] {
             let mut run = run_from(&before).restart();
             run.locale = locale;
@@ -1869,8 +2128,37 @@ mod tests {
             let [note] = &run.settle(&after)[..] else {
                 panic!("not one note");
             };
-            assert_eq!((note.title.as_str(), note.body.lines().count()), (title, 4));
+            assert_eq!((note.title.as_str(), note.body.lines().count()), (title, 3));
             assert_eq!(run.settle(&after), [], "reported once");
+        }
+    }
+
+    /// The name alone is cut, never the sentence around it.
+    #[test]
+    fn a_long_name_leaves_the_rest_of_the_title_whole() {
+        let name = "é".repeat(80);
+        for (locale, slot, goal) in [
+            (
+                Locale::En,
+                " is no longer stuck · since last time",
+                " reached their goal · since last time",
+            ),
+            (
+                Locale::Fr,
+                " n'est plus bloqué · depuis la dernière fois",
+                " a atteint son objectif · depuis la dernière fois",
+            ),
+        ] {
+            let named = |status, l| {
+                let [mut v] = at(&l);
+                (v.name, v.goal_status) = (name.clone(), Some(status));
+                [v]
+            };
+            let mut run = Run::new(locale);
+            assert_eq!(run.settle(&named(20, logic([], &[]))), []);
+            let notes = run.restart().settle(&named(30, logic([1], &[SURF])));
+            let titles: Vec<_> = notes.into_iter().map(|n| n.title).collect();
+            assert_eq!(titles, [format!("{name}{slot}"), format!("{name}{goal}")]);
         }
     }
 
@@ -1879,17 +2167,17 @@ mod tests {
         let mut run = run_from(&logic([1], &[])).restart();
         assert_eq!(
             run.settle(&at(&logic([1, 2], &[SURF]))),
-            [since("Alice", "Surf → 1 new check")]
+            [since(alices("Surf opened 1 new check"))]
         );
         assert_eq!(
             run.settle(&at(&logic([1, 2, 3], &[SURF, CUT]))),
-            [alices("Cut → 1 new check")]
+            [alices("Cut opened 1 new check")]
         );
         // Nothing changed: the first note is about this run.
         let mut run = run.restart();
         assert_eq!(run.settle(&at(&logic([1, 2, 3], &[SURF, CUT]))), []);
         let more = logic([1, 2, 3, 4], &[SURF, CUT, CUT]);
-        assert_eq!(run.settle(&at(&more)), [alices("Cut → 1 new check")]);
+        assert_eq!(run.settle(&at(&more)), [alices("Cut opened 1 new check")]);
     }
 
     #[test]
@@ -1961,7 +2249,7 @@ mod tests {
                 l.in_logic.insert(9);
                 let mut next = run.restart();
                 let more = both(&now, &after);
-                assert_eq!(next.settle(&more), [since("Alice", "1 new check")]);
+                assert_eq!(next.settle(&more), [since(alices("1 new check"))]);
                 assert_eq!(run.settle(&more), [alices("1 new check")]);
             }
         }
@@ -2001,7 +2289,7 @@ mod tests {
         assert_eq!(run.settle(&bare(logic([1], &[]))), []);
         assert_eq!(
             run.restart().settle(&bare(logic([1, 2], &[]))),
-            [since("Alice", "1 new check")]
+            [since(alices("1 new check"))]
         );
     }
 
@@ -2035,7 +2323,7 @@ mod tests {
             notifier: Notifier::new(Some(serde_json::from_value(m5.clone()).unwrap())),
             ..Run::new(Locale::En)
         };
-        let goal = || since("Goal reached", "Bob");
+        let goal = || since(goal_note("Bob"));
         assert_eq!(
             start().settle(&now(&l, &[hint("Cave")])),
             [goal()],
@@ -2043,9 +2331,9 @@ mod tests {
         );
 
         let mut run = start();
-        let body = "New hint: Alice's Potion is at Lab in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         let hints = [hint("Cave"), hint("Lab")];
-        assert_eq!(run.settle(&now(&l, &hints)), [since("Alice", body), goal()]);
+        assert_eq!(run.settle(&now(&l, &hints)), [since(alices(body)), goal()]);
         let more = CaughtUp {
             in_logic: [1, 2, 3].into(),
             ..l
@@ -2061,7 +2349,7 @@ mod tests {
         let mut run = before.restart();
         assert_eq!(run.settle(&goals([None; 3])), [], "not known yet");
         let reached = goals([Some(20), Some(30), Some(30)]);
-        assert_eq!(run.settle(&reached), [since("Goal reached", "Bob")]);
+        assert_eq!(run.settle(&reached), [since(goal_note("Bob"))]);
         assert_eq!(run.settle(&goals([Some(30); 3])), [goal_note("Alice")]);
 
         // One reached in front of you, before any was reported.
@@ -2088,7 +2376,10 @@ mod tests {
         let titles: Vec<_> = notes.iter().map(|n| n.title.as_str()).collect();
         assert_eq!(
             titles,
-            ["Alice · since last time", "Goal reached · since last time"]
+            [
+                "Alice is no longer stuck · since last time",
+                "Alice reached their goal · since last time"
+            ]
         );
         assert_eq!(types_of(&notes[..1]), all_but("goal_achievable"));
         assert_eq!(next.restart().settle(&reached), [], "reported once");
@@ -2197,7 +2488,7 @@ mod tests {
         assert_eq!(run.after(0, &goals(None, false)), []);
         assert_eq!(
             run.settle(&goals(Some(30), false)),
-            [since("Goal reached", "Bob")]
+            [since(goal_note("Bob"))]
         );
     }
 
@@ -2205,24 +2496,24 @@ mod tests {
     fn a_first_report_waits_60_s_for_the_logic_at_most() {
         let (before, after) = every_line(1);
         let cave = alice(LogicView::Behind, &[hint("Cave")]);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         let mut run = run_from(&before).restart();
         assert_eq!(run.after(0, &cave), []);
         assert_eq!(run.after(59_999, &cave), []);
         assert!(run.notifier.is_pending());
-        assert_eq!(run.after(1, &cave), [since("Alice", body)]);
+        assert_eq!(run.after(1, &cave), [since(alices(body))]);
         assert!(!run.notifier.is_pending());
         // The late part is not lost, and is no second summary.
         run.now += MIN_GAP;
         let notes = run.settle(&after);
         assert_eq!(types_of(&notes), all_but("hint"));
-        assert_eq!(notes[0].title, "Alice");
+        assert_eq!(notes[0].title, "Alice is no longer stuck");
 
         // From when it connected, not from its first hint.
         let mut run = run_from(&before).restart();
         assert_eq!(run.after(0, &behind()), []);
         assert_eq!(run.after(55_000, &cave), []);
-        assert_eq!(run.after(5000, &cave), [since("Alice", body)]);
+        assert_eq!(run.after(5000, &cave), [since(alices(body))]);
 
         // With nothing to say at 60 s, the summary is the late part.
         let mut run = run_from(&before).restart();
@@ -2233,7 +2524,7 @@ mod tests {
         run.now += MIN_GAP;
         let notes = run.settle(&after);
         assert_eq!(types_of(&notes), all_but("hint"));
-        assert_eq!(notes[0].title, "Alice · since last time");
+        assert_eq!(notes[0].title, "Alice is no longer stuck · since last time");
     }
 
     #[test]
@@ -2428,7 +2719,7 @@ mod tests {
         let mut run = run_from(&logic([1], &[]));
         let surf = at(&logic([1, 2], &[SURF]));
         assert_eq!(run.after(0, &surf), []);
-        assert_eq!(run.after(2000, &surf), [alices("Surf → 1 new check")]);
+        assert_eq!(run.after(2000, &surf), [alices("Surf opened 1 new check")]);
         // 4 s after the first change, then 8 s.
         let mut l = logic([1, 2, 3], &[SURF, CUT]);
         assert_eq!(run.after(2000, &at(&l)), []);
@@ -2438,10 +2729,10 @@ mod tests {
         assert_eq!(run.after(1000, &last), []);
         assert_eq!(run.after(3999, &last), []);
         assert!(run.notifier.is_pending());
-        let body = "Cut → 2 new checks\nNew hint: Alice's Potion is at Cave in Bob's world";
+        let body = "Cut opened 2 new checks\nNew hint: Potion is in Bob's world";
         assert_eq!(
             run.restart().settle(&last),
-            [since("Alice", body)],
+            [since(alices(body))],
             "closed before the note"
         );
         assert_eq!(run.after(1, &last), [alices(body)]);
@@ -2462,9 +2753,12 @@ mod tests {
         assert!(run.notifier.is_pending());
         assert_eq!(
             run.restart().settle(&goals(30, 30, 30)),
-            [since("Goal reached", "Cleo, Dan")]
+            [since(goal_notes(2, "Cleo, Dan"))]
         );
-        assert_eq!(run.after(1, &goals(30, 30, 30)), [goal_note("Cleo, Dan")]);
+        assert_eq!(
+            run.after(1, &goals(30, 30, 30)),
+            [goal_notes(2, "Cleo, Dan")]
+        );
         assert!(!run.notifier.is_pending());
     }
 
@@ -2509,7 +2803,7 @@ mod tests {
             run.types = without(&[]);
             assert_eq!(run.after(0, &surf), []);
             assert_eq!(run.after(0, &cut), []);
-            assert_eq!(run.after(2000, &cut), [alices("Cut → 1 new check")]);
+            assert_eq!(run.after(2000, &cut), [alices("Cut opened 1 new check")]);
         }
     }
 
@@ -2570,13 +2864,19 @@ mod tests {
         assert_eq!(run.after(250, &at(&done)), []);
         assert_eq!(run.after(3000, &at(&done)), []);
         assert_eq!(run.after(6249, &at(&done)), []);
-        assert_eq!(run.after(1, &at(&done)), [alices("Surf → 1 new check")]);
+        assert_eq!(
+            run.after(1, &at(&done)),
+            [alices("Surf opened 1 new check")]
+        );
         let mut run = just_noted();
         assert_eq!(run.after(9000, &behind()), []);
         assert_eq!(run.after(500, &at(&halfway)), []);
         assert_eq!(run.after(499, &at(&done)), []);
         assert_eq!(run.after(1999, &at(&done)), []);
-        assert_eq!(run.after(1, &at(&done)), [alices("Surf → 1 new check")]);
+        assert_eq!(
+            run.after(1, &at(&done)),
+            [alices("Surf opened 1 new check")]
+        );
 
         // Once quiet, it is a connection like any other: a line waits 10 s at most, whatever comes.
         let mut run = just_noted();
@@ -2586,7 +2886,7 @@ mod tests {
         let done = at(&with_goal(true, done));
         assert_eq!(run.after(7500, &done), [], "not quiet yet");
         assert_eq!(run.after(499, &done), []);
-        let body = "Goal in logic\nSurf → 1 new check";
+        let body = "Your goal is in logic\nSurf opened 1 new check";
         assert_eq!(run.after(1, &done), [alices(body)]);
     }
 
@@ -2607,8 +2907,8 @@ mod tests {
         let read = alice(LogicView::CaughtUp(l), &[hint("Cave")]);
         assert_eq!(run.after(1000, &read), []);
         assert_eq!(run.after(5000, &read), []);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
-        assert_eq!(run.after(4000, &read), [since("Alice", body)]);
+        let body = "New hint: Potion is in Bob's world";
+        assert_eq!(run.after(4000, &read), [since(alices(body))]);
     }
 
     #[test]
@@ -2621,7 +2921,7 @@ mod tests {
         assert!(run.notifier.is_pending());
         assert_eq!(run.after(2000, &[hinted("Alice", &[])]), []);
         assert!(!run.notifier.is_pending());
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         assert_eq!(
             run.settle(&[hinted("Alice", &[hint("Cave")])]),
             [alices(body)]
@@ -2652,7 +2952,7 @@ mod tests {
         assert_eq!(run.settle(&v(&[hint("Lab")])), []);
         run.types = without(&[]);
         assert_eq!(run.settle(&v(&[hint("Lab")])), []);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         let after = v(&[hint("Lab"), hint("Cave")]);
         assert_eq!(run.settle(&after), [alices(body)]);
         assert_eq!(run.settle(&after), []);
@@ -2699,16 +2999,15 @@ mod tests {
     fn a_pack_that_fails_leaves_the_hints() {
         let mut run = run_from(&logic([1], &[]));
         assert_eq!(run.settle(&[hinted("Alice", &[])]), []);
-        let body = "New hint: Alice's Potion is at Cave in Bob's world";
+        let body = "New hint: Potion is in Bob's world";
         assert_eq!(
             run.settle(&[hinted("Alice", &[hint("Cave")])]),
             [alices(body)]
         );
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn an_items_name_is_cleaned_and_escaped() {
+    fn an_items_name_is_cleaned_and_stays_plain_text() {
         let game = GameData {
             item_name_to_id: [("<b>Rock & Roll</b>\n".to_owned(), 1)].into(),
             location_name_to_id: Default::default(),
@@ -2725,14 +3024,15 @@ mod tests {
         assert_eq!(run.settle(&named(logic([1], &[]))), []);
         assert_eq!(
             run.settle(&named(logic([1, 2], &[1]))),
-            [alices("&lt;b&gt;Rock &amp; Roll&lt;/b&gt;  → 1 new check")]
+            [alices("<b>Rock & Roll</b>  opened 1 new check")]
         );
     }
 
-    #[cfg(target_os = "linux")]
+    /// The slot keeps its name as it is, to be found by it.
     #[test]
-    fn a_hints_names_are_cleaned_and_escaped_in_the_body_only() {
+    fn a_hints_names_are_cleaned_and_stay_plain_text() {
         let row = HintRow {
+            finding: "<b>A</b>\n".into(),
             item: "<i>{location}</i>\n".into(),
             ..hint("Rock & Roll")
         };
@@ -2740,19 +3040,25 @@ mod tests {
         run.settle(&[hinted("<b>A</b>\n", &[])]);
         assert_eq!(
             run.settle(&[hinted("<b>A</b>\n", &[row])]),
-            [note(
-                "<b>A</b> ",
-                "New hint: Alice's &lt;i&gt;{location}&lt;/i&gt;  is at Rock &amp; Roll in Bob's world"
-            )]
+            [Note {
+                slot: Some("<b>A</b>\n".into()),
+                ..note(
+                    "<b>A</b> ",
+                    "New hint: Alice's <i>{location}</i>  is in your world, at Rock & Roll"
+                )
+            }]
         );
     }
 
     #[test]
     fn text_follows_the_locale() {
-        assert_eq!(text(Locale::En, "notify_goal_reached", &[]), "Goal reached");
         assert_eq!(
-            text(Locale::Fr, "notify_goal_reached", &[]),
-            "Objectif atteint"
+            text(Locale::En, "notify_goal_in_logic", &[]),
+            "Your goal is in logic"
+        );
+        assert_eq!(
+            text(Locale::Fr, "notify_goal_in_logic", &[]),
+            "Votre objectif est en logique"
         );
     }
 
@@ -2773,7 +3079,7 @@ mod tests {
             .split('"')
             .filter(|s| s.strip_prefix("notify_").is_some_and(|k| !k.is_empty()))
             .collect();
-        assert!(keys.contains(&"notify_goal_reached"));
+        assert!(keys.contains(&"notify_goal_reached_one"));
         for key in keys {
             for locale in [Locale::En, Locale::Fr] {
                 assert!(

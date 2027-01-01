@@ -94,7 +94,9 @@ const openSettings = (page: Page) =>
 	page.getByRole("navigation").getByRole("link", { name: "Settings" }).click();
 const section = (page: Page) =>
 	page.getByRole("region", { name: "Notifications" });
-const boxes = (page: Page) => main(page).getByRole("checkbox");
+const types = (page: Page) =>
+	page.getByRole("group", { name: /^(Notify me about|Me prévenir)/ });
+const boxes = (page: Page) => types(page).getByRole("checkbox");
 const box = (page: Page, name: string) =>
 	main(page).getByRole("checkbox", { name, exact: true });
 
@@ -130,9 +132,9 @@ test("the types are on by default; a change is saved at once, survives a reload 
 
 	await page.reload();
 	await expect(box(page, "New hints")).not.toBeChecked();
-	await expect(main(page).getByRole("checkbox", { checked: true })).toHaveCount(
-		4,
-	);
+	await expect(
+		types(page).getByRole("checkbox", { checked: true }),
+	).toHaveCount(4);
 
 	// From a slot's page too.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
@@ -289,4 +291,106 @@ test("a failed load shows an alert and no checkbox, the rest of Settings works; 
 	await expect(boxes(page)).toHaveCount(5);
 	await expect(section(page).getByRole("alert")).toHaveCount(0);
 	expect(errors).toEqual([]);
+});
+
+const bell = (page: Page) =>
+	page.getByRole("banner").getByRole("button", { name: /^Notifications/ });
+const panel = (page: Page) =>
+	page.getByRole("dialog", { name: "Notifications" });
+
+for (const [locale, inSettings, inPanel, help, failed] of [
+	[
+		"en",
+		"System notifications",
+		"Also show system notifications",
+		"Also show them on your desktop, outside Amethyst.",
+		"Could not save the notification settings",
+	],
+	[
+		"fr",
+		"Notifications système",
+		"Afficher aussi les notifications système",
+		"Les affiche aussi sur votre bureau, hors d'Amethyst.",
+		"Impossible d'enregistrer les réglages des notifications ",
+	],
+] as const) {
+	test(`system notifications: off at first, one switch in two places, ${locale}`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		await useLocale(page, locale);
+		await page.goto("/settings?mockRooms=1&mockActive=1&mockTicks=0");
+		const setting = box(page, inSettings);
+		const inCenter = panel(page).getByRole("checkbox", {
+			name: inPanel,
+			exact: true,
+		});
+		await expect(setting).not.toBeChecked();
+		await expect(setting).toHaveAccessibleDescription(help);
+		await setting.focus();
+		await page.keyboard.press("Space");
+		await expect(setting).toBeChecked();
+		await noHorizontalScroll(page);
+
+		// The history is empty: the switch shows all the same.
+		await page.keyboard.press("Alt+n");
+		await expect(inCenter).toBeChecked();
+		await panel(page).getByText(inPanel).click();
+		await expect(inCenter).not.toBeChecked();
+		await expect(inCenter).toBeFocused();
+		await page.keyboard.press("Escape");
+		await expect(setting).toBeFocused();
+		await expect(setting).not.toBeChecked();
+
+		await setting.click();
+		await expect(setting).toBeChecked();
+		await page.reload();
+		await expect(setting).toBeChecked();
+		expect(errors).toEqual([]);
+	});
+
+	test(`a switch of the system notifications that can't be saved goes back and says why, ${locale}`, async ({
+		page,
+	}) => {
+		const errors = trackErrors(page);
+		await useLocale(page, locale);
+		await page.goto(
+			"/settings?mockRooms=1&mockActive=1&mockTicks=0&mockSetPrefsError=1",
+		);
+		const text = `${failed}: mock: set_system_notes failed`;
+		const setting = box(page, inSettings);
+		await setting.click();
+		await expect(section(page).getByRole("alert")).toHaveText(text);
+		await expect(section(page).getByRole("alert")).toBeInViewport({ ratio: 1 });
+		await expect(setting).not.toBeChecked();
+		await noHorizontalScroll(page);
+
+		await page.getByRole("navigation").getByRole("link").first().click();
+		await expect(setting).toHaveCount(0);
+		await bell(page).click();
+		// Said once: not again in the next place.
+		const inCenter = panel(page).getByRole("checkbox", { name: inPanel });
+		await expect(inCenter).not.toBeChecked();
+		await expect(panel(page).getByRole("alert")).toHaveCount(0);
+		await inCenter.click();
+		await expect(panel(page).getByRole("alert")).toHaveText(text);
+		await expect(inCenter).not.toBeChecked();
+		await expect(panel(page)).toBeInViewport({ ratio: 1 });
+		expect(errors).toEqual([]);
+	});
+}
+
+test("the system notifications' switch is in the panel with no room, and below a long history", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto("/?mockTicks=0");
+	const inCenter = panel(page).getByRole("checkbox", {
+		name: "Also show system notifications",
+	});
+	await bell(page).click();
+	await expect(inCenter).toBeInViewport({ ratio: 1 });
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0&mockNotes=200");
+	await bell(page).click();
+	await expect(inCenter).toBeInViewport({ ratio: 1 });
 });

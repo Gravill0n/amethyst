@@ -9,8 +9,8 @@ import { Alert, button, modal, secondary } from "./room-form.tsx";
 export function DeleteRoom(props: {
 	room: { id: string; name: string } | null;
 	onClose: () => void;
-	/** `warning`: what couldn't be deleted with it. `left`: you went to another page meanwhile. */
-	onDeleted: (warning: string | null, left: boolean) => void;
+	/** `left`: you went to another page meanwhile. */
+	onDeleted: (left: boolean) => void;
 }) {
 	const { room } = props;
 	const dialog = useRef<HTMLDialogElement>(null);
@@ -28,14 +28,11 @@ export function DeleteRoom(props: {
 		setPending(true);
 		setError(null);
 		try {
-			const res = await deleteRoom(room.id);
+			await deleteRoom(room.id);
 			// It may have been the connected one.
 			await loadOverview().catch(() => {});
 			dialog.current?.close();
-			props.onDeleted(
-				res.keyring_unavailable ? m.rooms_delete_keyring_warning() : null,
-				left(),
-			);
+			props.onDeleted(left());
 		} catch {
 			setError(m.rooms_delete_failed());
 		} finally {

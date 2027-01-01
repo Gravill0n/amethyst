@@ -3,8 +3,7 @@
 One desktop window that tracks all your slots in an Archipelago multiworld:
 live status, inventory, hints, and **in-logic locations computed by each game's own apworld**.
 
-M0 to M5 built the proof of concept on PopTracker packs. M6 to M8 rework it: see [docs/v2-design.md](docs/v2-design.md).
-Rows marked *(M8)* are decided but not built yet.
+M0 to M5 built the proof of concept on PopTracker packs. M6 to M8 reworked it: see [docs/v2-design.md](docs/v2-design.md).
 
 ## Decisions so far
 
@@ -27,15 +26,15 @@ Rows marked *(M8)* are decided but not built yet.
 | Transport security | A room with a password and a bare `host:port` connects over `wss` only; plain `ws` needs an explicit `ws://` | The password never falls back to cleartext (decided in the M1 review) |
 | Repo | Single Tauri app; recorded AP sessions are the test fixtures | No extra crate to maintain |
 | Hints | Read **and request** from the app. Rows come from data storage (`_read_hints_{team}_{slot}`, read by your full connections, both directions); `!hint <item>` / `!hint_location <location>` go out on the requesting slot's own connection, after Rust checks the exact name and points ≥ cost | One place to manage hints; the hint row and the points are the success signal (decided in M4) |
-| Notifications | *(M8)* Pop-ups and a history inside the app; system notifications only when switched on, off by default. Until M8: system toasts, on by default. A slot is compared with what was last reported or adopted, once quiet for 2 s (10 s at most). Two notifications of one slot, or two for goals, are at least 10 s apart | One per burst, and nothing is announced twice (decided in M5) |
-| Notification state | `settings.json`: which types are on. Slot file: mute. `last_seen/<room id>.json`: what was last reported, for the launch summary; a changed logic version starts silently. | A false notification at launch is worse than a missed one (decided in M5) |
+| Notifications | Pop-ups and a history inside the app; system notifications only when switched on, off by default (since M8). A slot is compared with what was last reported or adopted, once quiet for 2 s (10 s at most). Two notifications of one slot, or two for goals, are at least 10 s apart | One per burst, and nothing is announced twice (decided in M5) |
+| Notification state | `settings.json`: which types are on, and the system switch. Slot file: mute. `history/`: the last 200 of each room, with their read state. `last_seen/<room id>.json`: what was last reported, for the launch summary; a changed logic version starts silently. | A false notification at launch is worse than a missed one (decided in M5) |
 | Tested games | Pokémon Emerald, Pokémon Platinum, Celeste (Open World), with recorded sessions. Any game with an installed apworld should work | Test set since M0 |
 | In logic | Missing locations the apworld can reach with the items received. No sequence-break or glitched levels | One clear meaning on every page |
 | Checks list | Grouped by apworld region, the same page for every game. No maps, no manual clicks | One screen to maintain; works without a pack |
 | Archipelago setup | Found automatically or chosen in Settings. A "Set up" click copies one helper file into its worlds folder | Archipelago only loads worlds from there; nothing is written without a click |
 | Look | Dark theme only, sidebar with your games, designed for a full window on a second screen | A white window is tiring beside a game |
 | Navigation | Back and forward with Alt+Left / Alt+Right, Ctrl+K to go anywhere, one shortcut list | Usable without the mouse |
-| Chat | Visible on every page of a connected room. *(M8)* On a game page: that slot's lines plus player messages, sent as that slot | Hints and items of the game you are playing |
+| Chat | Visible on every page of a connected room. On a game page: that slot's lines plus player messages, sent as that slot | Hints and items of the game you are playing |
 | Audience | Public release (M9): cross-platform builds, user docs | |
 
 ## Scope boundaries
@@ -69,10 +68,10 @@ AP server ◄──┤ slot connections × N                                    
   for every player), so status-only connections stay silent after `Connect`.
 - **Hosted rooms skip the status-only connections:** with a saved room page, other players' checked/total
   come from the WebHost tracker API (about a minute behind); goal status still comes from data storage.
-- **Chat:** exactly one of your connections per room drops `NoText` and receives PrintJSON; it also sends
-  `Say` (chat and `!` commands). "Last item sent" comes from the `ItemSend` lines it sees.
-  Hint requests go out on the requesting slot's own connection. In M8 all your slots receive text, so that
-  a command sent as any of them shows its answer.
+- **Chat:** all your connections drop `NoText` and receive PrintJSON, so that a command sent as any slot shows its
+  answer. Lines to everyone are read from one of them, the next connected one if it drops; equal lines within 2 s
+  are one. `Say` and hint requests go out on the connection of the slot they are sent as.
+  "Last item sent" comes from the `ItemSend` lines.
 - **Slot save file** = per-slot choices (mute), keyed by room seed + slot.
 - **Logic updates are batched:** only the latest state of a slot is computed. Big multiworlds release hundreds
   of items at once.
@@ -188,6 +187,8 @@ Spec: [docs/v2-design.md § Screens](docs/v2-design.md#screens-m7).
   and used with the keyboard alone; nothing the old screens could do is lost, except packs and the goal pick.
 
 ### M8 — Chat and notifications in the app
+**Status:** built (2027-01-01, branch feat/m8-chat-and-notifications) — "Done when" met in the real app on a local server, see docs/m8-report.md. Pending: a human pass on a live room, with a locked keyring, and Windows (with M9's installer). M8 reworded the notifications of M5.
+
 Spec: [docs/v2-design.md § Chat and notifications](docs/v2-design.md#chat-and-notifications-m8).
 
 - Text on all your connections, without duplicate lines; chat filtered by game and sent as that slot.

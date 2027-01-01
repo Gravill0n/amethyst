@@ -284,10 +284,12 @@ export const ChatEntry = z.object({
 	id: z.int(),
 	time: z.int(),
 	line: ChatLine,
+	/** Names of your slots it is about (ap/print.rs `concerned`), sorted; none for a player's message. */
+	slots: z.array(z.string()),
 });
 export type ChatEntry = z.infer<typeof ChatEntry>;
 
-/** The `chat` event: new lines of runner `runner` (see `Overview.runner`). */
+/** The `chat` event: new or changed lines of runner `runner` (see `Overview.runner`). */
 export const ChatEvent = z.object({
 	runner: z.int(),
 	lines: z.array(ChatEntry),
@@ -350,12 +352,25 @@ export const NotifyTypes = z.object({
 });
 export type NotifyTypes = z.infer<typeof NotifyTypes>;
 
-export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
-export type DeleteResult = z.infer<typeof DeleteResult>;
-
-/** update_room's result: `keyring_unavailable` after a Clear whose keyring entry stayed behind. */
-export const UpdateResult = DeleteResult;
-export type UpdateResult = DeleteResult;
+/** A notification (app.rs `RoomNote`), in the language of when it came. */
+export const RoomNote = z.object({
+	/** Null when it belongs to no room. */
+	room: z.string().nullable(),
+	/** Unique across rooms and launches, and growing. */
+	id: z.int(),
+	/** Unix ms. */
+	time: z.int(),
+	/** `keyring`: a password left in the keyring; `title` is the room it was for. */
+	kind: z.enum(["checks", "hint", "goal", "keyring"]),
+	/** Your slot it is about; null for a goal reached and without a room. `title` can say more than it. */
+	slot: z.string().nullable(),
+	/** Plain text, like `body`: both hold names that other players chose. */
+	title: z.string(),
+	/** Lines split by `\n`; can be empty. */
+	body: z.string(),
+	read: z.boolean(),
+});
+export type RoomNote = z.infer<typeof RoomNote>;
 
 // Strict: the UI must never receive a password.
 export const RoomEdit = z.strictObject({
@@ -419,8 +434,9 @@ export async function listRooms(): Promise<RoomsState> {
 	return RoomsState.parse(await invoke("list_rooms"));
 }
 
-export async function deleteRoom(id: string): Promise<DeleteResult> {
-	return DeleteResult.parse(await invoke("delete_room", { id }));
+/** A password that stays in the keyring comes as a notification, here and in `updateRoom`. */
+export async function deleteRoom(id: string): Promise<void> {
+	await invoke("delete_room", { id });
 }
 
 /** With an empty password and `room_id`, Rust probes with that room's saved password. */
@@ -449,8 +465,8 @@ export async function getRoom(id: string): Promise<RoomEdit> {
 export function updateRoom(
 	id: string,
 	input: UpdateRoomInput,
-): Promise<Result<UpdateResult, SaveError>> {
-	return call("update_room", { id, input }, UpdateResult, SaveError);
+): Promise<Result<null, SaveError>> {
+	return call("update_room", { id, input }, z.null(), SaveError);
 }
 
 export async function activateRoom(id: string): Promise<void> {
@@ -489,8 +505,12 @@ export async function getChat(): Promise<ChatEntry[]> {
 	return z.array(ChatEntry).parse(await invoke("get_chat"));
 }
 
-export function sendChat(text: string): Promise<Result<null, SayError>> {
-	return call("send_chat", { text }, z.null(), SayError);
+/** Sends `text` as your slot `slot`; only that slot gets the answer to a `!command`. */
+export function sendChat(
+	slot: string,
+	text: string,
+): Promise<Result<null, SayError>> {
+	return call("send_chat", { slot, text }, z.null(), SayError);
 }
 
 /** Hint autocomplete for your slot; null for others' slots or with no active room. */
@@ -575,10 +595,36 @@ export function setNotifyTypes(types: NotifyTypes): Promise<void> {
 	return save;
 }
 
+/** Whether the system shows the notifications too. */
+export async function getSystemNotes(): Promise<boolean> {
+	return z.boolean().parse(await invoke("get_system_notes"));
+}
+
+/** Rejects with a message and changes nothing when that can't be saved. */
+export async function setSystemNotes(on: boolean): Promise<void> {
+	await invoke("set_system_notes", { on });
+}
+
 /**
- * New chat lines, batched (≤ 4/s). Ids restart with each runner: reload with `getChat` when
- * `Overview.runner` changes, ignore events of another runner, and drop ids already shown.
+ * New chat lines, and those now about one more of your slots, batched (≤ 4/s). An id already shown
+ * replaces its line. Ids restart with each runner: reload with `getChat` when `Overview.runner`
+ * changes, and ignore events of another runner.
  */
 export function onChat(cb: (e: ChatEvent) => void): Promise<UnlistenFn> {
 	return listen("chat", (e) => cb(ChatEvent.parse(e.payload)));
+}
+
+/** The active room's notifications and those without a room, newest first. */
+export async function getNotes(): Promise<RoomNote[]> {
+	return z.array(RoomNote).parse(await invoke("get_notes"));
+}
+
+/** Marks these as read, whichever room they are of. Rejects with a message when that can't be saved. */
+export async function readNotes(ids: number[]): Promise<void> {
+	await invoke("read_notes", { ids });
+}
+
+/** New notifications, once saved; it can be of a room that was just left. */
+export function onNote(cb: (n: RoomNote) => void): Promise<UnlistenFn> {
+	return listen("note", (e) => cb(RoomNote.parse(e.payload)));
 }

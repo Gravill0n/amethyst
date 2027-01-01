@@ -31,6 +31,7 @@ test("each key triggers its own shortcut only", () => {
 	expect(hit({ ...alt, key: "8", code: "Digit8" })).toEqual(["game8"]);
 	expect(hit({ ...alt, key: "9", code: "Digit9" })).toEqual([]);
 	expect(hit({ ...alt, key: "h", code: "KeyH" })).toEqual(["hints"]);
+	expect(hit({ ...alt, key: "n", code: "KeyN" })).toEqual(["notes"]);
 	expect(hit({ ...alt, key: "c", code: "KeyC" })).toEqual(["chat"]);
 	expect(hit({ ...alt, key: "r", code: "KeyR" })).toEqual(["request"]);
 	expect(hit({ ctrlKey: true, key: ",", code: "Comma" })).toEqual(["settings"]);

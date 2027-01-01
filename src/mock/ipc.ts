@@ -16,6 +16,7 @@ import {
 	type ProbeSlot,
 	type ReceivedItem,
 	type RoomEdit,
+	type RoomNote,
 	type RoomPage,
 	type RoomProbe,
 	type RoomSummary,
@@ -26,6 +27,7 @@ import {
 	type UpdateRoomInput,
 	type WebTracker,
 } from "../ipc.ts";
+import { m } from "../paraglide/messages.js";
 
 const NAMES = [
 	"Gravi_Emerald",
@@ -77,7 +79,7 @@ export type MockState = {
 	notice: Overview["notice"];
 	ticks: number;
 	nextId: number;
-	/** The chat slot is reconnecting: send_chat fails. */
+	/** The chat slot is reconnecting: sending as it fails. */
 	chatDown: boolean;
 	chat: ChatEntry[];
 	chatNextId: number;
@@ -107,7 +109,7 @@ export type MockState = {
 	yamls?: string[];
 	/** `mockRegions`; absent means the usual MISSING. */
 	regions?: number;
-	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
+	/** `mockSetPrefsError`: set_slot_muted, set_notify_types and set_system_notes fail. */
 	setPrefsError?: boolean;
 	/** `mockGetPrefsError`: get_notify_types fails. */
 	getPrefsError?: boolean;
@@ -119,6 +121,8 @@ export type MockState = {
 	muted?: Record<string, boolean>;
 	/** Which types of notification are on; absent means all. */
 	notifyTypes?: NotifyTypes;
+	/** Whether the system shows the notifications too; absent means no. */
+	systemNotes?: boolean;
 	/** Hints about your slots, unsorted; absent in state saved before they existed. */
 	hints?: HintRow[];
 	/** Your slots' hint points by name. */
@@ -129,6 +133,10 @@ export type MockState = {
 	setupError?: boolean;
 	/** `mockNames=long`. */
 	longNames?: boolean;
+	/** Newest first, of all rooms; absent in state saved before they existed. */
+	notes?: RoomNote[];
+	/** `mockReadNotesError`: read_notes fails. */
+	readNotesError?: boolean;
 	/** What probe_room finds beside SLOTS. */
 	morePlayers: ProbeSlot[];
 };
@@ -384,6 +392,19 @@ function itemSend(
 	};
 }
 
+/** Like Rust's `concerned`: those of `mine` that an item, a hint or a goal names, or the one that got
+ * the answer. */
+function concerned(line: ChatLine, mine: string[], asker: string | null) {
+	const named = line.parts.filter((p) => p.kind === "player");
+	const about: Record<string, (string | null)[]> = {
+		ItemSend: named.map((p) => p.text),
+		Hint: named.map((p) => p.text),
+		Goal: [line.parts[0].text.split(" (Team")[0]],
+		CommandResult: [asker],
+	};
+	return mine.filter((n) => about[line.kind]?.includes(n)).sort();
+}
+
 /** Received before Amethyst connected, so without a time. */
 const received = (
 	name: string,
@@ -444,11 +465,97 @@ const SEED_CHAT: ChatLine[] = [
 	plain("Part", "Ash (Team #1) has left the game."),
 ];
 
+/** As many as Rust keeps per room. */
+const MAX_NOTES = 200;
+const DAY = 24 * 60 * 60_000;
+
+/** `n` notifications of room `room`, from 2 minutes to days old, the newer half unread. Their texts are
+ * the ones Rust builds (notify.rs), in the language of the moment. */
+function seedNotes(n: number, room: string, now: number): RoomNote[] {
+	if (!n) return [];
+	const opened = (cause: string, count: number) =>
+		m.notify_opened({ cause, checks: m.notify_checks_many({ count }) });
+	const since = (title: string) => `${title} · ${m.notify_since_last_time()}`;
+	const [emerald, zelda] = MY_SLOTS;
+	const texts: Pick<RoomNote, "kind" | "slot" | "title" | "body">[] = [
+		{
+			kind: "goal",
+			slot: emerald,
+			title: m.notify_unstuck({ name: emerald }),
+			body: [
+				m.notify_goal_in_logic(),
+				opened("Surf", 12),
+				m.notify_hint_one({ item: "Mach Bike", finding: "Link" }),
+			].join("\n"),
+		},
+		{
+			kind: "hint",
+			slot: zelda,
+			title: zelda,
+			body: m.notify_hint_one({ item: "Hookshot", finding: "Zelda" }),
+		},
+		{
+			kind: "goal",
+			slot: null,
+			title: m.notify_goal_reached_one({ name: "<b>Kirby</b>" }),
+			body: "Pokemon Emerald",
+		},
+		{
+			kind: "hint",
+			slot: emerald,
+			title: emerald,
+			body: m.notify_hint_from_you({
+				receiving: "<b>Ash</b>",
+				item: "Morph Ball",
+				location: "Route 104 - Item 2",
+			}),
+		},
+		{
+			kind: "checks",
+			slot: zelda,
+			title: zelda,
+			body: opened("Hookshot", 2),
+		},
+		{
+			kind: "checks",
+			slot: emerald,
+			title: since(emerald),
+			body: [
+				opened(m.notify_items({ count: 3 }), 7),
+				m.notify_hint_many({ count: 2 }),
+			].join("\n"),
+		},
+		{
+			kind: "checks",
+			slot: zelda,
+			title: m.notify_unstuck({ name: zelda }),
+			body: "A Link to the Past",
+		},
+		{
+			kind: "goal",
+			slot: null,
+			title: m.notify_goal_reached_many({ count: 3 }),
+			body: "Brock, Gary, Samus",
+		},
+		{
+			kind: "checks",
+			slot: emerald,
+			title: emerald,
+			body: m.notify_checks_one(),
+		},
+	];
+	return Array.from({ length: Math.min(n, MAX_NOTES) }, (_, i) => {
+		const time = now - 120_000 - Math.round(4 * DAY * (i / n) ** 3) - i;
+		const read = i >= n / 2;
+		return { room, id: time, time, ...texts[i % texts.length], read };
+	});
+}
+
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
  * `mockMine=<n>`: the first n slots are yours, up to 12 (by default 2).
- * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
- * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
+ * `mockNoKeyring=1` makes deleting a password room, or clearing its password, send a notification
+ * that it is still in the keyring, and saving any password give SecretStoreUnavailable (like Rust).
  * With `mockBanner=PasswordUnavailable`, activate_room can read the password again, unless
  * `mockNoKeyring=1`.
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
@@ -461,7 +568,7 @@ const SEED_CHAT: ChatLine[] = [
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
- * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
+ * `mockChatDown=1`: the chat slot is reconnecting, so sending as it gives NotConnected.
  * `mockNeverConnected=Connecting|Refused`: your first slot hasn't connected since the room opened, so
  * like Rust it has no checks, items, names, points or hints of its own, and its logic is Loading.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
@@ -487,7 +594,7 @@ const SEED_CHAT: ChatLine[] = [
  * points spent); `mockHintError=throw` makes it throw instead.
  * set_slot_muted saves without a restart; `mockSetPrefsError=1` makes it fail once its checks pass.
  * set_notify_types saves which types of notification are on (all at first) and fails with
- * `mockSetPrefsError=1` too; `mockGetPrefsError=1` makes get_notify_types fail.
+ * `mockSetPrefsError=1` too, as does set_system_notes (off at first); `mockGetPrefsError=1` makes get_notify_types fail.
  * `mockLocaleError=1` makes set_locale fail.
  * `mockSetup=none|found|outdated|no_tracker|ready|error` (by default ready, or what `mockLogic` says is
  * missing; then only the helper is for `not_set_up`): the user's Archipelago.
@@ -498,6 +605,9 @@ const SEED_CHAT: ChatLine[] = [
  * `mockNames=long`: the first room, its server, your first game, two other players, an item received, an
  * item hinted, and a region have long names without a space, and your second player's has `/?#%` and HTML
  * (LONG_NAMES).
+ * `mockNotes=<n>`: the first room has n notifications, at most 200 (`seedNotes`); by default none.
+ * `window.__mockNote({...})` adds one, of the active room unless told otherwise, and sends it.
+ * `mockReadNotesError=1` makes read_notes fail.
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -507,6 +617,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		...MOCK_TRACKER,
 		room_id: roomId === "none" ? null : roomId,
 	};
+	const mine = NAMES.slice(0, Number(params.get("mockMine")) || 2);
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
 		(_, i) => ({
@@ -516,7 +627,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			has_password: i % 2 === 0,
 			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
-			my_slots: NAMES.slice(0, Number(params.get("mockMine")) || 2),
+			my_slots: mine,
 			slots: SLOTS,
 			web_tracker: webTracker ? tracker : null,
 			team: 0,
@@ -542,6 +653,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			id: i,
 			time: now - (SEED_CHAT.length - i) * 60_000,
 			line,
+			slots: concerned(line, mine, mine[0]),
 		})),
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
@@ -557,6 +669,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		yamls: (params.get("mockYaml") ?? "wrong_game,ok").split(","),
 		regions: Number(params.get("mockRegions")) || undefined,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
+		readNotesError: params.get("mockReadNotesError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
@@ -569,6 +682,9 @@ export function seedMock(params: URLSearchParams): MockState {
 			],
 		setupError: params.get("mockSetup") === "error",
 		longNames: params.get("mockNames") === "long",
+		notes: rooms[0]
+			? seedNotes(Number(params.get("mockNotes")), rooms[0].id, now)
+			: [],
 		morePlayers: Array.from(
 			{ length: Number(params.get("mockPlayers")) },
 			(_, i) => ({
@@ -614,10 +730,45 @@ export function createMock(
 		return room.slots.find((x) => room.my_slots.includes(x.name))?.name ?? null;
 	}
 
-	function addChat(line: ChatLine) {
-		s.chat.push({ id: s.chatNextId++, time: Date.now(), line });
-		if (s.chat.length > 500) s.chat.shift();
+	/** `asker`: who gets this answer to a command. */
+	function addChat(line: ChatLine, asker: string | null = null) {
+		const slots = concerned(line, activeRoom()?.my_slots ?? [], asker);
+		s.chat.push({ id: s.chatNextId++, time: Date.now(), line, slots });
+		if (s.chat.length > 2000) s.chat.shift();
 	}
+
+	/** Keeps a new notification, like Rust's history, and gives it as the app gets it. */
+	function addNote(more: Partial<RoomNote> = {}): RoomNote {
+		const notes = s.notes ?? [];
+		const note: RoomNote = {
+			room: s.active,
+			id: Math.max(Date.now(), ...notes.map((n) => n.id + 1)),
+			time: Date.now(),
+			kind: "checks",
+			slot: MY_SLOTS[0],
+			title: MY_SLOTS[0],
+			body: m.notify_opened({
+				cause: "Surf",
+				checks: m.notify_checks_many({ count: 12 }),
+			}),
+			read: false,
+			...more,
+		};
+		const ofRoom = notes.filter((n) => n.room === note.room);
+		const oldest = ofRoom[MAX_NOTES - 1];
+		s.notes = [note, ...notes.filter((n) => n !== oldest)];
+		return out(note);
+	}
+
+	/** Adds a notification and sends it, like Rust's `note` event. */
+	async function emitNote(more?: Partial<RoomNote>) {
+		const note = addNote(more);
+		await emit("note", note);
+		return note;
+	}
+
+	const passwordLeft = (title: string, body: string) =>
+		emitNote({ room: null, kind: "keyring", slot: null, title, body });
 
 	/** The state of a slot that never connected, else undefined. */
 	const never = (room: MockRoom, name: string) =>
@@ -888,10 +1039,11 @@ export function createMock(
 				};
 			case "delete_room": {
 				const i = s.rooms.findIndex((r) => r.id === a.id);
-				const hadPassword = i >= 0 && s.rooms[i].has_password;
-				if (i >= 0) s.rooms.splice(i, 1);
+				const [room] = i >= 0 ? s.rooms.splice(i, 1) : [];
 				if (s.active === a.id) s.active = null;
-				return { keyring_unavailable: s.noKeyring && hadPassword };
+				if (room?.has_password && s.noKeyring)
+					await passwordLeft(room.name, m.notify_password_left_deleted());
+				return null;
 			}
 			case "probe_room": {
 				if (a.password === "wrong") throw { kind: "WrongPassword" };
@@ -940,10 +1092,9 @@ export function createMock(
 					team: input.team ?? 0,
 				});
 				if (s.active === room.id) restart();
-				return {
-					keyring_unavailable:
-						pw.kind === "Clear" && hadPassword && s.noKeyring,
-				};
+				if (pw.kind === "Clear" && hadPassword && s.noKeyring)
+					await passwordLeft(room.name, m.notify_password_left_cleared());
+				return null;
 			}
 			case "save_room": {
 				const input = a.input as SaveRoomInput;
@@ -991,6 +1142,18 @@ export function createMock(
 			case "get_chat":
 				emittedId = s.chatNextId;
 				return s.active ? s.chat : [];
+			case "get_notes":
+				return out(
+					(s.notes ?? [])
+						.filter((n) => n.room === s.active || n.room === null)
+						.sort((a, b) => b.id - a.id),
+				);
+			case "read_notes": {
+				if (s.readNotesError) throw "could not save the notifications";
+				const ids = a.ids as number[];
+				for (const n of s.notes ?? []) if (ids.includes(n.id)) n.read = true;
+				return null;
+			}
 			case "send_chat": {
 				// Errors are plain strings, as Rust serialises SayError.
 				const room = activeRoom();
@@ -998,11 +1161,16 @@ export function createMock(
 				const t = String(a.text ?? "").trim();
 				// `\p{Cc}` is what Rust `char::is_control` tests.
 				if (!t || /\p{Cc}/u.test(t) || [...t].length > 2000) throw "Invalid";
-				const slot = chatSlot(room);
-				if (!slot || s.chatDown || never(room, slot)) throw "NotConnected";
-				addChat(plain("Chat", `${slot}: ${t}`));
+				const row = overview()?.slots.find((r) => r.name === a.slot);
+				if (!row?.mine || row.state.kind !== "Connected") throw "NotConnected";
+				addChat(plain("Chat", `${row.name}: ${t}`));
+				// A bare !hint answers like MultiServer.py, without listing the hints.
+				const answer =
+					t === "!hint"
+						? `A hint costs ${row.hint_cost} points. You have ${row.hint_points} points.`
+						: `Mock reply to ${t}`;
 				if (t.startsWith("!"))
-					addChat(plain("CommandResult", `Mock reply to ${t}`));
+					addChat(plain("CommandResult", answer), row.name);
 				return null;
 			}
 			case "get_hint_names": {
@@ -1068,6 +1236,12 @@ export function createMock(
 				if (s.setPrefsError) throw `mock: ${cmd} failed`;
 				s.notifyTypes = a.types as NotifyTypes;
 				return null;
+			case "get_system_notes":
+				return s.systemNotes ?? false;
+			case "set_system_notes":
+				if (s.setPrefsError) throw `mock: ${cmd} failed`;
+				s.systemNotes = a.on as boolean;
+				return null;
 			default:
 				throw new Error(`mock ipc: unknown command ${cmd}`);
 		}
@@ -1112,6 +1286,8 @@ export function createMock(
 			if (lines.length)
 				await emit("chat", { runner: s.runner, lines: out(lines) });
 		},
+		addNote,
+		emitNote,
 		restart,
 		/** The user installs Universal Tracker. */
 		installTracker() {
@@ -1164,6 +1340,13 @@ export function installMockIpc() {
 	const params = new URLSearchParams(location.search);
 	const state = loadState(params) ?? seedMock(params);
 	const mock = createMock(params, state);
+	const save = () => {
+		try {
+			sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+		} catch {
+			// Storage unavailable: state just doesn't survive a reload.
+		}
+	};
 	mockIPC(
 		async (cmd, args) => {
 			try {
@@ -1174,11 +1357,7 @@ export function installMockIpc() {
 				if (o) void emit("overview", o);
 				return res;
 			} finally {
-				try {
-					sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-				} catch {
-					// Storage unavailable: state just doesn't survive a reload.
-				}
+				save();
 			}
 		},
 		{ shouldMockEvents: true },
@@ -1191,6 +1370,12 @@ export function installMockIpc() {
 		__mockInstallTracker: mock.installTracker,
 		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
 		__mockTick: () => mock.emitTick(),
+		/** A new notification now: see `addNote`. */
+		__mockNote: (more?: Partial<RoomNote>) => {
+			const sent = mock.emitNote(more);
+			save();
+			return sent;
+		},
 	});
 	if (params.get("mockTicks") !== "0") setInterval(() => mock.emitTick(), 2000);
 }

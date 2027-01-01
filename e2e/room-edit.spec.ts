@@ -226,7 +226,11 @@ test("a check that finds another seed saves nothing", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
-test("clearing a password with no keyring warns after saving", async ({
+/** The pop-up about the password of room `name`. */
+const left = (page: Page, name: string) =>
+	page.getByRole("group", { name, exact: true });
+
+test("clearing a password with no keyring saves, and a notification says it is still there", async ({
 	page,
 }) => {
 	await useLocale(page, "en");
@@ -234,11 +238,11 @@ test("clearing a password with no keyring warns after saving", async ({
 	await page.getByRole("link", { name: "Edit Room 1" }).click();
 	await removeButton(page).click();
 	await page.getByRole("button", { name: "Save changes" }).click();
-	await expect(page.getByRole("alert")).toHaveText(
+	await expect(page).toHaveURL((u) => u.pathname === "/");
+	await expect(left(page, "Room 1")).toContainText(
 		"Changes saved, but the old password could not be removed from the system keyring.",
 	);
-	await page.getByRole("button", { name: "Continue" }).click();
-	await expect(page).toHaveURL((u) => u.pathname === "/");
+	await expect(page.getByRole("alert")).toHaveCount(0);
 	await expect(
 		page
 			.getByRole("listitem", { name: "Room 1" })
@@ -599,7 +603,7 @@ test("delete asks first, ends on Rooms, and going back says it is gone", async (
 	expect(errors).toEqual([]);
 });
 
-test("delete with no keyring says so before going to Rooms", async ({
+test("delete with no keyring goes to Rooms, and a notification says so", async ({
 	page,
 }) => {
 	await useLocale(page, "en");
@@ -609,11 +613,42 @@ test("delete with no keyring says so before going to Rooms", async ({
 		.getByRole("dialog")
 		.getByRole("button", { name: "Delete" })
 		.click();
-	await expect(page.getByRole("alert")).toContainText("Room deleted, but");
-	await page.getByRole("button", { name: "Continue" }).click();
 	await expect(
 		page.getByRole("heading", { name: "No saved rooms yet" }),
 	).toBeVisible();
+	await expect(page.locator("[data-scroll-restoration-id=page]")).toBeFocused();
+	await expect(left(page, "Room 1")).toContainText("Room deleted, but");
+});
+
+test("a password left in the keyring is told of on the page you went to, with another room connected", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "fr");
+	await page.goto("/?mockRooms=2&mockNoKeyring=1&mockTicks=0");
+	await page.getByRole("button", { name: "Connecter Room 2" }).click();
+	await expect(page).toHaveURL((u) => u.pathname === "/room/room-2");
+	await page.getByRole("link", { name: /changer de salon$/ }).click();
+	const settings = page.getByRole("heading", { level: 1, name: "Réglages" });
+
+	await page.getByRole("link", { name: "Modifier Room 1" }).click();
+	const cleared = await hold(page, "update_room", true);
+	await page
+		.getByRole("button", { name: "Supprimer le mot de passe enregistré" })
+		.click();
+	await page.getByRole("button", { name: "Enregistrer" }).click();
+	await expect(
+		page.getByRole("button", { name: "Enregistrement…" }),
+	).toBeVisible();
+	await page.keyboard.press("Control+,");
+	await expect(settings).toBeVisible();
+	await expect(left(page, "Room 1")).toHaveCount(0);
+	await cleared();
+	await expect(left(page, "Room 1")).toContainText(
+		"Modifications enregistrées, mais l'ancien mot de passe n'a pas pu être retiré du trousseau système.",
+	);
+	await expect(settings).toBeVisible();
+	expect(errors).toEqual([]);
 });
 
 test("hundreds of players: a filter, and Save always in view", async ({
@@ -713,24 +748,26 @@ test("a save or a delete that ends while you type in the chat leaves you there",
 	await page.keyboard.type(" message?");
 	await expect(chat).toHaveValue("half a message?");
 
-	// Its password stays in the keyring: a page says so first.
+	// Its password stays in the keyring: a pop-up says so, and takes no focus.
 	const cleared = await hold(page, "update_room");
 	await page.getByRole("link", { name: "Edit Room 1" }).click();
 	await removeButton(page).click();
 	await page.getByRole("button", { name: "Save changes" }).click();
 	await chat.fill("");
 	await cleared();
-	await expect(page.getByRole("alert")).toBeVisible();
+	await expect(rooms).toBeVisible();
+	const popUp = left(page, "Room 1");
+	await expect(popUp).toBeVisible();
 	await page.keyboard.type("hello?");
 	await expect(chat).toHaveValue("hello?");
-	// A click is yours: the new page has the focus.
-	await page.getByRole("button", { name: "Continue" }).click();
-	await expect(rooms).toBeVisible();
-	const column = page.locator("[data-scroll-restoration-id=page]");
-	await expect(column).toBeFocused();
+	// It is over the button that deletes.
+	await popUp.getByRole("button").click();
 
 	const deleted = await hold(page, "delete_room");
+	// A click is yours: the new page has the focus.
 	await page.getByRole("link", { name: "Edit Room 2" }).click();
+	const column = page.locator("[data-scroll-restoration-id=page]");
+	await expect(column).toBeFocused();
 	await page.getByRole("button", { name: "Delete room" }).click();
 	await page
 		.getByRole("dialog")

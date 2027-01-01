@@ -1,7 +1,7 @@
 # v2 design: apworld logic, new screens, notifications in the app
 
 Decided 2026-12-30, after the proof of concept (M0–M5). This is the spec for M6, M7 and M8 of the
-[roadmap](../ROADMAP.md). M6 and M7 are built; M8 is not yet.
+[roadmap](../ROADMAP.md). All three are built.
 
 ## Why
 - PopTracker packs caused large bugs and slowness, and many games have no pack.
@@ -128,8 +128,8 @@ Mockups were drawn for 12 screens and are kept outside this public repo, in `tas
 **On every page of a connected room**
 - **Sidebar:** the room (opens Rooms), Room overview, Hints with its count, then your games with their in-logic
   count or "Stuck" / "No logic" and a small progress bar, and Settings at the bottom. Each entry shows its shortcut.
-- **Top bar:** back, forward, the "Go to a game, check, item or player" box, and (M8) the bell with its unread count.
-- **Chat** on the right, with the name it sends as. Room chat in M7, per game in M8.
+- **Top bar:** back, forward, the "Go to a game, check, item or player" box, and the bell with its unread count.
+- **Chat** on the right, with the name it sends as. The room's, or the game's on its page.
 - With no room connected there are no games and no chat.
 - **Below 1360 px wide** (the default window included) the sidebar is a narrow strip: short game names with their
   count, the full name on hover or focus. The chat is always visible.
@@ -172,13 +172,24 @@ Mockups were drawn for 12 screens and are kept outside this public repo, in `tas
 
 ## Chat and notifications (M8)
 - **Answers to commands.** The server answers a command only on the connection that sent it, and skips connections
-  tagged `NoText`. Today that is all of yours but one, so all your slots will receive text. Lines sent to everyone
-  are taken from the chat slot only, private answers from each slot.
+  tagged `NoText`, so all your slots receive text. Private answers, hints and items are taken from each slot; lines
+  sent to everyone from the chat slot, or your next connected one while it is down. Equal lines within 2 s are one.
+  The server's greeting comes from the chat slot only.
+- **Size:** the last 2,000 lines are kept. A line has at most 200 parts and 10,000 characters.
 - **Chat on a game page:** lines that involve the slot (items sent or received, hints, answers) plus player
-  messages. A half-typed message survives a page change.
+  messages and the server's. Joins and departures show in the room chat only. "Whole room" shows everything; you still
+  send as the game you are on. A half-typed message survives a page change and goes out as the game you are on then.
 - **History:** the last 200 notifications per room, saved in the config folder with their slot and read state.
   Entries are plain text and stay in the language they were written in. A damaged file loses only the history.
-- **Pop-ups** show the same notifications for a few seconds, are announced to screen readers, and open the game.
+- **Read** means acted on: opened from the panel or its pop-up, its pop-up closed, or "Mark all as read". One that
+  times out stays unread. A goal opens the overview, the others their game.
+- **Pop-ups:** at most 3, for 8 s, in the corner of the page and never over the chat. They wait while the pointer or the
+  focus is on one, never take the focus, and are announced to screen readers. None shows while the panel is open or
+  the window is hidden. A switch in Settings turns them off.
+- **A password left in the keyring** after a delete or "Remove" gives an entry without a room, which stays once the room is
+  gone. Its pop-up stays until closed and doesn't count in the 3.
+- **Wording:** the title is the game's name, or says that it is no longer stuck or who reached their goal. A hint says
+  where the item is only when it is in your world.
 - **System notifications** are a switch, off by default, also for existing settings files. The M5 rules (what counts
   as new, batching, mutes, launch summary) don't change.
 

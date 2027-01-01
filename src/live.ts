@@ -34,7 +34,8 @@ export function useOverview(id?: string): Overview | null {
 	return id === undefined || o?.room_id === id ? o : null;
 }
 
-function subscribe(l: () => void) {
+/** Calls `l` at each change of the connected room; gives what stops it. */
+export function subscribe(l: () => void) {
 	listeners.add(l);
 	return () => {
 		listeners.delete(l);

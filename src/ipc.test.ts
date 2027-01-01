@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
@@ -12,10 +13,12 @@ import {
 	getChat,
 	getHintNames,
 	getLogicSetup,
+	getNotes,
 	getNotifyTypes,
 	getOverview,
 	getRoom,
 	getSlot,
+	getSystemNotes,
 	HintError,
 	HintNames,
 	HintRow,
@@ -26,14 +29,17 @@ import {
 	NotifyTypes,
 	Overview,
 	onChat,
+	onNote,
 	onOverview,
 	ProbeError,
 	probeRoom,
 	RoomEdit,
+	RoomNote,
 	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	RoomsState,
+	readNotes,
 	requestHint,
 	resolveRoomPage,
 	SaveError,
@@ -46,6 +52,7 @@ import {
 	setLocale,
 	setNotifyTypes,
 	setSlotMuted,
+	setSystemNotes,
 	setUpHelper,
 	type UpdateRoomInput,
 	updateRoom,
@@ -57,6 +64,8 @@ import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
 // mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
 beforeAll(() => {
 	vi.stubGlobal("window", globalThis);
+	// For the mock's notifications.
+	vi.stubGlobal("localStorage", { getItem: () => "en", setItem() {} });
 });
 afterEach(() => clearMocks());
 
@@ -153,8 +162,9 @@ test("schemas accept the Rust serde shapes", () => {
 				],
 				item_send: [1, 2],
 			},
-		}).line.item_send,
-	).toEqual([1, 2]);
+			slots: ["G"],
+		}),
+	).toMatchObject({ line: { item_send: [1, 2] }, slots: ["G"] });
 	// Same JSON as app.rs `chat_event_carries_its_runner`.
 	expect(ChatEvent.parse({ runner: 2, lines: [] }).runner).toBe(2);
 	expect(SayError.parse("NotConnected")).toBe("NotConnected");
@@ -548,39 +558,102 @@ test("mock names the room and gives your slots' newest item like Rust", async ()
 	expect(items().Gravi_Emerald).toEqual({ ...got, time: null });
 });
 
-test("mock send_chat echoes, answers commands and validates like Rust", async () => {
-	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
-	const before = ChatEntry.array().parse(await mock.handle("get_chat", {}));
-	expect(await mock.handle("send_chat", { text: "  !hint Surf " })).toBeNull();
-	const added = ChatEntry.array()
+/** What each chat line says and which of your slots it is about. */
+const chatOf = async (mock: ReturnType<typeof createMock>) =>
+	ChatEntry.array()
 		.parse(await mock.handle("get_chat", {}))
-		.slice(before.length);
-	expect(added.map((e) => [e.line.kind, e.line.parts[0].text])).toEqual([
-		["Chat", "Gravi_Emerald: !hint Surf"],
-		["CommandResult", "Mock reply to !hint Surf"],
-	]);
-	for (const bad of ["", "   ", "a\nb", "x".repeat(2001)]) {
-		expect(await mock.handle("send_chat", { text: bad }).catch((e) => e)).toBe(
-			"Invalid",
-		);
-	}
-	expect(await mock.handle("send_chat", { text: "x".repeat(2000) })).toBeNull();
+		.map((e) => [
+			e.line.kind,
+			e.line.parts.map((p) => p.text).join(""),
+			e.slots,
+		]);
 
+test("mock chat lines name your slots they are about, like Rust's concerned", async () => {
+	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
+	const chat = await chatOf(mock);
+	expect(chat.map(([kind, , slots]) => [kind, slots])).toEqual([
+		["Join", []],
+		["ItemSend", ["Gravi_Emerald"]],
+		["ItemSend", ["Gravi_Zelda"]],
+		["ItemSend", []],
+		["Hint", ["Gravi_Emerald"]],
+		["Chat", []],
+		["ServerChat", []],
+		["Countdown", []],
+		["CommandResult", ["Gravi_Emerald"]],
+		["Goal", []],
+		["Part", []],
+	]);
+	// The 12th send goes from the first slot to itself, the 13th from the second to the third.
+	for (let i = 0; i < 13; i++) mock.tick();
+	expect((await chatOf(mock)).slice(-2).map((l) => l[2])).toEqual([
+		["Gravi_Emerald"],
+		["Gravi_Zelda"],
+	]);
+
+	// With more of your slots: both ends of an item, sorted, and who reached a goal.
+	const five = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockMine=5"),
+	);
+	const slots = (await chatOf(five)).map((l) => l[2]);
+	expect(slots[1]).toEqual(["Ash", "Gravi_Emerald"]);
+	expect(slots[9]).toEqual(["Brock"]);
+});
+
+test("mock send_chat echoes, answers the sending slot and validates like Rust", async () => {
+	const mock = createMock(
+		new URLSearchParams("mockRooms=1&mockActive=1&mockMine=4"),
+	);
+	const send = (slot: string, text: string) =>
+		mock.handle("send_chat", { slot, text }).catch((e) => e);
+	const before = (await chatOf(mock)).length;
+	expect(await send("Gravi_Emerald", "  !hint Surf ")).toBeNull();
+	expect(await send("Gravi_Zelda", "!hint")).toBeNull();
+	expect(await send("Gravi_Emerald", "!hint")).toBeNull();
+	const sent = [
+		["Chat", "Gravi_Emerald: !hint Surf", []],
+		["CommandResult", "Mock reply to !hint Surf", ["Gravi_Emerald"]],
+		["Chat", "Gravi_Zelda: !hint", []],
+		[
+			"CommandResult",
+			"A hint costs 6 points. You have 2 points.",
+			["Gravi_Zelda"],
+		],
+		["Chat", "Gravi_Emerald: !hint", []],
+		[
+			"CommandResult",
+			"A hint costs 5 points. You have 12 points.",
+			["Gravi_Emerald"],
+		],
+	];
+	expect((await chatOf(mock)).slice(before)).toEqual(sent);
+	for (const bad of ["", "   ", "a\nb", "x".repeat(2001)])
+		expect(await send("Gravi_Emerald", bad)).toBe("Invalid");
+	// Not yours, not in the room, yours but reconnecting.
+	for (const slot of ["Brock", "nobody", "Misty"])
+		expect(await send(slot, "hi")).toBe("NotConnected");
+	expect(await chatOf(mock)).toHaveLength(before + sent.length);
+	expect(await send("Gravi_Emerald", "x".repeat(2000))).toBeNull();
+
+	// Only the chat slot is down.
 	const down = createMock(
 		new URLSearchParams("mockRooms=1&mockActive=1&mockChatDown=1"),
 	);
-	expect(await down.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
-		"NotConnected",
-	);
+	const hi = (slot: string) =>
+		down.handle("send_chat", { slot, text: "hi" }).catch((e) => e);
+	expect(await hi("Gravi_Emerald")).toBe("NotConnected");
+	expect(await hi("Gravi_Zelda")).toBeNull();
 	const o = Overview.parse(await down.handle("get_overview", {}));
 	expect(o.slots.find((r) => r.name === o.chat_slot)?.state.kind).toBe(
 		"Reconnecting",
 	);
 	const none = createMock(new URLSearchParams("mockRooms=1"));
 	expect(await none.handle("get_chat", {})).toEqual([]);
-	expect(await none.handle("send_chat", { text: "hi" }).catch((e) => e)).toBe(
-		"NotConnected",
-	);
+	expect(
+		await none
+			.handle("send_chat", { slot: "Gravi_Emerald", text: "hi" })
+			.catch((e) => e),
+	).toBe("NotConnected");
 });
 
 test("mock hints: both directions, found and unfound, points, cost and stuck", async () => {
@@ -879,8 +952,11 @@ test("wrappers call the documented commands", async () => {
 	expect(saved.ok).toBe(true);
 	await deleteRoom("room-1");
 	expect(await getChat()).toEqual([]); // the saved room is connected: a new chat
-	// It was saved with no slots, so it has no chat slot.
-	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
+	// It was saved with no slots, so none is connected.
+	expect(await sendChat("Gravi_Emerald", "hi")).toEqual({
+		ok: false,
+		error: "NotConnected",
+	});
 	expect(await resolveRoomPage("https://h/room/x")).toMatchObject({ ok: true });
 	expect(await resolveRoomPage("http://h")).toEqual({
 		ok: false,
@@ -908,7 +984,7 @@ test("wrappers call the documented commands", async () => {
 	});
 	expect(calls[5][1]).toMatchObject({ input: { known_slot: "Gravi_Emerald" } });
 	expect(calls[6][1]).toEqual({ id: "room-1" });
-	expect(calls[8][1]).toEqual({ text: "hi" });
+	expect(calls[8][1]).toEqual({ slot: "Gravi_Emerald", text: "hi" });
 	expect(calls[9][1]).toEqual({ url: "https://h/room/x" });
 });
 
@@ -1012,6 +1088,27 @@ test("getNotifyTypes and setNotifyTypes reject when their command fails", async 
 	await expect(getNotifyTypes()).rejects.toBe("mock: get_notify_types failed");
 });
 
+test("system notes are off, then as last saved, even after a reload, and can fail", async () => {
+	const params = new URLSearchParams();
+	const state = seedMock(params);
+	const mock = createMock(params, state);
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(await getSystemNotes()).toBe(false);
+	await setSystemNotes(true);
+	expect(await getSystemNotes()).toBe(true);
+
+	const reloaded = createMock(params, JSON.parse(JSON.stringify(state)));
+	mockIPC((cmd, args) => reloaded.handle(cmd, args));
+	expect(await getSystemNotes()).toBe(true);
+
+	const failing = createMock(new URLSearchParams("mockSetPrefsError=1"));
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	await expect(setSystemNotes(true)).rejects.toBe(
+		"mock: set_system_notes failed",
+	);
+	expect(await getSystemNotes()).toBe(false);
+});
+
 test("setNotifyTypes calls are sent one at a time, in order, past a failed one", async () => {
 	const sent: { types: unknown; end: (error?: string) => void }[] = [];
 	mockIPC(
@@ -1040,16 +1137,22 @@ test("setNotifyTypes calls are sent one at a time, in order, past a failed one",
 test("sendChat resolves null when sent", async () => {
 	const mock = createMock(new URLSearchParams("mockRooms=1&mockActive=1"));
 	mockIPC((cmd, args) => mock.handle(cmd, args));
-	expect(await sendChat("hello")).toEqual({ ok: true, value: null });
+	expect(await sendChat("Gravi_Zelda", "hello")).toEqual({
+		ok: true,
+		value: null,
+	});
 	const chat = await getChat();
-	expect(chat[chat.length - 1].line.parts[0].text).toBe("Gravi_Emerald: hello");
+	expect(chat[chat.length - 1].line.parts[0].text).toBe("Gravi_Zelda: hello");
 });
 
 test("sendChat errors come back as typed results", async () => {
 	const mock = createMock(new URLSearchParams("mockRooms=1"));
 	mockIPC((cmd, args) => mock.handle(cmd, args));
 	expect(await getChat()).toEqual([]); // no active room
-	expect(await sendChat("hi")).toEqual({ ok: false, error: "NotConnected" });
+	expect(await sendChat("Gravi_Emerald", "hi")).toEqual({
+		ok: false,
+		error: "NotConnected",
+	});
 });
 
 test("probe and save errors come back as typed results", async () => {
@@ -1099,16 +1202,82 @@ test("onChat delivers only new lines", async () => {
 	expect(got[0].lines.map((e) => e.id)).toEqual([seed[seed.length - 1].id + 1]);
 });
 
-test("mock delete records the call and can report an unavailable keyring", async () => {
+test("RoomNote accepts the Rust serde shape, and nothing else", () => {
+	// Same JSON as app.rs `RoomNote`.
+	const n = {
+		room: "r1",
+		id: 1_798_761_600_001,
+		time: 1_798_761_600_000,
+		kind: "hint",
+		slot: "P1",
+		title: "P1",
+		body: "New hint: Hookshot is in P2's world\n1 new check",
+		read: false,
+	};
+	expect(RoomNote.parse(n)).toEqual(n);
+	const ofNone = { ...n, room: null, kind: "keyring", slot: null, body: "" };
+	expect(RoomNote.parse(ofNone)).toEqual(ofNone);
+	expect(RoomNote.safeParse({ ...n, kind: "other" }).success).toBe(false);
+	expect(RoomNote.safeParse({ ...n, read: undefined }).success).toBe(false);
+});
+
+test("mock notes: seeded for the first room, read like Rust, kept over a reload", async () => {
+	const params = new URLSearchParams("mockRooms=2&mockActive=1&mockNotes=12");
+	const state = seedMock(params);
+	const mock = createMock(params, state);
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const seeded = await getNotes();
+	expect(seeded).toHaveLength(12);
+	expect(seeded.map((n) => n.id)).toEqual(
+		seeded.map((n) => n.id).sort((a, b) => b - a),
+	);
+	expect(new Set(seeded.map((n) => n.kind))).toEqual(
+		new Set(["checks", "hint", "goal"]),
+	);
+	expect(seeded.filter((n) => !n.read)).toHaveLength(6);
+	const texts = seeded.map((n) => `${n.title} | ${n.body}`);
+	expect(texts).toContain(
+		"Gravi_Zelda | New hint: Hookshot is in Zelda's world",
+	);
+	expect(texts).toContain("<b>Kirby</b> reached their goal | Pokemon Emerald");
+
+	const got: RoomNote[] = [];
+	const unlisten = await onNote((n) => got.push(n));
+	const added = await mock.emitNote({ title: "Mine" });
+	unlisten();
+	expect(got).toEqual([added]);
+	expect(added).toMatchObject({ room: "room-1", title: "Mine", read: false });
+
+	await readNotes([added.id, 1]);
+	const reloaded = createMock(params, JSON.parse(JSON.stringify(state)));
+	mockIPC((cmd, args) => reloaded.handle(cmd, args));
+	expect(await getNotes()).toEqual([{ ...added, read: true }, ...seeded]);
+
+	await activateRoom("room-2");
+	expect(await getNotes()).toEqual([]);
+});
+
+test("mock delete tells of a password left in the keyring", async () => {
 	const mock = createMock(new URLSearchParams("mockRooms=2&mockNoKeyring=1"));
-	expect(await mock.handle("delete_room", { id: "room-1" })).toEqual({
-		keyring_unavailable: true,
-	});
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const got: RoomNote[] = [];
+	const unlisten = await onNote((n) => got.push(n));
+	await deleteRoom("room-1");
 	// room-2 has no password, so there is no keyring entry to lose.
-	expect(await mock.handle("delete_room", { id: "room-2" })).toEqual({
-		keyring_unavailable: false,
-	});
-	expect(mock.calls.map((c) => c.cmd)).toEqual(["delete_room", "delete_room"]);
+	await deleteRoom("room-2");
+	unlisten();
+	expect(got).toEqual([
+		expect.objectContaining({
+			room: null,
+			kind: "keyring",
+			slot: null,
+			title: "Room 1",
+			body: "Room deleted, but its password could not be removed from the system keyring.",
+			read: false,
+		}),
+	]);
+	// Kept, though its room is gone.
+	expect(await getNotes()).toEqual(got);
 	expect(RoomsState.parse(await mock.handle("list_rooms", {})).rooms).toEqual(
 		[],
 	);
@@ -1161,7 +1330,7 @@ test("room edit wrappers call get_room, update_room and probe with room_id", asy
 	const mock = createMock(
 		new URLSearchParams("mockRooms=2&mockActive=1&mockNoKeyring=1"),
 	);
-	mockIPC((cmd, args) => mock.handle(cmd, args));
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
 
 	const room = await getRoom("room-1");
 	expect(room).toMatchObject({
@@ -1210,11 +1379,15 @@ test("room edit wrappers call get_room, update_room and probe with room_id", asy
 
 	expect(await updateRoom("room-1", input({}))).toEqual({
 		ok: true,
-		value: { keyring_unavailable: false },
+		value: null,
 	});
+	expect(await getNotes()).toEqual([]);
 	expect(
 		await updateRoom("room-1", input({ password: { kind: "Clear" } })),
-	).toEqual({ ok: true, value: { keyring_unavailable: true } });
+	).toEqual({ ok: true, value: null });
+	expect(await getNotes()).toMatchObject([
+		{ room: null, kind: "keyring", title: "Renamed" },
+	]);
 	expect(await getRoom("room-1")).toMatchObject({
 		name: "Renamed",
 		has_password: false,
@@ -1418,4 +1591,55 @@ test("mockSetup=error refuses the chosen file and fails the set-up", async () =>
 		error: { kind: "WriteFailed" },
 	});
 	expect(await getLogicSetup()).toEqual(before);
+});
+
+test("the commands and events are those of app.rs, with the same arguments", () => {
+	const read = (path: string) =>
+		readFileSync(new URL(path, import.meta.url), "utf8");
+	const rust = read("../src-tauri/src/app.rs");
+	const page = read("./ipc.ts");
+	const names = (text: string, name: RegExp) =>
+		[...text.matchAll(name)].map((found) => found[1]).sort();
+
+	const handled = names(
+		rust.match(/generate_handler!\[([^\]]*)\]/)?.[1] ?? "",
+		/(\w+)/g,
+	);
+	const inRust: Record<string, string[]> = {};
+	for (const [, options, command, params] of rust.matchAll(
+		/#\[tauri::command(.*)\]\s+(?:async )?fn (\w+)\(([^)]*)\)/g,
+	))
+		if (handled.includes(command))
+			inRust[command] = names(params, /(\w+): /g)
+				.filter((name) => !["app", "state", "window"].includes(name))
+				// Tauri's own default.
+				.map((name) =>
+					options.includes("snake_case")
+						? name
+						: name.replace(/_(.)/g, (_, c) => c.toUpperCase()),
+				);
+
+	const sent = [
+		...page.matchAll(
+			/\b(?:invoke|call)(?:<\w+>)?\(\s*"(\w+)"(?:,\s*(\{[^}]*\}|args))?/g,
+		),
+	];
+	// All but the one in `call` itself.
+	expect(sent).toHaveLength(
+		names(page, /\b(invoke|call)(?:<\w+>)?\(/g).length - 1,
+	);
+	for (const { 1: command, 2: args = "", index } of sent) {
+		// `args` is the function's own parameter: its type has the keys.
+		const keys =
+			args === "args"
+				? page.slice(page.lastIndexOf("args: {", index) + 6, index)
+				: args;
+		expect({
+			[command]: names(keys.split("}")[0], /[{,;]\s*(\w+)/g),
+		}).toEqual({ [command]: inRust[command] });
+	}
+
+	const events = names(page, /\blisten\("(\w+)"/g);
+	expect(events).not.toEqual([]);
+	expect(names(rust, /\.emit\(\s*"(\w+)"/g)).toEqual(events);
 });

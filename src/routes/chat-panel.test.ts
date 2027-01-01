@@ -1,8 +1,10 @@
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { ChatEntry } from "../ipc.ts";
 import { createMock } from "../mock/ipc.ts";
 import {
+	chatLines,
 	checkSay,
 	followChat,
 	itemKind,
@@ -20,18 +22,47 @@ const entry = (id: number, text = `line ${id}`): ChatEntry => ({
 	id,
 	time: id,
 	line: { kind: "Chat", parts: [{ kind: "text", text }] },
+	slots: [],
 });
 
-test("merge dedupes by id, keeps id order, caps at the newest 500", () => {
+test("merge dedupes by id, keeps id order, caps at the newest 2,000", () => {
 	const merged = mergeChat([entry(1), entry(2)], [entry(2, "again"), entry(0)]);
 	expect(merged.map((e) => e.id)).toEqual([0, 1, 2]);
 	expect(merged[2].line.parts[0].text).toBe("again");
 	const many = mergeChat(
 		[],
-		Array.from({ length: 600 }, (_, i) => entry(i)),
+		Array.from({ length: 2100 }, (_, i) => entry(i)),
 	);
-	expect(many).toHaveLength(500);
+	expect(many).toHaveLength(2000);
 	expect(many[0].id).toBe(100);
+});
+
+test("a game's chat has its own lines and the players' messages, the newest 500", () => {
+	const line = (id: number, kind: string, slots: string[] = []) => ({
+		...entry(id),
+		line: { kind, parts: [] },
+		slots,
+	});
+	const room = [
+		line(0, "Join"),
+		line(1, "ItemSend", ["A", "B"]),
+		line(2, "ItemSend", ["B"]),
+		line(3, "Chat"),
+		line(4, "CommandResult", ["B"]),
+		line(5, "ServerChat"),
+		line(6, "ItemSend"),
+	];
+	expect(chatLines(room, "A").map((e) => e.id)).toEqual([1, 3, 5]);
+	expect(chatLines(room, null)).toEqual(room);
+
+	// Counted after the filter: the others' 1,500 items don't push A's line out.
+	const release = Array.from({ length: 1500 }, (_, i) =>
+		line(10 + i, "ItemSend", ["B"]),
+	);
+	expect(chatLines([...room, ...release], "A")).toHaveLength(3);
+	expect(chatLines([...room, ...release], "B").map((e) => e.id)).toEqual(
+		release.slice(-500).map((e) => e.id),
+	);
 });
 
 test("item flags: progression > useful > trap > filler", () => {
@@ -116,6 +147,30 @@ test("followChat listens before loading, so no line is lost in between", async (
 	stop();
 	await mock.emitTick();
 	expect(lines()).toHaveLength(seeded + 1);
+});
+
+test("followChat keeps a line changed while the older buffer loads", async () => {
+	const { mock, stop, settle, lines } = follow();
+	// The buffer as read by Rust, whose answer comes after the event.
+	const loaded = await mock.handle("get_chat", {});
+	let answer = (_: unknown) => {};
+	const late = new Promise((r) => {
+		answer = r;
+	});
+	vi.spyOn(mock, "handle").mockReturnValueOnce(late);
+	await settle();
+	const changed = { ...entry(3), slots: ["Gravi_Emerald", "Gravi_Zelda"] };
+	await emit("chat", { runner: 1, lines: [changed] });
+	answer(loaded);
+	await settle();
+	expect(lines()).toHaveLength(11);
+	expect(lines()[3]).toEqual(changed);
+
+	// Later changes still replace it.
+	const again = { ...changed, slots: [] };
+	await emit("chat", { runner: 1, lines: [again] });
+	expect(lines()[3]).toEqual(again);
+	stop();
 });
 
 test("followChat ignores another runner's lines; a restart starts ids over", async () => {

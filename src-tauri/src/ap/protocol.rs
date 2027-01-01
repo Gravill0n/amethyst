@@ -39,7 +39,7 @@ pub const CLIENT_VERSION: Version = Version {
     build: 8,
 };
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct NetworkItem {
     pub item: i64,
     pub location: i64,
@@ -192,7 +192,7 @@ pub struct Bounced {
 }
 
 /// One `JSONMessagePart`. `type` absent means plain text; ids arrive as strings in `text`.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct JsonPart {
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
@@ -211,7 +211,7 @@ pub struct JsonPart {
 }
 
 /// `PrintJSON`. Which optional fields are set depends on `type` (ItemSend, Hint, Join, Chat, …).
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct PrintJson {
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,

@@ -54,7 +54,7 @@ test("your slots open their page, and others' get an alert", async ({
 		.click();
 	await expect(page).toHaveURL(/\/room\/room-1\/slot\/Gravi_Emerald$/);
 	await expect(
-		page.getByRole("heading", { name: "Gravi_Emerald" }),
+		page.getByRole("heading", { name: "Gravi_Emerald", exact: true }),
 	).toBeVisible();
 	await expect(page.getByText("The goal isn't in logic yet")).toBeVisible();
 	// One page: no tabs, and no goal to choose.
@@ -78,7 +78,7 @@ test("your slots open their page, and others' get an alert", async ({
 		.getByRole("link", { name: "Gravi_Zelda" })
 		.click();
 	await expect(
-		page.getByRole("heading", { name: "Gravi_Zelda" }),
+		page.getByRole("heading", { name: "Gravi_Zelda", exact: true }),
 	).toBeVisible();
 	await expect(page.getByText("The goal is in logic")).toBeVisible();
 	await expect(list(page, /^Items received/)).toHaveCount(5);
@@ -434,7 +434,7 @@ test("a late answer replaces no newer one, nor another slot's", async ({
 
 	await goTo(page, "Gravi_Zelda");
 	await expect(
-		page.getByRole("heading", { name: "Gravi_Zelda" }),
+		page.getByRole("heading", { name: "Gravi_Zelda", exact: true }),
 	).toBeVisible();
 	const zelda = await holdNext(page, "get_slot");
 	await tick(page);
@@ -1624,7 +1624,7 @@ test("Alt+R works on a game's page only, and going to another game closes the fo
 	await page.keyboard.press("Alt+2");
 	const main = page.getByRole("main");
 	await expect(
-		main.getByRole("heading", { name: "Gravi_Zelda" }),
+		main.getByRole("heading", { name: "Gravi_Zelda", exact: true }),
 	).toBeVisible();
 	await expect(dialogs).toHaveCount(0);
 	await page.keyboard.press("Alt+r");

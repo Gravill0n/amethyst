@@ -57,9 +57,11 @@ pub fn render(
         slot.and_then(|s| roster.slot_info.get(&s))
             .map_or("", |s| s.game.as_str())
     };
+    let mut left = MAX_LINE_CHARS;
     let parts = p
         .data
         .iter()
+        .take(MAX_PARTS)
         .map(|part| {
             let text = part.text.clone().unwrap_or_default();
             let id = text.parse::<i64>().ok();
@@ -94,9 +96,11 @@ pub fn render(
                 // `text`, `color` and types newer than us: plain text.
                 _ => (ChatPartKind::Text, text, None, false),
             };
+            let text = truncate(text, left.min(MAX_PART_CHARS));
+            left -= text.chars().count();
             ChatPart {
                 kind,
-                text: truncate(text),
+                text,
                 flags,
                 mine,
             }
@@ -107,17 +111,57 @@ pub fn render(
         _ => None,
     };
     ChatLine {
-        kind: p.kind.clone().unwrap_or_default(),
+        kind: truncate(p.kind.clone().unwrap_or_default(), MAX_PART_CHARS),
         parts,
         item_send,
     }
 }
 
+/// Whether `p` is taken from `roster`'s connection even if lines to everyone are taken from another
+/// one. `MultiServer.py` at tag 0.6.8: `notify_hints` and `notify_client` send hints and command
+/// answers to the concerned slots only. Your own `Chat` line goes to everyone, but on your connection
+/// it comes before its answer.
+pub fn is_own(p: &PrintJson, roster: &SlotState) -> bool {
+    match p.kind.as_deref() {
+        Some("Hint" | "CommandResult" | "AdminCommandResult") => true,
+        Some("Chat") => p.slot == Some(roster.slot) && p.team == Some(roster.team),
+        _ => false,
+    }
+}
+
+/// The names of those of your slots (`mine`) that `p`, received by `roster`'s slot, is about: who
+/// sends and who receives an item (every member, for an item-link group), who reached a goal,
+/// released or collected, who got a command's answer.
+pub fn concerned(p: &PrintJson, roster: &SlotState, mine: &BTreeSet<i64>) -> BTreeSet<String> {
+    let about = match p.kind.as_deref() {
+        // The same numbers are other players there.
+        _ if p.team.is_some_and(|t| t != roster.team) => [None, None],
+        Some("ItemSend" | "Hint" | "ItemCheat") => [p.item.as_ref().map(|i| i.player), p.receiving],
+        Some("Goal" | "Release" | "Collect") => [p.slot, None],
+        Some("CommandResult" | "AdminCommandResult") => [Some(roster.slot), None],
+        _ => [None, None],
+    };
+    let info = |n: &i64| roster.slot_info.get(n);
+    let members = (about.iter().flatten())
+        .filter_map(info)
+        .flat_map(|s| &s.group_members);
+    (about.iter().flatten().chain(members))
+        .filter(|n| mine.contains(n))
+        .filter_map(info)
+        .map(|s| s.name.clone())
+        .collect()
+}
+
 /// Longest chat part text kept, in chars.
 const MAX_PART_CHARS: usize = 1000;
 
-fn truncate(mut text: String) -> String {
-    if let Some((i, _)) = text.char_indices().nth(MAX_PART_CHARS) {
+/// Most parts kept of a line, and most chars of them all. The server's own lines have up to about 15
+/// parts, and its long answers (`!missing`) come as one `PrintJSON` per line.
+const MAX_PARTS: usize = 200;
+const MAX_LINE_CHARS: usize = 10_000;
+
+fn truncate(mut text: String, max: usize) -> String {
+    if let Some((i, _)) = text.char_indices().nth(max) {
         text.truncate(i);
     }
     text
@@ -250,6 +294,50 @@ mod tests {
     }
 
     #[test]
+    fn a_line_is_about_your_slots_that_it_names() {
+        let mut roster = roster();
+        roster.slot_info.insert(
+            6,
+            NetworkSlot {
+                name: "Links".into(),
+                game: "Clique".into(),
+                slot_type: 2,
+                group_members: vec![1, 5],
+            },
+        );
+        let about = |v: Value| -> String {
+            let slots = concerned(&print(v), &roster, &BTreeSet::from([1, 4]));
+            slots.into_iter().collect::<Vec<_>>().join(",")
+        };
+        let item = |kind: &str, from: i64, to: i64| {
+            json!({"type": kind, "receiving": to, "data": [],
+                "item": {"item": 13, "location": 101, "player": from}})
+        };
+        for kind in ["ItemSend", "Hint", "ItemCheat"] {
+            assert_eq!(about(item(kind, 4, 1)), "C,G", "{kind}");
+            assert_eq!(about(item(kind, 5, 4)), "G", "{kind}");
+            assert_eq!(about(item(kind, 5, 5)), "", "{kind}");
+            // To the group of slots 1 and 5.
+            assert_eq!(about(item(kind, 5, 6)), "C", "{kind}");
+        }
+        for kind in ["Goal", "Release", "Collect"] {
+            let of = |team, slot| json!({"type": kind, "team": team, "slot": slot, "data": []});
+            assert_eq!(about(of(0, 1)), "C", "{kind}");
+            assert_eq!(about(of(0, 5)), "", "{kind}");
+            assert_eq!(about(of(1, 1)), "", "{kind}: another team");
+        }
+        // Received by slot 4.
+        for kind in ["CommandResult", "AdminCommandResult"] {
+            assert_eq!(about(json!({"type": kind, "data": []})), "G", "{kind}");
+        }
+        for kind in ["Chat", "Join", "Part", "TagsChanged"] {
+            let v = json!({"type": kind, "team": 0, "slot": 4, "data": []});
+            assert_eq!(about(v), "", "{kind}");
+        }
+        assert_eq!(about(json!({"data": []})), "");
+    }
+
+    #[test]
     fn fallbacks_and_other_part_types() {
         use ChatPartKind::*;
         let p = print(json!({
@@ -315,5 +403,22 @@ mod tests {
         assert_eq!(l.parts[0].text, "é".repeat(1000));
         assert_eq!(l.parts[1].text.len(), 1000);
         assert_eq!(l.parts[2].text, "short");
+    }
+
+    #[test]
+    fn an_oversized_line_is_cut() {
+        let line = |parts: Vec<Value>| {
+            let p = print(json!({"type": "k".repeat(5000), "data": parts}));
+            render(&p, &names(), &roster(), &BTreeSet::new())
+        };
+        let many = line(vec![json!({"text": "é"}); 100_000]);
+        assert_eq!(many.kind.len(), 1000);
+        assert_eq!(many.parts.len(), 200);
+        assert!(many.parts.iter().all(|p| p.text == "é"));
+
+        let long = line(vec![json!({"text": "é".repeat(900)}); 200]);
+        let sizes: Vec<_> = long.parts.iter().map(|p| p.text.chars().count()).collect();
+        assert_eq!(sizes[..12], [vec![900; 11], vec![100]].concat());
+        assert_eq!(sizes.iter().sum::<usize>(), 10_000);
     }
 }

@@ -1,7 +1,7 @@
 import { createRef } from "react";
 import { m } from "../paraglide/messages.js";
 import { SHORTCUTS, type ShortcutId } from "../shortcuts.ts";
-import { Kbd } from "../ui.tsx";
+import { CloseButton, Kbd } from "../ui.tsx";
 
 const dialog = createRef<HTMLDialogElement>();
 
@@ -27,14 +27,7 @@ export function ShortcutsDialog() {
 				<h2 id="shortcuts-title" className="text-xl">
 					{m.shortcuts_heading()}
 				</h2>
-				<button
-					type="button"
-					aria-label={`${m.shortcuts_close()} (${m.shortcuts_leave_keys()})`}
-					onClick={() => dialog.current?.close()}
-					className="-m-2 flex rounded-lg p-2 hover:bg-raised"
-				>
-					<Kbd id="leave" inList />
-				</button>
+				<CloseButton onClick={() => dialog.current?.close()} />
 			</div>
 			<div className="columns-2 gap-10">
 				{GROUPS.map(([group, heading]) => (

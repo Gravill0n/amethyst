@@ -1,5 +1,12 @@
 import { SendHorizontal } from "lucide-react";
-import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+	memo,
+	useEffect,
+	useLayoutEffect,
+	useMemo,
+	useRef,
+	useState,
+} from "react";
 import {
 	type ChatEntry,
 	type ChatPart,
@@ -12,9 +19,11 @@ import {
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
 import { useShortcut } from "../shortcuts.ts";
-import { Kbd } from "../ui.tsx";
+import { Kbd, PressedGroup } from "../ui.tsx";
 
-const MAX_LINES = 500;
+/** As many as Rust keeps. */
+const MAX_KEPT = 2000;
+const MAX_SHOWN = 500;
 const MAX_SAY = 2000;
 
 /** Like Rust's `say` check: null to skip an empty message, else the trimmed text or Invalid. */
@@ -29,16 +38,34 @@ export function checkSay(
 	return { ok: true, text: t };
 }
 
-/** `prev` plus `add`, one entry per id, oldest first, the newest 500. */
+/** `prev` plus `add`, one entry per id, oldest first, the newest 2,000. */
 export function mergeChat(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
 	const byId = new Map(prev.map((e) => [e.id, e]));
 	for (const e of add) byId.set(e.id, e);
-	return [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_LINES);
+	return [...byId.values()].sort((a, b) => a.id - b.id).slice(-MAX_KEPT);
+}
+
+/** The newest 500 lines of your game `game`'s chat: those about it and the players' messages. Of the
+ * whole room's with null. */
+export function chatLines(
+	lines: ChatEntry[],
+	game: string | null,
+): ChatEntry[] {
+	return lines
+		.filter(
+			(e) =>
+				game === null ||
+				e.slots.includes(game) ||
+				e.line.kind === "Chat" ||
+				e.line.kind === "ServerChat",
+		)
+		.slice(-MAX_SHOWN);
 }
 
 /**
  * Feeds `add` runner `runner`'s chat: listens first, then loads the buffer, so no line is lost in
- * between (`mergeChat` dedupes the overlap). Returns the cleanup, safe before listening started.
+ * between. A line that came by event meanwhile may have changed since the buffer was read: the event's
+ * is kept. Returns the cleanup, safe before listening started.
  */
 export function followChat(
 	runner: number,
@@ -46,12 +73,19 @@ export function followChat(
 ): () => void {
 	let live = true;
 	let off: (() => void) | undefined;
-	const push = (lines: ChatEntry[]) => live && add(lines);
-	onChat((e) => e.runner === runner && push(e.lines))
+	let early: Set<number> | undefined = new Set();
+	onChat((e) => {
+		if (!live || e.runner !== runner) return;
+		for (const l of e.lines) early?.add(l.id);
+		add(e.lines);
+	})
 		.then((f) => {
 			if (!live) return f();
 			off = f;
-			return getChat().then(push);
+			return getChat().then((lines) => {
+				if (live) add(lines.filter((l) => !early?.has(l.id)));
+				early = undefined;
+			});
 		})
 		.catch(() => {});
 	return () => {
@@ -131,6 +165,13 @@ function ChatInput(props: {
 	// Does nothing on "Add a room", where the chat is hidden.
 	useShortcut("chat", () => input.current?.focus());
 
+	// The text follows you to another game, but not an error, which names the one it was sent as.
+	const sender = useRef(props.slot);
+	useLayoutEffect(() => {
+		sender.current = props.slot;
+		setError(null);
+	}, [props.slot]);
+
 	async function submit(e: React.FormEvent) {
 		e.preventDefault();
 		if (busy.current || !props.connected) return;
@@ -139,15 +180,16 @@ function ChatInput(props: {
 		if (!check.ok) return setError(check.error);
 		busy.current = true;
 		setSending(true);
+		const { slot } = props;
 		try {
-			const res = await sendChat(check.text);
-			if (res.ok) {
-				setText("");
-				setError(null);
-				props.onSent();
-			} else setError(res.error);
-		} catch {
-			setError("NotConnected");
+			const res = await sendChat(slot, check.text).catch(
+				() => ({ ok: false, error: "NotConnected" }) as const,
+			);
+			// You may have written on since, or be on another game's page.
+			if (res.ok) setText((now) => (now === text ? "" : now));
+			if (sender.current !== slot) return;
+			setError(res.ok ? null : res.error);
+			if (res.ok) props.onSent();
 		} finally {
 			busy.current = false;
 			setSending(false);
@@ -256,7 +298,9 @@ const Lines = memo(function Lines({ lines }: { lines: ChatEntry[] }) {
 /** Within this many px of the end counts as "at the bottom". */
 const STICK_PX = 24;
 
-export function ChatPanel({ overview: o }: { overview: Overview }) {
+/** `game`: the one of your games whose page is open, or null. */
+export function ChatPanel(props: { overview: Overview; game: string | null }) {
+	const { overview: o, game } = props;
 	const [lines, setLines] = useState<ChatEntry[]>([]);
 	const logRef = useRef<HTMLDivElement>(null);
 	const atBottom = useRef(true);
@@ -269,13 +313,27 @@ export function ChatPanel({ overview: o }: { overview: Overview }) {
 		return followChat(runner, (e) => setLines((p) => mergeChat(p, e)));
 	}, [runner]);
 
-	// biome-ignore lint/correctness/useExhaustiveDependencies: re-run on new lines.
+	/** One choice for all your games' pages. */
+	const [whole, setWhole] = useState(false);
+	/** The game whose chat is shown, null for the room's. */
+	const view = whole ? null : game;
+	const shown = useMemo(() => chatLines(lines, view), [lines, view]);
+	const sender = o.chat_slot && (game ?? o.chat_slot);
+	const connected =
+		o.slots.find((s) => s.name === sender)?.state.kind === "Connected";
+
+	// Before the next one, which goes to the bottom.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-run on another view.
+	useLayoutEffect(() => {
+		atBottom.current = true;
+	}, [view]);
+
+	// The log is also lower with the two buttons, or with the note of a game that isn't connected.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: re-run on new lines and heights.
 	useLayoutEffect(() => {
 		const el = logRef.current;
 		if (el && atBottom.current) el.scrollTop = el.scrollHeight;
-	}, [lines]);
-
-	const slot = o.slots.find((s) => s.name === o.chat_slot);
+	}, [shown, game, connected]);
 
 	return (
 		<section
@@ -283,13 +341,28 @@ export function ChatPanel({ overview: o }: { overview: Overview }) {
 			className="flex w-84 flex-col bg-panel"
 		>
 			<h2 id="chat-heading" className="px-4.5 pt-4.5 pb-3 text-lg">
-				{m.chat_heading()}
+				{view === null ? m.chat_heading() : m.chat_heading_game({ slot: view })}
 			</h2>
-			{o.chat_slot === null ? (
+			{game !== null && sender !== null && (
+				<div className="px-4.5 pb-3">
+					<PressedGroup
+						label={m.chat_view_label()}
+						options={[
+							["game", m.chat_view_game()],
+							["room", m.chat_view_room()],
+						]}
+						value={whole ? "room" : "game"}
+						onChange={(v) => setWhole(v === "room")}
+					/>
+				</div>
+			)}
+			{sender === null ? (
 				<p className="px-4.5 text-dim">{m.chat_unavailable()}</p>
 			) : (
 				<>
 					<div
+						// Another view is another log: a screen reader doesn't read its lines out as new ones.
+						key={view}
 						ref={logRef}
 						role="log"
 						aria-live="polite"
@@ -305,15 +378,15 @@ export function ChatPanel({ overview: o }: { overview: Overview }) {
 						}}
 						className="relative flex min-h-0 flex-1 flex-col overflow-y-auto px-4.5 pt-2 pb-3.5 text-[15px] leading-5.25 -outline-offset-2"
 					>
-						{lines.length === 0 ? (
+						{shown.length === 0 ? (
 							<p className="mt-auto text-dim">{m.chat_empty()}</p>
 						) : (
-							<Lines lines={lines} />
+							<Lines lines={shown} />
 						)}
 					</div>
 					<ChatInput
-						slot={o.chat_slot}
-						connected={slot?.state.kind === "Connected"}
+						slot={sender}
+						connected={connected}
 						onSent={() => {
 							atBottom.current = true;
 							const el = logRef.current;

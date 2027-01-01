@@ -21,7 +21,7 @@ import { indexGame, indexRoom, type JumpResult, search } from "../jump.ts";
 import { currentOverview, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { relativeTime } from "../routes/room.tsx";
-import { Kbd } from "../ui.tsx";
+import { CloseButton, Kbd } from "../ui.tsx";
 import { openShortcuts } from "./ShortcutsDialog.tsx";
 
 /** The names of your games' items and checks, for as long as their room runs. */
@@ -235,14 +235,7 @@ function Jump(props: { close: () => void; onLeave: () => void }) {
 					onKeyDown={onKeyDown}
 					className="min-w-0 flex-1 bg-transparent text-lg outline-none"
 				/>
-				<button
-					type="button"
-					aria-label={`${m.shortcuts_close()} (${m.shortcuts_leave_keys()})`}
-					onClick={props.close}
-					className="-m-2 flex rounded-lg p-2 hover:bg-raised"
-				>
-					<Kbd id="leave" inList />
-				</button>
+				<CloseButton onClick={props.close} />
 			</div>
 			<div className="relative min-h-0 overflow-y-auto pb-1.5">
 				<div
