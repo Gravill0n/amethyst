@@ -16,6 +16,7 @@ import {
 	setLocale,
 } from "./ipc.ts";
 import { followOverview, loadOverview } from "./live.ts";
+import { followNotes } from "./notes.ts";
 import { m } from "./paraglide/messages.js";
 import { getLocale } from "./paraglide/runtime.js";
 import { HintsPage, validateHintsSearch } from "./routes/hints.tsx";
@@ -177,6 +178,7 @@ if (import.meta.env.VITE_MOCK_IPC === "1") {
 setLocale(getLocale()).catch((e) => console.warn("set_locale failed", e));
 // Neither: a page that needs the room loads it itself, and shows why it can't.
 followOverview().catch((e) => console.warn("overview failed", e));
+followNotes().catch((e) => console.warn("notes failed", e));
 
 const root = document.getElementById("root");
 if (!root) throw new Error("#root not found");

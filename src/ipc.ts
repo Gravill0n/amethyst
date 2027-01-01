@@ -352,6 +352,26 @@ export const NotifyTypes = z.object({
 });
 export type NotifyTypes = z.infer<typeof NotifyTypes>;
 
+/** A notification (app.rs `RoomNote`), in the language of when it came. */
+export const RoomNote = z.object({
+	/** Null when it belongs to no room. */
+	room: z.string().nullable(),
+	/** Unique across rooms and launches, and growing. */
+	id: z.int(),
+	/** Unix ms. */
+	time: z.int(),
+	/** `keyring`: a password left in the keyring. */
+	kind: z.enum(["checks", "hint", "goal", "keyring"]),
+	/** Your slot it is about; null for a goal reached and without a room. `title` can say more than it. */
+	slot: z.string().nullable(),
+	/** Plain text, like `body`: both hold names that other players chose. */
+	title: z.string(),
+	/** Lines split by `\n`; can be empty. */
+	body: z.string(),
+	read: z.boolean(),
+});
+export type RoomNote = z.infer<typeof RoomNote>;
+
 export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
 export type DeleteResult = z.infer<typeof DeleteResult>;
 
@@ -588,4 +608,19 @@ export function setNotifyTypes(types: NotifyTypes): Promise<void> {
  */
 export function onChat(cb: (e: ChatEvent) => void): Promise<UnlistenFn> {
 	return listen("chat", (e) => cb(ChatEvent.parse(e.payload)));
+}
+
+/** The active room's notifications and those without a room, newest first. */
+export async function getNotes(): Promise<RoomNote[]> {
+	return z.array(RoomNote).parse(await invoke("get_notes"));
+}
+
+/** Marks these as read, whichever room they are of. Rejects with a message when that can't be saved. */
+export async function readNotes(ids: number[]): Promise<void> {
+	await invoke("read_notes", { ids });
+}
+
+/** New notifications, once saved; it can be of a room that was just left. */
+export function onNote(cb: (n: RoomNote) => void): Promise<UnlistenFn> {
+	return listen("note", (e) => cb(RoomNote.parse(e.payload)));
 }

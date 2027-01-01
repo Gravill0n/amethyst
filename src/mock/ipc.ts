@@ -16,6 +16,7 @@ import {
 	type ProbeSlot,
 	type ReceivedItem,
 	type RoomEdit,
+	type RoomNote,
 	type RoomPage,
 	type RoomProbe,
 	type RoomSummary,
@@ -26,6 +27,7 @@ import {
 	type UpdateRoomInput,
 	type WebTracker,
 } from "../ipc.ts";
+import { m } from "../paraglide/messages.js";
 
 const NAMES = [
 	"Gravi_Emerald",
@@ -129,6 +131,8 @@ export type MockState = {
 	setupError?: boolean;
 	/** `mockNames=long`. */
 	longNames?: boolean;
+	/** Newest first, of all rooms; absent in state saved before they existed. */
+	notes?: RoomNote[];
 	/** What probe_room finds beside SLOTS. */
 	morePlayers: ProbeSlot[];
 };
@@ -457,6 +461,92 @@ const SEED_CHAT: ChatLine[] = [
 	plain("Part", "Ash (Team #1) has left the game."),
 ];
 
+/** As many as Rust keeps per room. */
+const MAX_NOTES = 200;
+const DAY = 24 * 60 * 60_000;
+
+/** `n` notifications of room `room`, from 2 minutes to days old, the newer half unread. Their texts are
+ * the ones Rust builds (notify.rs), in the language of the moment. */
+function seedNotes(n: number, room: string, now: number): RoomNote[] {
+	if (!n) return [];
+	const opened = (cause: string, count: number) =>
+		m.notify_opened({ cause, checks: m.notify_checks_many({ count }) });
+	const since = (title: string) => `${title} · ${m.notify_since_last_time()}`;
+	const [emerald, zelda] = MY_SLOTS;
+	const texts: Pick<RoomNote, "kind" | "slot" | "title" | "body">[] = [
+		{
+			kind: "goal",
+			slot: emerald,
+			title: m.notify_unstuck({ name: emerald }),
+			body: [
+				m.notify_goal_in_logic(),
+				opened("Surf", 12),
+				m.notify_hint_one({ item: "Mach Bike", finding: "Link" }),
+			].join("\n"),
+		},
+		{
+			kind: "hint",
+			slot: zelda,
+			title: zelda,
+			body: m.notify_hint_one({ item: "Hookshot", finding: "Zelda" }),
+		},
+		{
+			kind: "goal",
+			slot: null,
+			title: m.notify_goal_reached_one({ name: "<b>Kirby</b>" }),
+			body: "Pokemon Emerald",
+		},
+		{
+			kind: "hint",
+			slot: emerald,
+			title: emerald,
+			body: m.notify_hint_from_you({
+				receiving: "<b>Ash</b>",
+				item: "Morph Ball",
+				location: "Route 104 - Item 2",
+			}),
+		},
+		{
+			kind: "checks",
+			slot: zelda,
+			title: zelda,
+			body: opened("Hookshot", 2),
+		},
+		{
+			kind: "checks",
+			slot: emerald,
+			title: since(emerald),
+			body: [
+				opened(m.notify_items({ count: 3 }), 7),
+				m.notify_hint_many({ count: 2 }),
+			].join("\n"),
+		},
+		{
+			kind: "checks",
+			slot: zelda,
+			title: m.notify_unstuck({ name: zelda }),
+			body: "A Link to the Past",
+		},
+		{
+			kind: "goal",
+			slot: null,
+			title: m.notify_goal_reached_many({ count: 3 }),
+			body: "Brock, Gary, Samus",
+		},
+		{
+			kind: "checks",
+			slot: emerald,
+			title: emerald,
+			body: m.notify_checks_one(),
+		},
+	];
+	return Array.from({ length: Math.min(n, MAX_NOTES) }, (_, i) => {
+		const time = now - 120_000 - Math.round(4 * DAY * (i / n) ** 3) - i;
+		const read = i >= n / 2;
+		return { room, id: time, time, ...texts[i % texts.length], read };
+	});
+}
+
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
  * `mockMine=<n>`: the first n slots are yours, up to 12 (by default 2).
@@ -511,6 +601,8 @@ const SEED_CHAT: ChatLine[] = [
  * `mockNames=long`: the first room, its server, your first game, two other players, an item received, an
  * item hinted, and a region have long names without a space, and your second player's has `/?#%` and HTML
  * (LONG_NAMES).
+ * `mockNotes=<n>`: the first room has n notifications, at most 200 (`seedNotes`); by default none.
+ * `window.__mockNote({...})` adds one, of the active room unless told otherwise, and sends it.
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -584,6 +676,9 @@ export function seedMock(params: URLSearchParams): MockState {
 			],
 		setupError: params.get("mockSetup") === "error",
 		longNames: params.get("mockNames") === "long",
+		notes: rooms[0]
+			? seedNotes(Number(params.get("mockNotes")), rooms[0].id, now)
+			: [],
 		morePlayers: Array.from(
 			{ length: Number(params.get("mockPlayers")) },
 			(_, i) => ({
@@ -634,6 +729,29 @@ export function createMock(
 		const slots = concerned(line, activeRoom()?.my_slots ?? [], asker);
 		s.chat.push({ id: s.chatNextId++, time: Date.now(), line, slots });
 		if (s.chat.length > 2000) s.chat.shift();
+	}
+
+	/** Keeps a new notification, like Rust's history, and gives it as the app gets it. */
+	function addNote(more: Partial<RoomNote> = {}): RoomNote {
+		const notes = s.notes ?? [];
+		const note: RoomNote = {
+			room: s.active,
+			id: Math.max(Date.now(), ...notes.map((n) => n.id + 1)),
+			time: Date.now(),
+			kind: "checks",
+			slot: MY_SLOTS[0],
+			title: MY_SLOTS[0],
+			body: m.notify_opened({
+				cause: "Surf",
+				checks: m.notify_checks_many({ count: 12 }),
+			}),
+			read: false,
+			...more,
+		};
+		const ofRoom = notes.filter((n) => n.room === note.room);
+		const oldest = ofRoom[MAX_NOTES - 1];
+		s.notes = [note, ...notes.filter((n) => n !== oldest)];
+		return out(note);
 	}
 
 	/** The state of a slot that never connected, else undefined. */
@@ -1008,6 +1126,15 @@ export function createMock(
 			case "get_chat":
 				emittedId = s.chatNextId;
 				return s.active ? s.chat : [];
+			case "get_notes":
+				return (s.notes ?? [])
+					.filter((n) => n.room === s.active || n.room === null)
+					.sort((a, b) => b.id - a.id);
+			case "read_notes": {
+				const ids = a.ids as number[];
+				for (const n of s.notes ?? []) if (ids.includes(n.id)) n.read = true;
+				return null;
+			}
 			case "send_chat": {
 				// Errors are plain strings, as Rust serialises SayError.
 				const room = activeRoom();
@@ -1134,6 +1261,13 @@ export function createMock(
 			if (lines.length)
 				await emit("chat", { runner: s.runner, lines: out(lines) });
 		},
+		addNote,
+		/** Adds a notification and sends it, like Rust's `note` event. */
+		async emitNote(more?: Partial<RoomNote>) {
+			const note = addNote(more);
+			await emit("note", note);
+			return note;
+		},
 		restart,
 		/** The user installs Universal Tracker. */
 		installTracker() {
@@ -1186,6 +1320,13 @@ export function installMockIpc() {
 	const params = new URLSearchParams(location.search);
 	const state = loadState(params) ?? seedMock(params);
 	const mock = createMock(params, state);
+	const save = () => {
+		try {
+			sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+		} catch {
+			// Storage unavailable: state just doesn't survive a reload.
+		}
+	};
 	mockIPC(
 		async (cmd, args) => {
 			try {
@@ -1196,11 +1337,7 @@ export function installMockIpc() {
 				if (o) void emit("overview", o);
 				return res;
 			} finally {
-				try {
-					sessionStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-				} catch {
-					// Storage unavailable: state just doesn't survive a reload.
-				}
+				save();
 			}
 		},
 		{ shouldMockEvents: true },
@@ -1213,6 +1350,12 @@ export function installMockIpc() {
 		__mockInstallTracker: mock.installTracker,
 		/** One tick now, without waiting for the 2 s interval: e2e tests use it. */
 		__mockTick: () => mock.emitTick(),
+		/** A new notification now: see `addNote`. */
+		__mockNote: (more?: Partial<RoomNote>) => {
+			const sent = mock.emitNote(more);
+			save();
+			return sent;
+		},
 	});
 	if (params.get("mockTicks") !== "0") setInterval(() => mock.emitTick(), 2000);
 }

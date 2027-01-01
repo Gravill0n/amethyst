@@ -12,6 +12,7 @@ import {
 	getChat,
 	getHintNames,
 	getLogicSetup,
+	getNotes,
 	getNotifyTypes,
 	getOverview,
 	getRoom,
@@ -26,14 +27,17 @@ import {
 	NotifyTypes,
 	Overview,
 	onChat,
+	onNote,
 	onOverview,
 	ProbeError,
 	probeRoom,
 	RoomEdit,
+	RoomNote,
 	RoomPage,
 	RoomProbe,
 	RoomSummary,
 	RoomsState,
+	readNotes,
 	requestHint,
 	resolveRoomPage,
 	SaveError,
@@ -57,6 +61,8 @@ import { createMock, type MockState, seedMock } from "./mock/ipc.ts";
 // mockIPC writes to `window`; Vitest runs in Node, so alias it to globalThis.
 beforeAll(() => {
 	vi.stubGlobal("window", globalThis);
+	// For the mock's notifications.
+	vi.stubGlobal("localStorage", { getItem: () => "en", setItem() {} });
 });
 afterEach(() => clearMocks());
 
@@ -1170,6 +1176,61 @@ test("onChat delivers only new lines", async () => {
 	expect(got).toHaveLength(1);
 	expect(got[0].runner).toBe(Overview.parse(mock.tick()).runner);
 	expect(got[0].lines.map((e) => e.id)).toEqual([seed[seed.length - 1].id + 1]);
+});
+
+test("RoomNote accepts the Rust serde shape, and nothing else", () => {
+	// Same JSON as app.rs `RoomNote`.
+	const n = {
+		room: "r1",
+		id: 1_798_761_600_001,
+		time: 1_798_761_600_000,
+		kind: "hint",
+		slot: "P1",
+		title: "P1",
+		body: "New hint: Hookshot is in P2's world\n1 new check",
+		read: false,
+	};
+	expect(RoomNote.parse(n)).toEqual(n);
+	const ofNone = { ...n, room: null, kind: "keyring", slot: null, body: "" };
+	expect(RoomNote.parse(ofNone)).toEqual(ofNone);
+	expect(RoomNote.safeParse({ ...n, kind: "other" }).success).toBe(false);
+	expect(RoomNote.safeParse({ ...n, read: undefined }).success).toBe(false);
+});
+
+test("mock notes: seeded for the first room, read like Rust, kept over a reload", async () => {
+	const params = new URLSearchParams("mockRooms=2&mockActive=1&mockNotes=12");
+	const state = seedMock(params);
+	const mock = createMock(params, state);
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const seeded = await getNotes();
+	expect(seeded).toHaveLength(12);
+	expect(seeded.map((n) => n.id)).toEqual(
+		seeded.map((n) => n.id).sort((a, b) => b - a),
+	);
+	expect(new Set(seeded.map((n) => n.kind))).toEqual(
+		new Set(["checks", "hint", "goal"]),
+	);
+	expect(seeded.filter((n) => !n.read)).toHaveLength(6);
+	const texts = seeded.map((n) => `${n.title} | ${n.body}`);
+	expect(texts).toContain(
+		"Gravi_Zelda | New hint: Hookshot is in Zelda's world",
+	);
+	expect(texts).toContain("<b>Kirby</b> reached their goal | Pokemon Emerald");
+
+	const got: RoomNote[] = [];
+	const unlisten = await onNote((n) => got.push(n));
+	const added = await mock.emitNote({ title: "Mine" });
+	unlisten();
+	expect(got).toEqual([added]);
+	expect(added).toMatchObject({ room: "room-1", title: "Mine", read: false });
+
+	await readNotes([added.id, 1]);
+	const reloaded = createMock(params, JSON.parse(JSON.stringify(state)));
+	mockIPC((cmd, args) => reloaded.handle(cmd, args));
+	expect(await getNotes()).toEqual([{ ...added, read: true }, ...seeded]);
+
+	await activateRoom("room-2");
+	expect(await getNotes()).toEqual([]);
 });
 
 test("mock delete records the call and can report an unavailable keyring", async () => {
