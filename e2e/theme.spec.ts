@@ -227,8 +227,9 @@ test.describe("every page and dialog", () => {
 					(l) => localStorage.setItem("PARAGLIDE_LOCALE", l),
 					locale,
 				);
-				// "Reconnecting in 5 s" stays the same between two sizes.
-				await page.clock.setFixedTime("2026-01-01T12:00:00");
+				// "Reconnecting in 5 s" stays the same between two sizes, and no pop-up goes.
+				await page.clock.install({ time: "2026-01-01T12:00:00" });
+				await page.clock.pauseAt("2026-01-01T12:00:01");
 				await page.goto(url);
 				await expect(page.getByRole("main")).toBeVisible();
 				await open?.(page);

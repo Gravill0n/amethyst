@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import type { ChatEntry, Overview } from "../src/ipc.ts";
 import { fail, hold } from "./hold.ts";
 import { switchLocale } from "./switch-locale.ts";
 
@@ -562,6 +563,43 @@ test("a game's page shows its own chat and sends as that game", async ({
 	await expect(view(page, "Whole room")).toHaveCount(0);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
+});
+
+test("a line that comes again with one more of your games shows on that game's page too", async ({
+	page,
+}) => {
+	await useLocale(page, "en");
+	await page.goto(
+		"/room/room-1/slot/Gravi_Zelda?mockRooms=1&mockActive=1&mockTicks=0",
+	);
+	const others = [
+		/found their Bow/,
+		/anyone has my Surf/,
+		/room closes in 2 hours/,
+	];
+	await expect(lines(page)).toHaveText(others);
+	// The mock never says a line again: this is the event that Rust would send.
+	await page.evaluate(async () => {
+		const { invoke } = (
+			window as unknown as {
+				__TAURI_INTERNALS__: {
+					invoke: (cmd: string, args?: object) => Promise<unknown>;
+				};
+			}
+		).__TAURI_INTERNALS__;
+		const chat = (await invoke("get_chat")) as ChatEntry[];
+		const { runner } = (await invoke("get_overview")) as Overview;
+		const surf = chat.find((e) => e.line.parts.some((p) => p.text === "Surf"));
+		const slots = ["Gravi_Emerald", "Gravi_Zelda"];
+		const payload = { runner, lines: [{ ...surf, slots }] };
+		await invoke("plugin:event|emit", { event: "chat", payload });
+	});
+	const both = [/Ash sent Surf/, ...others];
+	await expect(lines(page)).toHaveText(both);
+	// Once on the first game's page still.
+	await page.keyboard.press("Alt+1");
+	await expect(heading(page, "Chat for Gravi_Emerald")).toBeVisible();
+	await expect(lines(page).filter({ hasText: "Ash sent Surf" })).toHaveCount(1);
 });
 
 test("another player's page, or a game of a room that isn't connected, shows the room's chat", async ({

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import {
@@ -1590,4 +1591,55 @@ test("mockSetup=error refuses the chosen file and fails the set-up", async () =>
 		error: { kind: "WriteFailed" },
 	});
 	expect(await getLogicSetup()).toEqual(before);
+});
+
+test("the commands and events are those of app.rs, with the same arguments", () => {
+	const read = (path: string) =>
+		readFileSync(new URL(path, import.meta.url), "utf8");
+	const rust = read("../src-tauri/src/app.rs");
+	const page = read("./ipc.ts");
+	const names = (text: string, name: RegExp) =>
+		[...text.matchAll(name)].map((found) => found[1]).sort();
+
+	const handled = names(
+		rust.match(/generate_handler!\[([^\]]*)\]/)?.[1] ?? "",
+		/(\w+)/g,
+	);
+	const inRust: Record<string, string[]> = {};
+	for (const [, options, command, params] of rust.matchAll(
+		/#\[tauri::command(.*)\]\s+(?:async )?fn (\w+)\(([^)]*)\)/g,
+	))
+		if (handled.includes(command))
+			inRust[command] = names(params, /(\w+): /g)
+				.filter((name) => !["app", "state", "window"].includes(name))
+				// Tauri's own default.
+				.map((name) =>
+					options.includes("snake_case")
+						? name
+						: name.replace(/_(.)/g, (_, c) => c.toUpperCase()),
+				);
+
+	const sent = [
+		...page.matchAll(
+			/\b(?:invoke|call)(?:<\w+>)?\(\s*"(\w+)"(?:,\s*(\{[^}]*\}|args))?/g,
+		),
+	];
+	// All but the one in `call` itself.
+	expect(sent).toHaveLength(
+		names(page, /\b(invoke|call)(?:<\w+>)?\(/g).length - 1,
+	);
+	for (const { 1: command, 2: args = "", index } of sent) {
+		// `args` is the function's own parameter: its type has the keys.
+		const keys =
+			args === "args"
+				? page.slice(page.lastIndexOf("args: {", index) + 6, index)
+				: args;
+		expect({
+			[command]: names(keys.split("}")[0], /[{,;]\s*(\w+)/g),
+		}).toEqual({ [command]: inRust[command] });
+	}
+
+	const events = names(page, /\blisten\("(\w+)"/g);
+	expect(events).not.toEqual([]);
+	expect(names(rust, /\.emit\(\s*"(\w+)"/g)).toEqual(events);
 });

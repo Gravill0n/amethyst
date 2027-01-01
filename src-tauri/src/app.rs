@@ -720,15 +720,28 @@ async fn list_rooms(app: AppHandle) -> RoomsState {
 #[tauri::command]
 async fn delete_room(app: AppHandle, id: String) -> Result<(), String> {
     blocking(app, move |app, state| {
-        let left = delete_now(state, &state.secrets, &id)?;
-        show_password_left(app, state, left, true);
-        Ok(())
+        let page = |n| emit_note(app, n);
+        let system = |title: &str, body| toast(app, title, body);
+        delete_and_tell(state, &state.secrets, &id, page, system)
     })
     .await
 }
 
-/// [`delete_room`]'s body, on a blocking-pool thread. The runner is only dropped once the room is
-/// gone from `rooms.json`, and its `last_seen` and `history` files are removed last.
+/// [`delete_room`]'s body, on a blocking-pool thread.
+fn delete_and_tell(
+    state: &AppState,
+    secrets: &dyn SecretStore,
+    id: &str,
+    page: impl FnOnce(RoomNote),
+    system: impl FnOnce(&str, String),
+) -> Result<(), String> {
+    let left = delete_now(state, secrets, id)?;
+    show_password_left(state, left, true, page, system);
+    Ok(())
+}
+
+/// The runner is only dropped once the room is gone from `rooms.json`, and its `last_seen` and
+/// `history` files are removed last.
 fn delete_now(
     state: &AppState,
     secrets: &dyn SecretStore,
@@ -790,16 +803,32 @@ async fn get_room(app: AppHandle, id: String) -> Result<RoomEdit, String> {
 #[tauri::command]
 async fn update_room(app: AppHandle, id: String, input: UpdateRoomInput) -> Result<(), SaveError> {
     blocking(app, move |app, state| {
-        let mut file = state.rooms.lock().unwrap();
-        let left = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
-        if file.active.as_deref() == Some(id.as_str()) {
-            run_room(app, state, &file, &id);
-        }
-        drop(file);
-        show_password_left(app, state, left, false);
-        Ok(())
+        let restart = |file: &RoomsFile| run_room(app, state, file, &id);
+        let page = |n| emit_note(app, n);
+        let system = |title: &str, body| toast(app, title, body);
+        edit_and_tell(state, &state.secrets, &id, input, restart, page, system)
     })
     .await
+}
+
+/// [`update_room`]'s body, on a blocking-pool thread. `restart`s the room if it is the active one.
+fn edit_and_tell(
+    state: &AppState,
+    secrets: &dyn SecretStore,
+    id: &str,
+    input: UpdateRoomInput,
+    restart: impl FnOnce(&RoomsFile),
+    page: impl FnOnce(RoomNote),
+    system: impl FnOnce(&str, String),
+) -> Result<(), SaveError> {
+    let mut file = state.rooms.lock().unwrap();
+    let left = edit_room(&state.config_dir, &mut file, secrets, id, input)?;
+    if file.active.as_deref() == Some(id) {
+        restart(&file);
+    }
+    drop(file);
+    show_password_left(state, left, false, page, system);
+    Ok(())
 }
 
 /// `add_room` already made the new room active, so it is only started. A failed start still
@@ -969,14 +998,14 @@ pub struct RoomNote {
 }
 
 /// Gives `note` to the `page`, and its title and escaped body to the `system` while that is switched
-/// on. Read from the file each time: notes are rare, and the switch then has nothing to keep in step.
+/// `on`.
 fn show_note(
-    config_dir: &Path,
     note: RoomNote,
+    on: bool,
     page: impl FnOnce(RoomNote),
     system: impl FnOnce(&str, String),
 ) {
-    let toast = settings::system(config_dir).then(|| {
+    let toast = on.then(|| {
         (
             note.entry.title.clone(),
             notify::escape_body(&note.entry.body),
@@ -988,24 +1017,27 @@ fn show_note(
     }
 }
 
+/// [`show_note`] for an entry of room `id`.
+fn show_entry(
+    id: &str,
+    entry: Entry,
+    on: bool,
+    page: impl FnOnce(RoomNote),
+    system: impl FnOnce(&str, String),
+) {
+    let room = Some(id.to_owned());
+    show_note(RoomNote { room, entry }, on, page, system);
+}
+
 /// Tells the page what changes in the room, and the system too if it is switched on (see
 /// [`watch_notes`]).
 fn show_notes(app: AppHandle, room: Room, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         let id = room.id.clone();
         let state = app.state::<AppState>();
-        let show = |entry: Entry| {
-            let note = RoomNote {
-                room: Some(id.clone()),
-                entry,
-            };
-            show_note(
-                &state.config_dir,
-                note,
-                |n| emit_note(&app, n),
-                |title, body| toast(&app, title, body),
-            );
-        };
+        let page = |n| emit_note(&app, n);
+        let system = |title: &str, body| toast(&app, title, body);
+        let show = |entry, on| show_entry(&id, entry, on, page, system);
         watch_notes(&state, room.into(), changed, show).await;
     });
 }
@@ -1024,15 +1056,15 @@ fn toast(app: &AppHandle, title: &str, body: String) {
 }
 
 /// [`tell_password_left`], if there is one. On a blocking-pool thread, like what left it.
-fn show_password_left(app: &AppHandle, state: &AppState, left: PasswordLeft, deleted: bool) {
+fn show_password_left(
+    state: &AppState,
+    left: PasswordLeft,
+    deleted: bool,
+    page: impl FnOnce(RoomNote),
+    system: impl FnOnce(&str, String),
+) {
     let Some(room) = left else { return };
-    tauri::async_runtime::block_on(tell_password_left(
-        state,
-        &room,
-        deleted,
-        |n| emit_note(app, n),
-        |title, body| toast(app, title, body),
-    ));
+    tauri::async_runtime::block_on(tell_password_left(state, &room, deleted, page, system));
 }
 
 /// Tells that the password of `room`, which was just `deleted` or else edited, is still in the
@@ -1046,13 +1078,8 @@ async fn tell_password_left(
 ) {
     let locale = *state.locale.lock().unwrap();
     let note = notify::password_left(locale, room, deleted);
-    let entry = keep_note(&state.config_dir, "", note).await;
-    show_note(
-        &state.config_dir,
-        RoomNote { room: None, entry },
-        page,
-        system,
-    );
+    let (entry, on) = keep_note(&state.config_dir, "", note).await;
+    show_note(RoomNote { room: None, entry }, on, page, system);
 }
 
 /// How often [`watch_notes`] looks at pending notes when nothing else changes.
@@ -1062,8 +1089,9 @@ const NOTES_EVERY: Duration = Duration::from_millis(500);
 const SAVE_EVERY: Duration = Duration::from_secs(30);
 
 /// Keeps in the room's history, then `show`s, the notes of the runner behind `changed`, compared with
-/// what the last run of `room` reported. Ends once that runner is gone or is no longer the current
-/// one, so its baseline is never compared with another room.
+/// what the last run of `room` reported. `show` also gets whether the system shows them too. Ends
+/// once that runner is gone or is no longer the current one, so its baseline is never compared with
+/// another room.
 ///
 /// It is the only one to touch the room's `last_seen` file from before it reads it until its last
 /// save is done. So the next runner's watcher reads everything this one reported, and is never
@@ -1072,7 +1100,7 @@ async fn watch_notes(
     state: &AppState,
     room: Arc<Room>,
     changed: watch::Receiver<()>,
-    show: impl Fn(Entry),
+    show: impl Fn(Entry, bool),
 ) {
     let turn = last_seen_turn(state, &room.id);
     let _turn = turn.lock().await;
@@ -1102,25 +1130,29 @@ async fn keep_notes(
     config_dir: &Path,
     id: &str,
     mut notes: mpsc::UnboundedReceiver<Note>,
-    show: impl Fn(Entry),
+    show: impl Fn(Entry, bool),
 ) {
     while let Some(note) = notes.recv().await {
-        show(keep_note(config_dir, id, note).await);
+        let (entry, on) = keep_note(config_dir, id, note).await;
+        show(entry, on);
     }
 }
 
 /// Adds `note` to the history of room `id`. One that can't be saved is logged, and still to be shown.
-async fn keep_note(config_dir: &Path, id: &str, note: Note) -> Entry {
+/// Also gives whether the system shows it too, read from the file each time: notes are rare, and the
+/// switch then has nothing to keep in step.
+async fn keep_note(config_dir: &Path, id: &str, note: Note) -> (Entry, bool) {
     let entry = Entry::from(note);
     let add = {
         let (dir, id, entry) = (config_dir.to_owned(), id.to_owned(), entry.clone());
-        move || history::add(&dir, &id, entry)
+        move || (history::add(&dir, &id, entry), settings::system(&dir))
     };
     let added = tokio::task::spawn_blocking(add).await;
-    if let Err(e) = added.unwrap_or_else(|e| Err(e.into())) {
+    let (added, on) = added.unwrap_or_else(|e| (Err(e.into()), false));
+    if let Err(e) = added {
         eprintln!("could not keep a notification of room {id}: {e}");
     }
-    entry
+    (entry, on)
 }
 
 /// The lock on what is saved of room `id`. Entries stay: they are few and small, and a new one
@@ -1260,40 +1292,46 @@ pub struct ChatEvent<'a> {
     pub lines: &'a [ChatEntry],
 }
 
+/// [`follow_chat`] of runner `runner`, to the page.
+fn emit_chat(app: AppHandle, runner: u64, chat: watch::Receiver<ChatBuffer>) {
+    tauri::async_runtime::spawn(async move {
+        let is_current = |chat: &watch::Receiver<ChatBuffer>| {
+            let state = app.state::<AppState>();
+            let current = state.runner.lock().unwrap();
+            (current.as_ref()).is_some_and(|r| r.subscribe_chat().same_channel(chat))
+        };
+        let emit = |lines: &[ChatEntry]| {
+            if let Err(e) = app.emit("chat", ChatEvent { runner, lines }) {
+                eprintln!("could not emit chat: {e}");
+            }
+        };
+        follow_chat(chat, is_current, emit).await;
+    });
+}
+
 /// Emits the chat lines added or changed since the last emit, at most 4 times a second: a changed
 /// one comes again under its id. Ids restart at 0 per runner: the frontend reloads with `get_chat` when
 /// `Overview::runner` changes and ignores events of another runner. Ends once the runner's slot
 /// tasks are gone (the watch channel closes).
-fn emit_chat(app: AppHandle, runner: u64, mut chat: watch::Receiver<ChatBuffer>) {
-    tauri::async_runtime::spawn(async move {
-        let mut sent = 0;
-        while chat.changed().await.is_ok() {
-            let new = {
-                let buffer = chat.borrow_and_update();
-                let new = buffer.since(sent);
-                sent = buffer.changes;
-                new
-            };
-            // A replaced runner may still wake once: only emit for the current one.
-            let current = app
-                .state::<AppState>()
-                .runner
-                .lock()
-                .unwrap()
-                .as_ref()
-                .is_some_and(|r| r.subscribe_chat().same_channel(&chat));
-            if !new.is_empty() {
-                let event = ChatEvent {
-                    runner,
-                    lines: &new,
-                };
-                if current && let Err(e) = app.emit("chat", event) {
-                    eprintln!("could not emit chat: {e}");
-                }
-            }
-            tokio::time::sleep(Duration::from_millis(250)).await;
+async fn follow_chat(
+    mut chat: watch::Receiver<ChatBuffer>,
+    is_current: impl Fn(&watch::Receiver<ChatBuffer>) -> bool,
+    emit: impl Fn(&[ChatEntry]),
+) {
+    let mut sent = 0;
+    while chat.changed().await.is_ok() {
+        let new = {
+            let buffer = chat.borrow_and_update();
+            let new = buffer.since(sent);
+            sent = buffer.changes;
+            new
+        };
+        // A replaced runner may still wake once: only emit for the current one.
+        if !new.is_empty() && is_current(&chat) {
+            emit(&new);
         }
-    });
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
 }
 
 #[tauri::command]
@@ -1889,7 +1927,7 @@ mod tests {
             let (state, room) = (state.clone(), room.clone());
             let (shown, changed) = (shown.clone(), r.subscribe());
             tokio::spawn(async move {
-                watch_notes(&state, room, changed, |n| {
+                watch_notes(&state, room, changed, |n, _| {
                     shown.lock().unwrap().push(n.title)
                 })
                 .await
@@ -1967,7 +2005,7 @@ mod tests {
             // Kept alive and silent: the watcher finds out by itself.
             state.runner.lock().unwrap().take()
         };
-        let watch = watch_notes(&state, room.into(), changed, |n| panic!("shown: {n:?}"));
+        let watch = watch_notes(&state, room.into(), changed, |n, _| panic!("shown: {n:?}"));
         let both = async { tokio::join!(watch, replace) };
         tokio::time::timeout(Duration::from_secs(5), both)
             .await
@@ -1995,7 +2033,7 @@ mod tests {
         let watcher = {
             let (state, shown, wakes) = (state.clone(), shown.clone(), wakes.clone());
             tokio::spawn(async move {
-                let show = |n: Entry| shown.lock().unwrap().push(n.title);
+                let show = |n: Entry, _| shown.lock().unwrap().push(n.title);
                 let mut watch = std::pin::pin!(watch_notes(&state, room.into(), changed, show));
                 std::future::poll_fn(|cx| {
                     wakes.fetch_add(1, Ordering::Relaxed);
@@ -2060,7 +2098,7 @@ mod tests {
             .await;
         };
         tokio::select! {
-            () = watch_notes(&state, room.into(), changed, |n| titles.lock().unwrap().push(n.title)) => {
+            () = watch_notes(&state, room.into(), changed, |n, _| titles.lock().unwrap().push(n.title)) => {
                 panic!("the watcher ended")
             }
             () = switch => {}
@@ -2125,7 +2163,7 @@ mod tests {
             assert_eq!(*shown.lock().unwrap(), ["P3 reached their goal"]);
         };
         tokio::select! {
-            () = watch_notes(&state, room.into(), changed, |n| shown.lock().unwrap().push(n.title)) => {
+            () = watch_notes(&state, room.into(), changed, |n, _| shown.lock().unwrap().push(n.title)) => {
                 panic!("the watcher ended")
             }
             () = switch => {}
@@ -2167,7 +2205,7 @@ mod tests {
             *self.state.runner.lock().unwrap() = Some(runner);
             let (toasts, room) = (self.clone(), Arc::new(room.clone()));
             tokio::spawn(async move {
-                let show = |n: Entry| toasts.shown.lock().unwrap().push((n.title, n.body));
+                let show = |n: Entry, _| toasts.shown.lock().unwrap().push((n.title, n.body));
                 watch_notes(&toasts.state, room, changed, show).await
             })
         }
@@ -2244,7 +2282,7 @@ mod tests {
         toasts.start(&room, &[("P2", 20), ("P3", 20)], &[]).abort();
         let changed = (toasts.state.runner.lock().unwrap().as_ref().unwrap()).subscribe();
         let next = Mutex::new(None);
-        let show = |n: Entry| {
+        let show = |n: Entry, _| {
             toasts.shown.lock().unwrap().push((n.title, n.body));
             // P3 reaches its goal too, before the old runner is gone: it is the next one's news.
             toasts.set_goal("P3", 30);
@@ -2459,18 +2497,14 @@ mod tests {
     async fn the_system_gets_notes_only_while_switched_on_and_the_app_always_does() {
         let dir = temp_dir("system");
         let (page, system) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-        let show = |entry: Entry| {
-            let note = RoomNote {
-                room: Some("r1".into()),
-                entry,
-            };
-            show_note(
-                &dir,
-                note,
-                |n| page.lock().unwrap().push((n.entry.title, n.entry.body)),
-                |title, body| system.lock().unwrap().push((title.to_owned(), body)),
-            );
+        let to_page = |n: RoomNote| {
+            assert_eq!(n.room.as_deref(), Some("r1"));
+            page.lock().unwrap().push((n.entry.title, n.entry.body));
         };
+        let to_system = |title: &str, body| {
+            system.lock().unwrap().push((title.to_owned(), body));
+        };
+        let show = |entry, on| show_entry("r1", entry, on, to_page, to_system);
         let text = |title: &str| (title.to_owned(), "<b>A & B</b>".to_owned());
         // None: as it is before the switch was ever used.
         for (title, switch) in [
@@ -2503,6 +2537,25 @@ mod tests {
         assert_eq!(kept, all);
         let body = notify::escape_body("<b>A & B</b>");
         assert_eq!(*system.lock().unwrap(), [("2 <on>".to_owned(), body)]);
+    }
+
+    /// The page can mark it as read as soon as it has it.
+    #[tokio::test]
+    async fn a_note_is_saved_before_it_shows() {
+        let dir = temp_dir("history-first");
+        let (keep, to_keep) = mpsc::unbounded_channel();
+        keep.send(Note {
+            kind: notify::Kind::Goal,
+            slot: None,
+            title: "P2 reached their goal".into(),
+            body: String::new(),
+        })
+        .unwrap();
+        drop(keep);
+        let read = |n: Entry, _| history::mark_read(&dir, &[n.id].into()).unwrap();
+        keep_notes(&dir, "r1", to_keep, read).await;
+        let kept = history::load(&dir, "r1").unwrap();
+        assert_eq!(kept.iter().map(|n| n.read).collect::<Vec<_>>(), [true]);
     }
 
     #[tokio::test(start_paused = true)]
@@ -2566,7 +2619,7 @@ mod tests {
             secs(1).await;
             keep.send(note("last")).unwrap();
             drop(keep);
-            keep_notes(&dir, "r1", to_keep, |_| ()).await;
+            keep_notes(&dir, "r1", to_keep, |_, _| ()).await;
             assert!(file.exists());
             drop(held);
         };
@@ -2681,33 +2734,33 @@ mod tests {
         rooms::save(&rooms_path(&dir), &saved).unwrap();
         let state = app_state(&dir);
         let (page, system) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
-        let tell = async |room: &str, deleted| {
-            let to_page = |n| page.lock().unwrap().push(n);
-            let to_system = |title: &str, body| {
-                system.lock().unwrap().push((title.to_owned(), body));
-            };
-            tell_password_left(&state, room, deleted, to_page, to_system).await;
+        let to_page = |n| page.lock().unwrap().push(n);
+        let to_system = |title: &str, body| {
+            system.lock().unwrap().push((title.to_owned(), body));
         };
 
-        let input = edit(PasswordChange::Clear);
-        let left = edit_room(&dir, &mut state.rooms.lock().unwrap(), &secrets, "a", input);
-        tell(&left.unwrap().unwrap(), false).await;
+        // Their own thread, as the commands: they wait for files.
+        std::thread::scope(|s| {
+            let edit = || {
+                let input = edit(PasswordChange::Clear);
+                let restart = |_: &RoomsFile| panic!("not the active room");
+                edit_and_tell(&state, &secrets, "a", input, restart, to_page, to_system)
+            };
+            s.spawn(edit).join().unwrap().unwrap()
+        });
         // As before the edit: it has a password again.
         *state.rooms.lock().unwrap() = saved;
         *state.locale.lock().unwrap() = Locale::Fr;
         settings::save_system(&dir, true).unwrap();
-        // Its own thread: it waits for the files of the room to be removed.
-        let left = std::thread::scope(|s| {
+        std::thread::scope(|s| {
             let delete = || {
-                let left = delete_now(&state, &secrets, "a").unwrap();
-                // Neither a room without a password, nor one that is gone already.
-                assert_eq!(delete_now(&state, &secrets, "b"), Ok(None));
-                assert_eq!(delete_now(&state, &secrets, "a"), Ok(None));
-                left
+                // Nothing to tell of a room without a password, or that is gone already.
+                for id in ["a", "b", "a"] {
+                    delete_and_tell(&state, &secrets, id, to_page, to_system).unwrap();
+                }
             };
             s.spawn(delete).join().unwrap()
         });
-        tell(&left.unwrap(), true).await;
 
         let shown = page.lock().unwrap().clone();
         let texts: Vec<_> = (shown.iter())
@@ -2737,7 +2790,7 @@ mod tests {
         // A history that can't be written.
         std::fs::remove_dir_all(dir.join("history")).unwrap();
         std::fs::write(dir.join("history"), "").unwrap();
-        tell("Room c", true).await;
+        tell_password_left(&state, "Room c", true, to_page, to_system).await;
         assert_eq!(page.lock().unwrap().last().unwrap().entry.title, "Room c");
     }
 
@@ -2811,6 +2864,33 @@ mod tests {
         assert_eq!(v["runner"], 2);
         assert_eq!(v["lines"][0]["id"], 4);
         assert_eq!(v["lines"][0]["slots"], serde_json::json!(["P1"]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_line_another_slot_gets_too_is_emitted_again_while_the_runner_is_current() {
+        use crate::ap::slot::tests::{about, push};
+        use std::cell::{Cell, RefCell};
+        let (tx, rx) = watch::channel(ChatBuffer::default());
+        let (current, emitted) = (Cell::new(true), RefCell::new(Vec::new()));
+        // Longer than the time between two emits.
+        let receive = async |text: &str, from| {
+            tx.send_modify(|c| assert!(push(c, text, from, 0)));
+            secs(1).await;
+            emitted.take()
+        };
+        let receives = async {
+            secs(1).await;
+            assert_eq!(receive("a", 1).await, [[(0, "P1".to_owned())]]);
+            assert_eq!(receive("b", 1).await, [[(1, "P1".to_owned())]]);
+            assert_eq!(receive("a", 2).await, [[(0, "P1,P2".to_owned())]]);
+            current.set(false);
+            assert!(receive("c", 1).await.is_empty());
+        };
+        let emit = |lines: &[ChatEntry]| emitted.borrow_mut().push(about(lines));
+        tokio::select! {
+            () = follow_chat(rx, |_| current.get(), emit) => panic!("it ended"),
+            () = receives => {}
+        }
     }
 
     #[test]

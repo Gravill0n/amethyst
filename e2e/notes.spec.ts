@@ -57,6 +57,12 @@ const add = (page: Page, note: object = {}) =>
 		note,
 	);
 
+/** From now on no time passes by itself, so that no pop-up goes after its 8 s. */
+const stopClock = async (page: Page) => {
+	await page.clock.install({ time: "2026-01-01T12:00:00" });
+	await page.clock.pauseAt("2026-01-01T12:00:01");
+};
+
 const KEYRING = {
 	room: null,
 	kind: "keyring",
@@ -525,6 +531,7 @@ test("Open goes where the panel's entry goes, Close stays; both mark it as read"
 }) => {
 	const errors = trackErrors(page);
 	await inLocale(page, "en");
+	await stopClock(page);
 	await page.goto(`/?${MOCK}`);
 	await expect(title(page, "Room overview")).toBeVisible();
 	const chat = page.locator("#chat-input");
@@ -668,6 +675,7 @@ test("switched off in Settings, none shows, at once and after a reload; the bell
 
 test("another room's go with it, and don't come back", async ({ page }) => {
 	await inLocale(page, "en");
+	await stopClock(page);
 	await page.goto("/?mockRooms=2&mockActive=1&mockTicks=0");
 	await expect(title(page, "Room overview")).toBeVisible();
 	await addAll(page, ["One"]);
@@ -704,6 +712,7 @@ test("pop-ups are at the bottom right of the page, never over the chat", async (
 	page,
 }) => {
 	await inLocale(page, "en");
+	await stopClock(page);
 	await page.goto(`/?${MOCK}`);
 	await expect(title(page, "Room overview")).toBeVisible();
 	await page.evaluate(() => document.fonts.ready.then(() => {}));
@@ -728,5 +737,6 @@ test("pop-ups are at the bottom right of the page, never over the chat", async (
 	await page.getByRole("link", { name: /switch room$/ }).click();
 	await page.getByRole("link", { name: "Add a room" }).click();
 	await expect(page).toHaveURL(/\/rooms\/new$/);
+	await expect(popUps(page)).toHaveCount(3);
 	await inCorner(width);
 });
