@@ -51,8 +51,8 @@ export function RoomList() {
 			if (!left()) await navigate({ to: "/room/$id", params: { id } });
 		}, m.rooms_connect_failed());
 
-	async function onDeleted(warning: string | null) {
-		setNotice(warning);
+	async function onDeleted() {
+		setNotice(null);
 		await router.invalidate();
 		// The button that had the focus went with its room.
 		focusAfter(main.current);

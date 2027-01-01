@@ -554,8 +554,8 @@ function seedNotes(n: number, room: string, now: number): RoomNote[] {
 /**
  * Mock state seeded from `?mockRooms=N&mockActive=1` (room-1 is the active one).
  * `mockMine=<n>`: the first n slots are yours, up to 12 (by default 2).
- * `mockNoKeyring=1` makes deleting a password room, or clearing its password, report an
- * unavailable keyring, and saving any password give SecretStoreUnavailable (like Rust).
+ * `mockNoKeyring=1` makes deleting a password room, or clearing its password, send a notification
+ * that it is still in the keyring, and saving any password give SecretStoreUnavailable (like Rust).
  * With `mockBanner=PasswordUnavailable`, activate_room can read the password again, unless
  * `mockNoKeyring=1`.
  * Password "nokeyring" (save_room, update_room Set) gives SecretStoreUnavailable too.
@@ -759,6 +759,16 @@ export function createMock(
 		s.notes = [note, ...notes.filter((n) => n !== oldest)];
 		return out(note);
 	}
+
+	/** Adds a notification and sends it, like Rust's `note` event. */
+	async function emitNote(more?: Partial<RoomNote>) {
+		const note = addNote(more);
+		await emit("note", note);
+		return note;
+	}
+
+	const passwordLeft = (title: string, body: string) =>
+		emitNote({ room: null, kind: "keyring", slot: null, title, body });
 
 	/** The state of a slot that never connected, else undefined. */
 	const never = (room: MockRoom, name: string) =>
@@ -1029,10 +1039,11 @@ export function createMock(
 				};
 			case "delete_room": {
 				const i = s.rooms.findIndex((r) => r.id === a.id);
-				const hadPassword = i >= 0 && s.rooms[i].has_password;
-				if (i >= 0) s.rooms.splice(i, 1);
+				const [room] = i >= 0 ? s.rooms.splice(i, 1) : [];
 				if (s.active === a.id) s.active = null;
-				return { keyring_unavailable: s.noKeyring && hadPassword };
+				if (room?.has_password && s.noKeyring)
+					await passwordLeft(room.name, m.notify_password_left_deleted());
+				return null;
 			}
 			case "probe_room": {
 				if (a.password === "wrong") throw { kind: "WrongPassword" };
@@ -1081,10 +1092,9 @@ export function createMock(
 					team: input.team ?? 0,
 				});
 				if (s.active === room.id) restart();
-				return {
-					keyring_unavailable:
-						pw.kind === "Clear" && hadPassword && s.noKeyring,
-				};
+				if (pw.kind === "Clear" && hadPassword && s.noKeyring)
+					await passwordLeft(room.name, m.notify_password_left_cleared());
+				return null;
 			}
 			case "save_room": {
 				const input = a.input as SaveRoomInput;
@@ -1277,12 +1287,7 @@ export function createMock(
 				await emit("chat", { runner: s.runner, lines: out(lines) });
 		},
 		addNote,
-		/** Adds a notification and sends it, like Rust's `note` event. */
-		async emitNote(more?: Partial<RoomNote>) {
-			const note = addNote(more);
-			await emit("note", note);
-			return note;
-		},
+		emitNote,
 		restart,
 		/** The user installs Universal Tracker. */
 		installTracker() {

@@ -10,6 +10,8 @@ const MAX_SHOWN = 3;
 /** How long one shows, and how often it looks whether it is being used. */
 const SHOWN_MS = 8000;
 const STEP_MS = 250;
+/** One about a password left in the keyring, which the page says nowhere else, stays until closed. */
+const stays = (note: RoomNote) => note.kind === "keyring";
 
 function PopUp(props: {
 	note: RoomNote;
@@ -23,9 +25,9 @@ function PopUp(props: {
 	const id = useId();
 	const held = useEffectEvent(props.held);
 	const onEnd = useEffectEvent(props.onEnd);
+	const ends = !stays(note);
 	useEffect(() => {
-		// Said nowhere else: it stays until closed.
-		if (note.kind === "keyring") return;
+		if (!ends) return;
 		let left = SHOWN_MS;
 		const timer = setInterval(() => {
 			// Once let go, it has its whole time again.
@@ -33,7 +35,7 @@ function PopUp(props: {
 			if (left <= 0) onEnd();
 		}, STEP_MS);
 		return () => clearInterval(timer);
-	}, [note.kind]);
+	}, [ends]);
 	return (
 		// biome-ignore lint/a11y/useSemanticElements: a fieldset is for a form.
 		<div
@@ -44,9 +46,11 @@ function PopUp(props: {
 				// Held down, Enter is still the one that closed the one before.
 				if (e.key === "Enter" && e.repeat) e.preventDefault();
 			}}
-			className="flex items-center gap-2 rounded-xl border border-line bg-panel py-3 pr-2 pl-4 shadow-2xl"
+			className="flex items-center gap-2 rounded-xl border border-line bg-panel py-3 pr-2 pl-4"
 		>
-			<p className="line-clamp-3 min-w-0 flex-1 leading-5 wrap-anywhere whitespace-pre-line">
+			<p
+				className={`min-w-0 flex-1 leading-5 wrap-anywhere whitespace-pre-line ${ends ? "line-clamp-3" : ""}`}
+			>
 				<strong id={`${id}-title`}>{note.title}</strong>
 				{note.body && `\n${note.body}`}
 			</p>
@@ -76,27 +80,32 @@ function PopUp(props: {
 /** The notifications that just came in, in the corner of the page's column. They never take the
  * focus. */
 export function PopUps(props: {
-	/** None while the notification center is open, which lists them, or when switched off. */
+	/** Switched off. */
 	off: boolean;
+	/** The notification center is open, which lists them: none shows. */
+	listed: boolean;
 	onRead: (notes: RoomNote[]) => void;
 	/** Gives the focus to the page's column. */
 	onLeave: () => void;
 }) {
-	const { off } = props;
+	const { off, listed } = props;
 	const { entries } = useNotes();
 	const [ids, setIds] = useState<number[]>([]);
-	const notes = off
-		? []
-		: entries.filter((n) => ids.includes(n.id) && !n.read).slice(0, MAX_SHOWN);
+	const live = entries.filter((n) => !off && ids.includes(n.id) && !n.read);
+	const passing = live.filter((n) => !stays(n) && !listed).slice(0, MAX_SHOWN);
+	const kept = live.filter((n) => stays(n) || passing.includes(n));
 	// Gone for good: read, pushed out, or of the room you left.
-	if (notes.length < ids.length) setIds(notes.map((n) => n.id));
+	if (kept.length < ids.length) setIds(kept.map((n) => n.id));
+	const notes = listed ? [] : kept;
 
 	useEffect(() => {
 		// Taken even when they can't show, so that they don't later.
-		const taken = entries.filter(takeNew).map((n) => n.id);
-		if (taken.length && !off && !document.hidden)
-			setIds((ids) => [...ids, ...taken]);
-	}, [entries, off]);
+		const taken = entries
+			.filter(takeNew)
+			.filter((n) => !off && (stays(n) || (!listed && !document.hidden)))
+			.map((n) => n.id);
+		if (taken.length) setIds((ids) => [...ids, ...taken]);
+	}, [entries, off, listed]);
 
 	const box = useRef<HTMLDivElement>(null);
 	const keepFocus = useKeptFocus(box, props.onLeave);
@@ -110,7 +119,8 @@ export function PopUps(props: {
 			// A click takes no focus: you may be typing in the chat, and it would hold the others.
 			onMouseDown={(e) => e.preventDefault()}
 			{...keepFocus}
-			className="absolute inset-x-4 bottom-4 ml-auto flex max-w-100 flex-col gap-2"
+			// Those that stay can be many: they scroll, under the top bar.
+			className="absolute inset-x-4 bottom-4 ml-auto flex max-h-[calc(100%-5.25rem)] max-w-100 flex-col gap-2 overflow-y-auto drop-shadow-2xl"
 		>
 			{notes.map((n) => (
 				<PopUp

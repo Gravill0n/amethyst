@@ -86,9 +86,10 @@ test("cancelling the confirmation keeps the room", async ({ page }) => {
 	await expect(page.getByRole("listitem", { name: "Room 1" })).toBeVisible();
 });
 
-test("an unavailable keyring shows a warning after delete", async ({
+test("a password left in the keyring after a delete comes as a notification, kept after a reload", async ({
 	page,
 }) => {
+	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto("/?mockRooms=1&mockNoKeyring=1");
 	await page.getByRole("button", { name: "Delete Room 1" }).click();
@@ -96,10 +97,21 @@ test("an unavailable keyring shows a warning after delete", async ({
 		.getByRole("dialog")
 		.getByRole("button", { name: "Delete" })
 		.click();
-	await expect(page.getByRole("alert")).toContainText("system keyring");
 	await expect(
 		page.getByRole("heading", { name: "No saved rooms yet" }),
 	).toBeVisible();
+	await expect(page.getByRole("main")).toBeFocused();
+	await expect(page.getByRole("alert")).toHaveCount(0);
+	const popUp = page.getByRole("group", { name: "Room 1" });
+	await expect(popUp).toContainText(
+		"Room deleted, but its password could not be removed from the system keyring.",
+	);
+	const bell = page.getByRole("button", { name: "Notifications, 1 new" });
+	await expect(bell).toBeVisible();
+	await page.reload();
+	await expect(bell).toBeVisible();
+	await expect(popUp).toHaveCount(0);
+	expect(errors).toEqual([]);
 });
 
 test("the connected room can be opened or disconnected, the others connected", async ({

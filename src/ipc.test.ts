@@ -1256,16 +1256,27 @@ test("mock notes: seeded for the first room, read like Rust, kept over a reload"
 	expect(await getNotes()).toEqual([]);
 });
 
-test("mock delete records the call and can report an unavailable keyring", async () => {
+test("mock delete tells of a password left in the keyring", async () => {
 	const mock = createMock(new URLSearchParams("mockRooms=2&mockNoKeyring=1"));
-	expect(await mock.handle("delete_room", { id: "room-1" })).toEqual({
-		keyring_unavailable: true,
-	});
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
+	const got: RoomNote[] = [];
+	const unlisten = await onNote((n) => got.push(n));
+	await deleteRoom("room-1");
 	// room-2 has no password, so there is no keyring entry to lose.
-	expect(await mock.handle("delete_room", { id: "room-2" })).toEqual({
-		keyring_unavailable: false,
-	});
-	expect(mock.calls.map((c) => c.cmd)).toEqual(["delete_room", "delete_room"]);
+	await deleteRoom("room-2");
+	unlisten();
+	expect(got).toEqual([
+		expect.objectContaining({
+			room: null,
+			kind: "keyring",
+			slot: null,
+			title: "Room 1",
+			body: "Room deleted, but its password could not be removed from the system keyring.",
+			read: false,
+		}),
+	]);
+	// Kept, though its room is gone.
+	expect(await getNotes()).toEqual(got);
 	expect(RoomsState.parse(await mock.handle("list_rooms", {})).rooms).toEqual(
 		[],
 	);
@@ -1318,7 +1329,7 @@ test("room edit wrappers call get_room, update_room and probe with room_id", asy
 	const mock = createMock(
 		new URLSearchParams("mockRooms=2&mockActive=1&mockNoKeyring=1"),
 	);
-	mockIPC((cmd, args) => mock.handle(cmd, args));
+	mockIPC((cmd, args) => mock.handle(cmd, args), { shouldMockEvents: true });
 
 	const room = await getRoom("room-1");
 	expect(room).toMatchObject({
@@ -1367,11 +1378,15 @@ test("room edit wrappers call get_room, update_room and probe with room_id", asy
 
 	expect(await updateRoom("room-1", input({}))).toEqual({
 		ok: true,
-		value: { keyring_unavailable: false },
+		value: null,
 	});
+	expect(await getNotes()).toEqual([]);
 	expect(
 		await updateRoom("room-1", input({ password: { kind: "Clear" } })),
-	).toEqual({ ok: true, value: { keyring_unavailable: true } });
+	).toEqual({ ok: true, value: null });
+	expect(await getNotes()).toMatchObject([
+		{ room: null, kind: "keyring", title: "Renamed" },
+	]);
 	expect(await getRoom("room-1")).toMatchObject({
 		name: "Renamed",
 		has_password: false,

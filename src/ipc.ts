@@ -360,7 +360,7 @@ export const RoomNote = z.object({
 	id: z.int(),
 	/** Unix ms. */
 	time: z.int(),
-	/** `keyring`: a password left in the keyring. */
+	/** `keyring`: a password left in the keyring; `title` is the room it was for. */
 	kind: z.enum(["checks", "hint", "goal", "keyring"]),
 	/** Your slot it is about; null for a goal reached and without a room. `title` can say more than it. */
 	slot: z.string().nullable(),
@@ -371,13 +371,6 @@ export const RoomNote = z.object({
 	read: z.boolean(),
 });
 export type RoomNote = z.infer<typeof RoomNote>;
-
-export const DeleteResult = z.object({ keyring_unavailable: z.boolean() });
-export type DeleteResult = z.infer<typeof DeleteResult>;
-
-/** update_room's result: `keyring_unavailable` after a Clear whose keyring entry stayed behind. */
-export const UpdateResult = DeleteResult;
-export type UpdateResult = DeleteResult;
 
 // Strict: the UI must never receive a password.
 export const RoomEdit = z.strictObject({
@@ -441,8 +434,9 @@ export async function listRooms(): Promise<RoomsState> {
 	return RoomsState.parse(await invoke("list_rooms"));
 }
 
-export async function deleteRoom(id: string): Promise<DeleteResult> {
-	return DeleteResult.parse(await invoke("delete_room", { id }));
+/** A password that stays in the keyring comes as a notification, here and in `updateRoom`. */
+export async function deleteRoom(id: string): Promise<void> {
+	await invoke("delete_room", { id });
 }
 
 /** With an empty password and `room_id`, Rust probes with that room's saved password. */
@@ -471,8 +465,8 @@ export async function getRoom(id: string): Promise<RoomEdit> {
 export function updateRoom(
 	id: string,
 	input: UpdateRoomInput,
-): Promise<Result<UpdateResult, SaveError>> {
-	return call("update_room", { id, input }, UpdateResult, SaveError);
+): Promise<Result<null, SaveError>> {
+	return call("update_room", { id, input }, z.null(), SaveError);
 }
 
 export async function activateRoom(id: string): Promise<void> {

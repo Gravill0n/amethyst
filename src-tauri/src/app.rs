@@ -83,11 +83,9 @@ pub struct RoomsState {
     pub active: Option<RoomId>,
 }
 
-#[derive(Debug, PartialEq, Serialize)]
-pub struct DeleteResult {
-    /// `delete_room` / `update_room` with `Clear`: saved, but the keyring entry couldn't be removed.
-    pub keyring_unavailable: bool,
-}
+/// The name of a room whose password should be gone, but couldn't be removed from the keyring: see
+/// [`tell_password_left`].
+type PasswordLeft = Option<String>;
 
 pub fn rooms_path(config_dir: &Path) -> PathBuf {
     config_dir.join("rooms.json")
@@ -101,21 +99,19 @@ pub fn rooms_state(file: &RoomsFile) -> RoomsState {
 }
 
 /// Removes room `id`'s keyring entry, then the room itself (clearing `active` if it was).
-/// An unavailable keyring still removes the room and reports it. An unknown id is a no-op.
+/// An unavailable keyring still removes the room and gives its name. An unknown id is a no-op.
 /// `file` only changes once `rooms.json` is written.
 pub fn remove_room(
     config_dir: &Path,
     file: &mut RoomsFile,
     secrets: &dyn SecretStore,
     id: &str,
-) -> io::Result<DeleteResult> {
+) -> io::Result<PasswordLeft> {
     let Some(room) = file.rooms.iter().find(|r| r.id == id) else {
-        return Ok(DeleteResult {
-            keyring_unavailable: false,
-        });
+        return Ok(None);
     };
     // Passwordless rooms never had an entry, so an unavailable keyring doesn't matter to them.
-    let keyring_unavailable = room.has_password && secrets.delete(id).is_err();
+    let left = (room.has_password && secrets.delete(id).is_err()).then(|| room.name.clone());
     let mut next = file.clone();
     next.rooms.retain(|r| r.id != id);
     if next.active.as_deref() == Some(id) {
@@ -123,9 +119,7 @@ pub fn remove_room(
     }
     rooms::save(&rooms_path(config_dir), &next)?;
     *file = next;
-    Ok(DeleteResult {
-        keyring_unavailable,
-    })
+    Ok(left)
 }
 
 /// `save_room` input. No `Debug`: it holds the password.
@@ -245,7 +239,7 @@ pub fn room_edit(file: &RoomsFile, id: &str) -> Result<RoomEdit, String> {
 ///   or the entry deleted if there was none; if that fails too, the error says the keyring may
 ///   hold the new password.
 /// - `Clear`: `rooms.json` is written with `has_password: false`, then the entry deleted. A failed
-///   delete still saves and reports `keyring_unavailable`; the stale entry is never read again.
+///   delete still saves and gives the room's (new) name; the stale entry is never read again.
 ///
 /// `file` only changes once `rooms.json` is written.
 pub fn edit_room(
@@ -254,7 +248,7 @@ pub fn edit_room(
     secrets: &dyn SecretStore,
     id: &str,
     input: UpdateRoomInput,
-) -> Result<DeleteResult, SaveError> {
+) -> Result<PasswordLeft, SaveError> {
     let i = file
         .rooms
         .iter()
@@ -309,7 +303,7 @@ pub fn edit_room(
             SaveError::Other("could not save rooms.json".into())
         })
     };
-    let mut keyring_unavailable = false;
+    let mut left = None;
     match input.password {
         PasswordChange::Keep => save()?,
         PasswordChange::Set(pw) => {
@@ -335,13 +329,13 @@ pub fn edit_room(
         PasswordChange::Clear => {
             save()?;
             // Passwordless rooms never had an entry.
-            keyring_unavailable = had_password && secrets.delete(id).is_err();
+            if had_password && secrets.delete(id).is_err() {
+                left = Some(next.rooms[i].name.clone());
+            }
         }
     }
     *file = next;
-    Ok(DeleteResult {
-        keyring_unavailable,
-    })
+    Ok(left)
 }
 
 /// `wt` with its base normalised to an origin; a base that is not one is refused.
@@ -724,16 +718,25 @@ async fn list_rooms(app: AppHandle) -> RoomsState {
 }
 
 #[tauri::command]
-async fn delete_room(app: AppHandle, id: String) -> Result<DeleteResult, String> {
-    blocking(app, move |_, state| delete_now(state, &id)).await
+async fn delete_room(app: AppHandle, id: String) -> Result<(), String> {
+    blocking(app, move |app, state| {
+        let left = delete_now(state, &state.secrets, &id)?;
+        show_password_left(app, state, left, true);
+        Ok(())
+    })
+    .await
 }
 
 /// [`delete_room`]'s body, on a blocking-pool thread. The runner is only dropped once the room is
 /// gone from `rooms.json`, and its `last_seen` and `history` files are removed last.
-fn delete_now(state: &AppState, id: &str) -> Result<DeleteResult, String> {
+fn delete_now(
+    state: &AppState,
+    secrets: &dyn SecretStore,
+    id: &str,
+) -> Result<PasswordLeft, String> {
     let mut file = state.rooms.lock().unwrap();
     let was_active = file.active.as_deref() == Some(id);
-    let res = remove_room(&state.config_dir, &mut file, &state.secrets, id).map_err(|e| {
+    let left = remove_room(&state.config_dir, &mut file, secrets, id).map_err(|e| {
         eprintln!("could not delete room {id}: {e}");
         "could not save rooms.json".to_owned()
     })?;
@@ -744,7 +747,7 @@ fn delete_now(state: &AppState, id: &str) -> Result<DeleteResult, String> {
     // Not held while waiting for the runner's watcher.
     drop(file);
     tauri::async_runtime::block_on(forget_room(state, id));
-    Ok(res)
+    Ok(left)
 }
 
 /// Async: the probe is network I/O. With no typed password and a `room_id`, that room's saved
@@ -785,18 +788,16 @@ async fn get_room(app: AppHandle, id: String) -> Result<RoomEdit, String> {
 /// The active room is restarted with the edit (new server, slots or password); an inactive room
 /// stays inactive. The edit is saved even if the restart fails (the overview shows it).
 #[tauri::command]
-async fn update_room(
-    app: AppHandle,
-    id: String,
-    input: UpdateRoomInput,
-) -> Result<DeleteResult, SaveError> {
+async fn update_room(app: AppHandle, id: String, input: UpdateRoomInput) -> Result<(), SaveError> {
     blocking(app, move |app, state| {
         let mut file = state.rooms.lock().unwrap();
-        let res = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
+        let left = edit_room(&state.config_dir, &mut file, &state.secrets, &id, input)?;
         if file.active.as_deref() == Some(id.as_str()) {
             run_room(app, state, &file, &id);
         }
-        Ok(res)
+        drop(file);
+        show_password_left(app, state, left, false);
+        Ok(())
     })
     .await
 }
@@ -993,23 +994,65 @@ fn show_notes(app: AppHandle, room: Room, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         let id = room.id.clone();
         let state = app.state::<AppState>();
-        let page = |note| {
-            if let Err(e) = app.emit("note", note) {
-                eprintln!("could not emit a notification: {e}");
-            }
-        };
-        let system = |title: &str, body: String| {
-            let toast = app.notification().builder().title(title).body(body);
-            if let Err(e) = toast.show() {
-                eprintln!("could not show a notification: {e}");
-            }
-        };
         let show = |entry: Entry| {
-            let room = Some(id.clone());
-            show_note(&state.config_dir, RoomNote { room, entry }, page, system);
+            let note = RoomNote {
+                room: Some(id.clone()),
+                entry,
+            };
+            show_note(
+                &state.config_dir,
+                note,
+                |n| emit_note(&app, n),
+                |title, body| toast(&app, title, body),
+            );
         };
         watch_notes(&state, room.into(), changed, show).await;
     });
+}
+
+fn emit_note(app: &AppHandle, note: RoomNote) {
+    if let Err(e) = app.emit("note", note) {
+        eprintln!("could not emit a notification: {e}");
+    }
+}
+
+fn toast(app: &AppHandle, title: &str, body: String) {
+    let toast = app.notification().builder().title(title).body(body);
+    if let Err(e) = toast.show() {
+        eprintln!("could not show a notification: {e}");
+    }
+}
+
+/// [`tell_password_left`], if there is one. On a blocking-pool thread, like what left it.
+fn show_password_left(app: &AppHandle, state: &AppState, left: PasswordLeft, deleted: bool) {
+    let Some(room) = left else { return };
+    tauri::async_runtime::block_on(tell_password_left(
+        state,
+        &room,
+        deleted,
+        |n| emit_note(app, n),
+        |title, body| toast(app, title, body),
+    ));
+}
+
+/// Tells that the password of `room`, which was just `deleted` or else edited, is still in the
+/// keyring. The note belongs to no room: this one may be gone, or not be the active one.
+async fn tell_password_left(
+    state: &AppState,
+    room: &str,
+    deleted: bool,
+    page: impl FnOnce(RoomNote),
+    system: impl FnOnce(&str, String),
+) {
+    let locale = *state.locale.lock().unwrap();
+    let note = notify::password_left(locale, room, deleted);
+    let entry = keep_note(&state.config_dir, "", note).await;
+    show_note(
+        &state.config_dir,
+        RoomNote { room: None, entry },
+        page,
+        system,
+    );
 }
 
 /// How often [`watch_notes`] looks at pending notes when nothing else changes.
@@ -1054,8 +1097,7 @@ async fn watch_notes(
 }
 
 /// Adds each of `notes` to the history of room `id`, then `show`s it: once the page has it, it can
-/// be marked as read. Ends with the last note of its sender. One that can't be saved is logged and
-/// shown.
+/// be marked as read. Ends with the last note of its sender.
 async fn keep_notes(
     config_dir: &Path,
     id: &str,
@@ -1063,17 +1105,22 @@ async fn keep_notes(
     show: impl Fn(Entry),
 ) {
     while let Some(note) = notes.recv().await {
-        let entry = Entry::from(note);
-        let add = {
-            let (dir, id, entry) = (config_dir.to_owned(), id.to_owned(), entry.clone());
-            move || history::add(&dir, &id, entry)
-        };
-        let added = tokio::task::spawn_blocking(add).await;
-        if let Err(e) = added.unwrap_or_else(|e| Err(e.into())) {
-            eprintln!("could not keep a notification of room {id}: {e}");
-        }
-        show(entry);
+        show(keep_note(config_dir, id, note).await);
     }
+}
+
+/// Adds `note` to the history of room `id`. One that can't be saved is logged, and still to be shown.
+async fn keep_note(config_dir: &Path, id: &str, note: Note) -> Entry {
+    let entry = Entry::from(note);
+    let add = {
+        let (dir, id, entry) = (config_dir.to_owned(), id.to_owned(), entry.clone());
+        move || history::add(&dir, &id, entry)
+    };
+    let added = tokio::task::spawn_blocking(add).await;
+    if let Err(e) = added.unwrap_or_else(|e| Err(e.into())) {
+        eprintln!("could not keep a notification of room {id}: {e}");
+    }
+    entry
 }
 
 /// The lock on what is saved of room `id`. Entries stay: they are few and small, and a new one
@@ -1583,12 +1630,7 @@ mod tests {
 
         let res = remove_room(&dir, &mut file, &secrets, "a").unwrap();
 
-        assert_eq!(
-            res,
-            DeleteResult {
-                keyring_unavailable: false
-            }
-        );
+        assert_eq!(res, None);
         assert_eq!(secrets.get("a").unwrap(), None);
         assert_eq!(secrets.get("b").unwrap().as_deref(), Some("pw-b"));
         let on_disk = rooms::load(&rooms_path(&dir));
@@ -1605,12 +1647,12 @@ mod tests {
         let mut file = two_rooms();
 
         let res = remove_room(&dir, &mut file, &secrets, "a").unwrap();
-        assert!(res.keyring_unavailable);
+        assert_eq!(res.as_deref(), Some("Room a"));
         assert_eq!(rooms::load(&rooms_path(&dir)).rooms, vec![room("b", false)]);
 
         // A passwordless room has no entry to lose: no warning.
         let res = remove_room(&dir, &mut file, &secrets, "b").unwrap();
-        assert!(!res.keyring_unavailable);
+        assert_eq!(res, None);
         assert!(file.rooms.is_empty());
     }
 
@@ -1621,7 +1663,7 @@ mod tests {
         secrets.set("zzz", "other").unwrap();
         let mut file = two_rooms();
         let res = remove_room(&dir, &mut file, &secrets, "zzz").unwrap();
-        assert!(!res.keyring_unavailable);
+        assert_eq!(res, None);
         assert_eq!(file, two_rooms());
         assert_eq!(secrets.get("zzz").unwrap().as_deref(), Some("other"));
         assert!(!rooms_path(&dir).exists());
@@ -2603,10 +2645,10 @@ mod tests {
         // Its own thread, as the runner's watcher needs this one. A deadlock fails the test.
         let delete = async |id: &'static str| {
             let state = toasts.state.clone();
-            let deleting = std::thread::spawn(move || delete_now(&state, id));
+            let deleting = std::thread::spawn(move || delete_now(&state, &state.secrets, id));
             wait_until("the room is deleted", || deleting.is_finished()).await;
             let res = deleting.join().unwrap().unwrap();
-            assert!(!res.keyring_unavailable);
+            assert_eq!(res, None);
         };
         let left = || rooms_state(&rooms::load(&rooms_path(&dir)));
 
@@ -2623,6 +2665,80 @@ mod tests {
         assert!(toasts.state.runner.lock().unwrap().is_none());
         wait_until("its watcher ends", || watcher.is_finished()).await;
         assert_eq!(exist(), [false, false], "it does not come back");
+    }
+
+    #[tokio::test]
+    async fn a_password_left_in_the_keyring_is_told_of_without_a_room() {
+        const PASSWORD: &str = "s3ntinel-hunter2-pw";
+        let dir = temp_dir("password-left");
+        let mut secrets = MemoryStore::default();
+        secrets.set("a", PASSWORD).unwrap();
+        secrets.unavailable = true;
+        let saved = RoomsFile {
+            active: Some("b".into()),
+            ..two_rooms()
+        };
+        rooms::save(&rooms_path(&dir), &saved).unwrap();
+        let state = app_state(&dir);
+        let (page, system) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let tell = async |room: &str, deleted| {
+            let to_page = |n| page.lock().unwrap().push(n);
+            let to_system = |title: &str, body| {
+                system.lock().unwrap().push((title.to_owned(), body));
+            };
+            tell_password_left(&state, room, deleted, to_page, to_system).await;
+        };
+
+        let input = edit(PasswordChange::Clear);
+        let left = edit_room(&dir, &mut state.rooms.lock().unwrap(), &secrets, "a", input);
+        tell(&left.unwrap().unwrap(), false).await;
+        // As before the edit: it has a password again.
+        *state.rooms.lock().unwrap() = saved;
+        *state.locale.lock().unwrap() = Locale::Fr;
+        settings::save_system(&dir, true).unwrap();
+        // Its own thread: it waits for the files of the room to be removed.
+        let left = std::thread::scope(|s| {
+            let delete = || {
+                let left = delete_now(&state, &secrets, "a").unwrap();
+                // Neither a room without a password, nor one that is gone already.
+                assert_eq!(delete_now(&state, &secrets, "b"), Ok(None));
+                assert_eq!(delete_now(&state, &secrets, "a"), Ok(None));
+                left
+            };
+            s.spawn(delete).join().unwrap()
+        });
+        tell(&left.unwrap(), true).await;
+
+        let shown = page.lock().unwrap().clone();
+        let texts: Vec<_> = (shown.iter())
+            .map(|n| (n.entry.title.as_str(), n.entry.body.as_str()))
+            .collect();
+        let cleared =
+            "Changes saved, but the old password could not be removed from the system keyring.";
+        let deleted =
+            "Salon supprimé, mais son mot de passe n'a pas pu être retiré du trousseau système.";
+        assert_eq!(texts, [("Edited", cleared), ("Room a", deleted)]);
+        for n in &shown {
+            assert_eq!((&n.room, &n.entry.slot), (&None, &None));
+            assert_eq!(n.entry.kind, notify::Kind::Keyring);
+        }
+        assert_eq!(
+            *system.lock().unwrap(),
+            [("Room a".to_owned(), deleted.to_owned())],
+            "only once switched on"
+        );
+        // The same after a restart, with no room left.
+        let mut kept = notes(&app_state(&dir));
+        kept.reverse();
+        assert_eq!(kept, shown);
+        let text = std::fs::read_to_string(dir.join("history/%.json")).unwrap();
+        assert!(!text.contains(PASSWORD));
+
+        // A history that can't be written.
+        std::fs::remove_dir_all(dir.join("history")).unwrap();
+        std::fs::write(dir.join("history"), "").unwrap();
+        tell("Room c", true).await;
+        assert_eq!(page.lock().unwrap().last().unwrap().entry.title, "Room c");
     }
 
     #[test]
@@ -2824,12 +2940,7 @@ mod tests {
             edit(PasswordChange::Set(pw.into())),
         );
 
-        assert_eq!(
-            res,
-            Ok(DeleteResult {
-                keyring_unavailable: false
-            })
-        );
+        assert_eq!(res, Ok(None));
         // Both keyring calls happen while rooms.json still holds the old room.
         assert_eq!(*spy.log.lock().unwrap(), ["get:Room a", "set:Room a"]);
         assert_eq!(spy.inner.get("a").unwrap().as_deref(), Some(pw));
@@ -2910,7 +3021,7 @@ mod tests {
 
         let res = edit_room(&dir, &mut file, &spy, "a", edit(PasswordChange::Clear)).unwrap();
 
-        assert!(!res.keyring_unavailable);
+        assert_eq!(res, None);
         assert_eq!(*spy.log.lock().unwrap(), ["delete:Edited"]);
         assert_eq!(spy.inner.get("a").unwrap(), None);
         assert!(!rooms::load(&path).rooms[0].has_password);
@@ -2923,13 +3034,13 @@ mod tests {
         secrets.unavailable = true;
         let mut file = two_rooms();
         let res = edit_room(&dir, &mut file, &secrets, "a", edit(PasswordChange::Clear)).unwrap();
-        assert!(res.keyring_unavailable);
+        assert_eq!(res.as_deref(), Some("Edited"));
         assert!(!rooms::load(&rooms_path(&dir)).rooms[0].has_password);
         assert!(!file.rooms[0].has_password);
 
         // A passwordless room has no entry to lose: no warning.
         let res = edit_room(&dir, &mut file, &secrets, "b", edit(PasswordChange::Clear)).unwrap();
-        assert!(!res.keyring_unavailable);
+        assert_eq!(res, None);
     }
 
     #[test]

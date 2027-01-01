@@ -741,6 +741,22 @@ fn hint_line(
     }
 }
 
+/// The note about the password of `room`, still in the keyring after the room was `deleted`, or else
+/// edited to have none.
+pub fn password_left(locale: Locale, room: &str, deleted: bool) -> Note {
+    let key = if deleted {
+        "notify_password_left_deleted"
+    } else {
+        "notify_password_left_cleared"
+    };
+    Note {
+        kind: Kind::Keyring,
+        slot: None,
+        title: clean(room),
+        body: text(locale, key, &[]),
+    }
+}
+
 /// The message `key` with each `{name}` replaced by its cleaned value from `args`. Not escaped: see
 /// [`escape_body`]. An unknown key gives the key itself.
 pub fn text(locale: Locale, key: &str, args: &[(&str, &str)]) -> String {

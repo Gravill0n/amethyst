@@ -93,7 +93,8 @@ export function Shell() {
 					<Outlet />
 				</div>
 				<PopUps
-					off={notes || !popUps}
+					off={!popUps}
+					listed={notes}
 					onRead={read}
 					onLeave={() => page.current?.focus()}
 				/>

@@ -422,6 +422,78 @@ test("a new one pops up for 8 s, the 3 newest at most, and stays unread", async 
 	expect(errors).toEqual([]);
 });
 
+test("a password left in the keyring stays until closed, whatever comes after it", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.clock.install();
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	const first = await add(page, { ...KEYRING, title: "Room 7" });
+	const second = await add(page, { ...KEYRING, title: "Room 8" });
+	await addAll(page, ["One", "Two", "Three", "Four"]);
+	// The 3 newest of the others.
+	await expect(popUps(page)).toHaveText([
+		/^Four/,
+		/^Three/,
+		/^Two/,
+		/^Room 8/,
+		/^Room 7/,
+	]);
+	await page.clock.runFor(60_000);
+	await expect(popUps(page)).toHaveText([/^Room 8/, /^Room 7/]);
+	await page.getByRole("button", { name: "Close Room 8" }).click();
+	await expect(popUps(page)).toHaveText([/^Room 7/]);
+
+	// Not closed by opening the panel, where one more comes.
+	await page.keyboard.press("Alt+n");
+	await expect(
+		entries(page, "New").filter({ hasText: "Room 7" }),
+	).toBeVisible();
+	await expect(popUps(page)).toHaveCount(0);
+	const third = await add(page, { ...KEYRING, title: "Room 9" });
+	await page.keyboard.press("Escape");
+	await expect(popUps(page)).toHaveText([/^Room 9/, /^Room 7/]);
+	await page.getByRole("button", { name: "Close Room 7" }).focus();
+	await page.keyboard.press("Escape");
+	await page.keyboard.press("Escape");
+	await expect(popUps(page)).toHaveCount(0);
+	await expect(column(page)).toBeFocused();
+	expect(await marked(page)).toEqual([[second], [first], [third]]);
+	expect(errors).toEqual([]);
+});
+
+test("many passwords left in the keyring scroll, each with its whole text", async ({
+	page,
+}) => {
+	await inLocale(page, "fr");
+	await page.goto(`/?${MOCK}`);
+	await expect(page.getByRole("main")).toBeVisible();
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	const live = page.locator("[data-pop-ups]");
+	for (let i = 0; i < 12; i++)
+		await add(page, {
+			...KEYRING,
+			title: `Room ${i} ${"long name ".repeat(7)}`,
+			body: "Modifications enregistrées, mais l'ancien mot de passe n'a pas pu être retiré du trousseau système.",
+		});
+	const all = live.getByRole("group");
+	await expect(all).toHaveCount(12);
+	const cut = await live
+		.locator("p")
+		.evaluateAll((all) => all.some((p) => p.scrollHeight > p.clientHeight + 1));
+	expect(cut).toBe(false);
+	// The bell stays in reach.
+	const bar = await page.getByRole("banner").boundingBox();
+	const box = await live.boundingBox();
+	expect(box?.y).toBeGreaterThanOrEqual((bar?.y ?? 0) + (bar?.height ?? 0));
+	await expect(live).toBeInViewport({ ratio: 1 });
+	await expect(all.first()).toBeInViewport({ ratio: 1 });
+	await all.last().getByRole("button").focus();
+	await expect(all.last().getByRole("button")).toBeInViewport({ ratio: 1 });
+});
+
 test("none goes while the pointer or the focus is on one", async ({ page }) => {
 	await inLocale(page, "en");
 	await page.clock.install();
