@@ -1806,7 +1806,7 @@ mod tests {
             let (shown, changed) = (shown.clone(), r.subscribe());
             tokio::spawn(async move {
                 watch_notes(&state, room, changed, |n| {
-                    shown.lock().unwrap().push(n.body)
+                    shown.lock().unwrap().push(n.title)
                 })
                 .await
             })
@@ -1822,7 +1822,10 @@ mod tests {
             "P2",
             Some(30),
         );
-        wait_until("P2's toast", || *shown.lock().unwrap() == ["P2"]).await;
+        wait_until("P2's toast", || {
+            *shown.lock().unwrap() == ["P2 reached their goal"]
+        })
+        .await;
 
         // Replaced but still alive: only the "is it current" check can end its watcher.
         let second = start([30, 20]);
@@ -1835,14 +1838,21 @@ mod tests {
             .unwrap();
         // Longer than anything stays pending.
         tokio::time::sleep(Duration::from_secs(15)).await;
-        assert_eq!(*shown.lock().unwrap(), ["P2"], "P2's goal is not new");
+        assert_eq!(
+            *shown.lock().unwrap(),
+            ["P2 reached their goal"],
+            "P2's goal is not new"
+        );
 
         set_goal_status(
             state.runner.lock().unwrap().as_ref().unwrap(),
             "P3",
             Some(30),
         );
-        wait_until("P3's toast", || *shown.lock().unwrap() == ["P2", "P3"]).await;
+        wait_until("P3's toast", || {
+            *shown.lock().unwrap() == ["P2 reached their goal", "P3 reached their goal"]
+        })
+        .await;
 
         drop(state.runner.lock().unwrap().take());
         tokio::time::timeout(Duration::from_secs(5), new)
@@ -1901,7 +1911,7 @@ mod tests {
         let watcher = {
             let (state, shown, wakes) = (state.clone(), shown.clone(), wakes.clone());
             tokio::spawn(async move {
-                let show = |n: Entry| shown.lock().unwrap().push(n.body);
+                let show = |n: Entry| shown.lock().unwrap().push(n.title);
                 let mut watch = std::pin::pin!(watch_notes(&state, room.into(), changed, show));
                 std::future::poll_fn(|cx| {
                     wakes.fetch_add(1, Ordering::Relaxed);
@@ -1927,10 +1937,10 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(1900)).await;
         assert!(shown.lock().unwrap().is_empty(), "too early");
         tokio::time::sleep(Duration::from_millis(1000)).await;
-        assert_eq!(*shown.lock().unwrap(), ["P2"]);
+        assert_eq!(*shown.lock().unwrap(), ["P2 reached their goal"]);
         tokio::time::sleep(Duration::from_secs(1)).await;
         sleeps_for_an_hour().await;
-        assert_eq!(*shown.lock().unwrap(), ["P2"]);
+        assert_eq!(*shown.lock().unwrap(), ["P2 reached their goal"]);
         watcher.abort();
     }
 
@@ -1954,11 +1964,14 @@ mod tests {
             // Lets the watcher adopt its first state.
             tokio::time::sleep(Duration::from_millis(20)).await;
             reach_goal("P2");
-            wait_until("P2's toast", || *titles.lock().unwrap() == ["Goal reached"]).await;
+            wait_until("P2's toast", || {
+                *titles.lock().unwrap() == ["P2 reached their goal"]
+            })
+            .await;
             *state.locale.lock().unwrap() = Locale::Fr;
             reach_goal("P3");
             wait_until("P3's toast", || {
-                *titles.lock().unwrap() == ["Goal reached", "Objectif atteint"]
+                *titles.lock().unwrap() == ["P2 reached their goal", "P3 a atteint son objectif"]
             })
             .await;
         };
@@ -2018,14 +2031,17 @@ mod tests {
                 "P2's goal is not replayed"
             );
             reach_goal("P3");
-            wait_until("P3's toast", || *shown.lock().unwrap() == ["P3"]).await;
+            wait_until("P3's toast", || {
+                *shown.lock().unwrap() == ["P3 reached their goal"]
+            })
+            .await;
             set_types(&state, NO_GOALS).unwrap();
             reach_goal("P4");
             a_minute().await;
-            assert_eq!(*shown.lock().unwrap(), ["P3"]);
+            assert_eq!(*shown.lock().unwrap(), ["P3 reached their goal"]);
         };
         tokio::select! {
-            () = watch_notes(&state, room.into(), changed, |n| shown.lock().unwrap().push(n.body)) => {
+            () = watch_notes(&state, room.into(), changed, |n| shown.lock().unwrap().push(n.title)) => {
                 panic!("the watcher ended")
             }
             () = switch => {}
@@ -2111,11 +2127,8 @@ mod tests {
             secs(5).await;
             assert_eq!(toasts.take(), [], "{way}: the first state");
             let changes = [
-                toast(
-                    "P1 · since last time",
-                    "New hint: P1's Potion is at Lake in P5's world",
-                ),
-                toast("Goal reached · since last time", "P2"),
+                toast("P1 · since last time", "New hint: Potion is in P5's world"),
+                toast("P2 reached their goal · since last time", "Pokemon Emerald"),
             ];
             for want in [&changes[..], &[]] {
                 let mut next = &room;
@@ -2165,8 +2178,8 @@ mod tests {
         assert_eq!(
             toasts.take(),
             [
-                toast("Goal reached", "P2"),
-                toast("Goal reached · since last time", "P3"),
+                toast("P2 reached their goal", "Pokemon Emerald"),
+                toast("P3 reached their goal · since last time", "Pokemon Emerald"),
             ]
         );
     }
@@ -2217,7 +2230,7 @@ mod tests {
             toasts.set_goal(player, 30);
         }
         secs(5).await;
-        let reached = |player| toast("Goal reached", player);
+        let reached = |p| toast(&format!("{p} reached their goal"), "Pokemon Emerald");
         assert_eq!(toasts.take(), [reached("P2"), reached("P3")]);
 
         std::fs::remove_file(dir.join("last_seen")).unwrap();
@@ -2239,7 +2252,10 @@ mod tests {
         secs(5).await;
         assert_eq!(
             toasts.take(),
-            [toast("Goal reached · since last time", "P2")]
+            [toast(
+                "P2 reached their goal · since last time",
+                "Pokemon Emerald"
+            )]
         );
     }
 
@@ -2386,7 +2402,10 @@ mod tests {
         secs(5).await;
         toasts.set_goal("P2", 30);
         secs(5).await;
-        assert_eq!(toasts.take(), [toast("Goal reached", "P2")]);
+        assert_eq!(
+            toasts.take(),
+            [toast("P2 reached their goal", "Pokemon Emerald")]
+        );
     }
 
     /// Even one whose last note is still to be written when the room goes.

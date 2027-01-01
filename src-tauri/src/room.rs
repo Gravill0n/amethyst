@@ -180,6 +180,7 @@ pub const CLIENT_GOAL: i64 = 30;
 #[derive(Debug, Clone, PartialEq)]
 pub struct SlotView {
     pub name: String,
+    pub game: String,
     pub mine: bool,
     /// Whether you silenced the slot. Never for the others'.
     pub muted: bool,
@@ -790,6 +791,7 @@ impl RoomRunner {
                 let st = map.get(&s.name);
                 SlotView {
                     name: s.name.clone(),
+                    game: s.game.clone(),
                     mine: *mine,
                     muted: *mine && self.muted(&s.name),
                     goal_status: st.and_then(|st| st.goal_status),
@@ -1575,7 +1577,7 @@ pub(crate) mod tests {
         };
         let nothing: [&str; 0] = [];
         assert_eq!(notes(false), nothing);
-        assert_eq!(notes(true), ["Goal in logic"]);
+        assert_eq!(notes(true), ["Your goal is in logic"]);
         assert_eq!(notes(true), nothing, "reported once");
 
         let reconnecting = ConnState::Reconnecting {
@@ -1741,7 +1743,7 @@ pub(crate) mod tests {
 
         send(&mut ws, json!([received(4, &[20])])).await;
         caught_up(1, 5).await;
-        assert_eq!(notes(), ["Badge → 1 new check"]);
+        assert_eq!(notes(), ["Badge opened 1 new check"]);
         assert_eq!(notes(), nothing, "reported once");
 
         // A dropped connection, then the same state again.
@@ -1755,7 +1757,7 @@ pub(crate) mod tests {
         drop(ws);
         let _ws = connect_p1(&listener, &[13, 13, 13, 13, 20, 20]).await;
         caught_up(3, 6).await;
-        assert_eq!(notes(), ["Badge → 1 new check"]);
+        assert_eq!(notes(), ["Badge opened 1 new check"]);
         let loads = log.ops("P1").into_iter().filter(|op| op == "load");
         assert_eq!(loads.count(), 1, "the slot data never changed");
         let folder = &log.asked("P1")[0]["yaml_dir"];
@@ -1859,7 +1861,7 @@ pub(crate) mod tests {
         // What an item unlocks is told again.
         send(&mut ws, json!([received(3, &[20])])).await;
         caught_up(Some("0"), 4).await;
-        assert_eq!(notes(), ["Badge → 1 new check"]);
+        assert_eq!(notes(), ["Badge opened 1 new check"]);
     }
 
     #[tokio::test]
