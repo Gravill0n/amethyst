@@ -39,6 +39,7 @@ for (const [locale, groups] of [
 				"Your games, in sidebar order Alt 1 to 8",
 				"Hints Alt H",
 				"Settings Ctrl ,",
+				"Notifications Alt N",
 			],
 			[
 				"On any screen",
@@ -61,6 +62,7 @@ for (const [locale, groups] of [
 				"Vos jeux, de haut en bas Alt 1 à 8",
 				"Indices Alt H",
 				"Réglages Ctrl ,",
+				"Notifications Alt N",
 			],
 			[
 				"Sur tous les écrans",

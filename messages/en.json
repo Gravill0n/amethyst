@@ -37,6 +37,22 @@
 	"shortcuts_leave": "Close, or leave a field",
 	"shortcuts_leave_keys": "Esc",
 	"shortcuts_list": "This list",
+	"notes_bell": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Notifications, {count} new",
+				"countPlural=other": "Notifications, {count} new"
+			}
+		}
+	],
+	"notes_new": "New",
+	"notes_earlier": "Earlier",
+	"notes_empty": "No notifications yet",
+	"notes_read_all": "Mark all as read",
+	"notes_read_one": "Mark as read",
+	"notes_read_failed": "Could not mark as read: {error}",
 	"progress_label": "{done} done, {in_logic} in logic, {total} in total",
 	"progress_label_no_logic": "{done} done, {total} in total",
 	"rooms_heading": "Rooms",

@@ -8,6 +8,7 @@ export type ShortcutId =
 	| "overview"
 	| "hints"
 	| "settings"
+	| "notes"
 	| "chat"
 	| "leave"
 	| "request"
@@ -50,6 +51,7 @@ export const SHORTCUTS: { readonly [id in ShortcutId]?: Shortcut } = {
 	game8: game(8),
 	hints: { keys: "Alt H", group: "move", label: m.hints_heading },
 	settings: { keys: "Ctrl ,", group: "move", label: m.settings_heading },
+	notes: { keys: "Alt N", group: "move", label: m.settings_notify_heading },
 	chat: { keys: "Alt C", group: "any", label: m.shortcuts_chat },
 	leave: {
 		keys: "Esc",

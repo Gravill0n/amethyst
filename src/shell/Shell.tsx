@@ -6,6 +6,7 @@ import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
 import { useShortcut } from "../shortcuts.ts";
 import { JumpDialog } from "./JumpDialog.tsx";
+import { NotesPanel } from "./NotesPanel.tsx";
 import { openShortcuts, ShortcutsDialog } from "./ShortcutsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
@@ -42,6 +43,9 @@ export function Shell() {
 	const [jumping, setJumping] = useState(0);
 	const jump = () => setJumping((n) => n + 1);
 	useShortcut("jump", jump);
+	const [notes, setNotes] = useState(false);
+	const openNotes = () => setNotes(true);
+	useShortcut("notes", openNotes);
 	useShortcut("list", openShortcuts);
 	// Not only out of the field: Page Down and the arrows then scroll the page.
 	useShortcut("leave", () => page.current?.focus());
@@ -66,7 +70,7 @@ export function Shell() {
 			<div className="flex min-w-0 flex-1 flex-col">
 				{/* Hidden, not removed: its keys still work there. */}
 				<div hidden={!!adding}>
-					<TopBar onJump={jump} />
+					<TopBar onJump={jump} onNotes={openNotes} />
 				</div>
 				{/* `relative`: else visually hidden text, positioned, would make the window scroll. */}
 				<div
@@ -87,6 +91,13 @@ export function Shell() {
 			<JumpDialog
 				opening={jumping}
 				onClose={() => setJumping(0)}
+				onLeave={() => page.current?.focus()}
+			/>
+			<NotesPanel
+				open={notes}
+				// Under the bell, so beside the chat when there is one.
+				className={o && !adding ? "mr-88" : "mr-4"}
+				onClose={() => setNotes(false)}
 				onLeave={() => page.current?.focus()}
 			/>
 			<ShortcutsDialog />

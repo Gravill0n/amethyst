@@ -38,6 +38,18 @@ export function Kbd(props: { id: ShortcutId; inList?: boolean }) {
 	);
 }
 
+/** Closes a dialog, and shows the key that does. */
+export const CloseButton = (props: { onClick: () => void }) => (
+	<button
+		type="button"
+		aria-label={`${m.shortcuts_close()} (${m.shortcuts_leave_keys()})`}
+		onClick={props.onClick}
+		className="-m-2 flex rounded-lg p-2 hover:bg-raised"
+	>
+		<Kbd id="leave" inList />
+	</button>
+);
+
 /** Buttons of which one is pressed: what a list shows. */
 export function PressedGroup<T extends string>(props: {
 	label: string;

@@ -37,6 +37,22 @@
 	"shortcuts_leave": "Fermer, ou quitter un champ",
 	"shortcuts_leave_keys": "Échap",
 	"shortcuts_list": "Cette liste",
+	"notes_bell": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "Notifications, {count} nouvelle",
+				"countPlural=other": "Notifications, {count} nouvelles"
+			}
+		}
+	],
+	"notes_new": "Nouvelles",
+	"notes_earlier": "Plus anciennes",
+	"notes_empty": "Aucune notification pour le moment",
+	"notes_read_all": "Tout marquer comme lu",
+	"notes_read_one": "Marquer comme lue",
+	"notes_read_failed": "Impossible de marquer comme lu : {error}",
 	"progress_label": "Faites : {done}, en logique : {in_logic}, total : {total}",
 	"progress_label_no_logic": "Faites : {done}, total : {total}",
 	"rooms_heading": "Salons",

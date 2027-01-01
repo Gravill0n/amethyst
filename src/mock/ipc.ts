@@ -133,6 +133,8 @@ export type MockState = {
 	longNames?: boolean;
 	/** Newest first, of all rooms; absent in state saved before they existed. */
 	notes?: RoomNote[];
+	/** `mockReadNotesError`: read_notes fails. */
+	readNotesError?: boolean;
 	/** What probe_room finds beside SLOTS. */
 	morePlayers: ProbeSlot[];
 };
@@ -603,6 +605,7 @@ function seedNotes(n: number, room: string, now: number): RoomNote[] {
  * (LONG_NAMES).
  * `mockNotes=<n>`: the first room has n notifications, at most 200 (`seedNotes`); by default none.
  * `window.__mockNote({...})` adds one, of the active room unless told otherwise, and sends it.
+ * `mockReadNotesError=1` makes read_notes fail.
  * `mockTicks=0`: nothing happens by itself every 2 s, only on `window.__mockTick()`.
  */
 export function seedMock(params: URLSearchParams): MockState {
@@ -664,6 +667,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		yamls: (params.get("mockYaml") ?? "wrong_game,ok").split(","),
 		regions: Number(params.get("mockRegions")) || undefined,
 		setPrefsError: params.get("mockSetPrefsError") === "1",
+		readNotesError: params.get("mockReadNotesError") === "1",
 		getPrefsError: params.get("mockGetPrefsError") === "1",
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
@@ -1127,10 +1131,13 @@ export function createMock(
 				emittedId = s.chatNextId;
 				return s.active ? s.chat : [];
 			case "get_notes":
-				return (s.notes ?? [])
-					.filter((n) => n.room === s.active || n.room === null)
-					.sort((a, b) => b.id - a.id);
+				return out(
+					(s.notes ?? [])
+						.filter((n) => n.room === s.active || n.room === null)
+						.sort((a, b) => b.id - a.id),
+				);
 			case "read_notes": {
+				if (s.readNotesError) throw "could not save the notifications";
 				const ids = a.ids as number[];
 				for (const n of s.notes ?? []) if (ids.includes(n.id)) n.read = true;
 				return null;

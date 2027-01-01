@@ -203,6 +203,33 @@ test("the hints, the settings and their dialogs", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
+test("the notifications", async ({ page }) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}&mockNotes=4`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	const bell = page.getByRole("button", { name: /^Notifications/ });
+	await use(page, bell);
+	const panel = page.getByRole("dialog", { name: "Notifications" });
+	await focusShows(page);
+	await tabTo(page, panel.getByRole("link", { name: /Kirby/ }));
+	await tabTo(page, panel.getByRole("button", { name: /^Close/ }), "Shift+Tab");
+	await page.keyboard.press("Enter");
+	await expect(panel).toBeHidden();
+	await expect(bell).toBeFocused();
+
+	await page.keyboard.press("Enter");
+	const all = panel.getByRole("button", { name: "Mark all as read" });
+	await tabTo(page, all, "Shift+Tab");
+	await page.keyboard.press("Space");
+	await expect(all).toBeDisabled();
+	await focusShows(page);
+	await use(page, panel.getByRole("link", { name: /^Gravi_Zelda/ }));
+	await expect(title(page, "Gravi_Zelda")).toBeVisible();
+	await expect(column(page)).toBeFocused();
+	expect(errors).toEqual([]);
+});
+
 test("a room: added, edited, deleted, left and connected again", async ({
 	page,
 }) => {
@@ -378,6 +405,9 @@ test("every shortcut on an AZERTY keyboard", async ({ page }) => {
 	await press("k", "KeyK", CTRL);
 	await expect(dialog("Raccourcis clavier")).toBeHidden();
 	await expect(dialog("Aller où vous voulez")).toBeVisible();
+	await press("n", "KeyN", ALT);
+	await expect(dialog("Aller où vous voulez")).toBeHidden();
+	await expect(dialog("Notifications")).toBeVisible();
 	await page.keyboard.press("Escape");
 
 	await press("h", "KeyH", ALT);
