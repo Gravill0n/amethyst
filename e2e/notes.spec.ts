@@ -565,6 +565,35 @@ test("none while the panel is open or the page is hidden, nor later", async ({
 	expect(errors).toEqual([]);
 });
 
+test("switched off in Settings, none shows, at once and after a reload; the bell still counts", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(`/settings?${MOCK}`);
+	const popUp = page.getByRole("checkbox", { name: "Pop-ups in the app" });
+	await expect(popUp).toBeChecked();
+	await addAll(page, ["One"]);
+	await expect(popUps(page)).toHaveCount(1);
+	await popUp.click();
+	await expect(popUp).not.toBeChecked();
+	await expect(popUps(page)).toHaveCount(0);
+	await add(page, KEYRING);
+	await expect(bell(page)).toHaveText("2");
+	await expect(popUps(page)).toHaveCount(0);
+
+	await page.reload();
+	await expect(popUp).not.toBeChecked();
+	await add(page);
+	await expect(bell(page)).toHaveText("3");
+	await expect(popUps(page)).toHaveCount(0);
+	await popUp.click();
+	await expect(popUps(page)).toHaveCount(0);
+	await addAll(page, ["Two"]);
+	await expect(popUps(page)).toHaveCount(1);
+	expect(errors).toEqual([]);
+});
+
 test("another room's go with it, and don't come back", async ({ page }) => {
 	await inLocale(page, "en");
 	await page.goto("/?mockRooms=2&mockActive=1&mockTicks=0");

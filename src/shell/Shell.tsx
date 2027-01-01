@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { RoomNote } from "../ipc.ts";
 import { focusPage } from "../leave.ts";
 import { useOverview } from "../live.ts";
-import { markRead } from "../notes.ts";
+import { markRead, usePopUps } from "../notes.ts";
 import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
 import { useShortcut } from "../shortcuts.ts";
@@ -49,6 +49,7 @@ export function Shell() {
 	const [notes, setNotes] = useState(false);
 	const openNotes = () => setNotes(true);
 	useShortcut("notes", openNotes);
+	const popUps = usePopUps();
 	/** Kept while the notification center is closed: it says it once open. */
 	const [failed, setFailed] = useState<Failed>();
 	const read = (notes: RoomNote[]) => {
@@ -92,7 +93,7 @@ export function Shell() {
 					<Outlet />
 				</div>
 				<PopUps
-					off={notes}
+					off={notes || !popUps}
 					onRead={read}
 					onLeave={() => page.current?.focus()}
 				/>

@@ -10,7 +10,12 @@ import {
 	retryLogic,
 	setUpHelper,
 } from "../ipc.ts";
-import { NotifySwitches } from "../NotifySwitches.tsx";
+import {
+	NotifySwitches,
+	RowCheckbox,
+	SystemSwitch,
+} from "../NotifySwitches.tsx";
+import { switchPopUps, usePopUps } from "../notes.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale, locales, setLocale } from "../paraglide/runtime.js";
 import { openShortcuts } from "../shell/ShortcutsDialog.tsx";
@@ -54,7 +59,9 @@ export function SettingsPage() {
 			<PageHeader title={m.settings_heading()} />
 			<div className="max-w-205 space-y-6">
 				<LogicSettings />
-				<NotifySwitches loaded={route.useLoaderData().notify} />
+				<NotifySwitches loaded={route.useLoaderData().notify}>
+					<WhereSettings />
+				</NotifySwitches>
 				<GeneralSettings />
 			</div>
 		</main>
@@ -243,6 +250,41 @@ function LogicSettings() {
 	);
 }
 
+/** Where notifications show, besides the notification center. */
+function WhereSettings() {
+	const ids = useId();
+	return (
+		<ul>
+			<Row
+				beside
+				title={m.settings_popups()}
+				action={
+					<RowCheckbox
+						aria-label={m.settings_popups()}
+						aria-describedby={`${ids}-popups`}
+						checked={usePopUps()}
+						onChange={(e) => switchPopUps(e.target.checked)}
+					/>
+				}
+			>
+				<p id={`${ids}-popups`}>{m.settings_popups_help()}</p>
+			</Row>
+			<Row
+				beside
+				title={m.settings_system()}
+				action={
+					<SystemSwitch
+						aria-label={m.settings_system()}
+						aria-describedby={`${ids}-system`}
+					/>
+				}
+			>
+				<p id={`${ids}-system`}>{m.settings_system_help()}</p>
+			</Row>
+		</ul>
+	);
+}
+
 const LANGUAGES = { en: "English", fr: "Français" };
 /** Set while the page reloads in another language: the select then takes the focus back. */
 const CHANGED = "language-changed";
@@ -307,11 +349,13 @@ function GeneralSettings() {
 	);
 }
 
-/** A setting: what it is, its state and its button, which go under the text in a tight column. */
+/** A setting: what it is, its state and its button, which go under the text in a tight column unless
+ * `beside`. */
 function Row(props: {
 	title: string;
 	state?: ReactNode;
 	action?: ReactNode;
+	beside?: boolean;
 	children?: ReactNode;
 }) {
 	return (
@@ -319,7 +363,9 @@ function Row(props: {
 			aria-label={props.title}
 			className="flex flex-wrap items-center gap-x-5 gap-y-2 border-b border-raised py-2.75"
 		>
-			<div className="min-w-0 flex-1 basis-75 tight:basis-full">
+			<div
+				className={`min-w-0 flex-1 basis-75 ${props.beside ? "" : "tight:basis-full"}`}
+			>
 				<h3 className="font-sans">{props.title}</h3>
 				<div className="space-y-1 text-sm leading-4.75 text-dim">
 					{props.children}

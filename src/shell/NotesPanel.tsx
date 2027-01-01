@@ -9,6 +9,7 @@ import {
 import { useEffect, useId, useRef } from "react";
 import type { RoomNote } from "../ipc.ts";
 import { useOverview } from "../live.ts";
+import { SystemSwitch } from "../NotifySwitches.tsx";
 import { useNotes } from "../notes.ts";
 import { m } from "../paraglide/messages.js";
 import { relativeTime, useNow } from "../routes/room.tsx";
@@ -185,6 +186,15 @@ function Notes(props: {
 							</section>
 						),
 				)}
+			</div>
+			<div className="flex shrink-0 flex-wrap items-center gap-x-3 border-t border-line px-4.5 py-1.5">
+				<label
+					htmlFor={`${id}-system`}
+					className="flex min-h-10 min-w-0 flex-1 items-center"
+				>
+					{m.notes_system()}
+				</label>
+				<SystemSwitch id={`${id}-system`} />
 			</div>
 		</div>
 	);

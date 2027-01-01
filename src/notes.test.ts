@@ -270,3 +270,84 @@ test("an update of the same room changes nothing", async () => {
 	expect(notes.currentNotes()).toBe(before);
 	await called("get_notes");
 });
+
+test("system notifications: off at first, then as last switched", async () => {
+	const { mock, notes } = await start("");
+	expect(notes.currentSystem()).toEqual({ on: null, error: null });
+	await notes.loadSystem();
+	expect(notes.currentSystem()).toEqual({ on: false, error: null });
+	const save = notes.switchSystem(true);
+	expect(notes.currentSystem().on).toBe(true);
+	await save;
+	expect(await mock.handle("get_system_notes", {})).toBe(true);
+	expect(notes.currentSystem()).toEqual({ on: true, error: null });
+});
+
+test("a switch of the system notifications that can't be saved goes back and says why, until told", async () => {
+	const { notes, hold } = await start("");
+	await notes.loadSystem();
+	const fail = hold("set_system_notes");
+	const save = notes.switchSystem(true);
+	fail("disk full");
+	await save;
+	expect(notes.currentSystem()).toEqual({ on: false, error: "disk full" });
+	notes.toldSystem();
+	expect(notes.currentSystem()).toEqual({ on: false, error: null });
+});
+
+test("quick switches of the system notifications are saved in order, and the last one shows", async () => {
+	const { notes, hold, called, mock } = await start("");
+	await notes.loadSystem();
+	const first = hold("set_system_notes");
+	notes.switchSystem(true);
+	const last = notes.switchSystem(false);
+	await called("set_system_notes");
+	expect(notes.currentSystem().on).toBe(false);
+	first("disk full");
+	await last;
+	expect(
+		mock.calls.filter((c) => c.cmd === "set_system_notes").map((c) => c.args),
+	).toEqual([{ on: true }, { on: false }]);
+	// What failed was no longer wanted.
+	expect(notes.currentSystem()).toEqual({ on: false, error: null });
+});
+
+test("system notifications that couldn't be read are read again, never over a switch", async () => {
+	const { notes, hold } = await start("");
+	const fail = hold("get_system_notes");
+	const load = notes.loadSystem();
+	fail("no answer");
+	await load;
+	expect(notes.currentSystem()).toEqual({ on: null, error: "no answer" });
+
+	const late = hold("get_system_notes");
+	const second = notes.loadSystem();
+	await notes.loadSystem();
+	await notes.switchSystem(true);
+	late();
+	await second;
+	expect(notes.currentSystem()).toEqual({ on: true, error: null });
+});
+
+test("pop-ups are on unless switched off", async () => {
+	const { notes } = await start("");
+	const saved = new Map<string, string>();
+	vi.stubGlobal("localStorage", {
+		getItem: (k: string) => saved.get(k) ?? null,
+		setItem: (k: string, v: string) => saved.set(k, v),
+	});
+	expect(notes.popUpsOn()).toBe(true);
+	notes.switchPopUps(false);
+	expect(notes.popUpsOn()).toBe(false);
+	notes.switchPopUps(true);
+	expect(notes.popUpsOn()).toBe(true);
+	for (const key of saved.keys()) saved.set(key, "bad");
+	expect(notes.popUpsOn()).toBe(true);
+	vi.stubGlobal("localStorage", {
+		getItem() {
+			throw new Error("blocked");
+		},
+		setItem() {},
+	});
+	expect(notes.popUpsOn()).toBe(true);
+});

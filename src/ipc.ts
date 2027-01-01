@@ -601,6 +601,16 @@ export function setNotifyTypes(types: NotifyTypes): Promise<void> {
 	return save;
 }
 
+/** Whether the system shows the notifications too. */
+export async function getSystemNotes(): Promise<boolean> {
+	return z.boolean().parse(await invoke("get_system_notes"));
+}
+
+/** Rejects with a message and changes nothing when that can't be saved. */
+export async function setSystemNotes(on: boolean): Promise<void> {
+	await invoke("set_system_notes", { on });
+}
+
 /**
  * New chat lines, and those now about one more of your slots, batched (≤ 4/s). An id already shown
  * replaces its line. Ids restart with each runner: reload with `getChat` when `Overview.runner`

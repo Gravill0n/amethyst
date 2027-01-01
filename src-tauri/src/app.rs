@@ -495,7 +495,7 @@ pub fn set_muted(state: &AppState, name: &str, muted: bool) -> Result<(), String
 }
 
 /// Turns each type of notification on or off, for every slot: saved, then applied from the next
-/// toast on. A failed save changes nothing.
+/// notification on. A failed save changes nothing.
 pub fn set_types(state: &AppState, types: NotifyTypes) -> Result<(), String> {
     // Held until applied, so that the file and the state end on the same change. The watcher reads
     // the state from an async task, so it must not wait for the write.
@@ -967,26 +967,48 @@ pub struct RoomNote {
     pub entry: Entry,
 }
 
-/// Tells the page what changes in the room, with a desktop notification too (see [`watch_notes`]).
+/// Gives `note` to the `page`, and its title and escaped body to the `system` while that is switched
+/// on. Read from the file each time: notes are rare, and the switch then has nothing to keep in step.
+fn show_note(
+    config_dir: &Path,
+    note: RoomNote,
+    page: impl FnOnce(RoomNote),
+    system: impl FnOnce(&str, String),
+) {
+    let toast = settings::system(config_dir).then(|| {
+        (
+            note.entry.title.clone(),
+            notify::escape_body(&note.entry.body),
+        )
+    });
+    page(note);
+    if let Some((title, body)) = toast {
+        system(&title, body);
+    }
+}
+
+/// Tells the page what changes in the room, and the system too if it is switched on (see
+/// [`watch_notes`]).
 fn show_notes(app: AppHandle, room: Room, changed: watch::Receiver<()>) {
     tauri::async_runtime::spawn(async move {
         let id = room.id.clone();
-        let show = |entry: Entry| {
-            let toast = (app.notification().builder())
-                .title(&entry.title)
-                .body(notify::escape_body(&entry.body));
-            let note = RoomNote {
-                room: Some(id.clone()),
-                entry,
-            };
+        let state = app.state::<AppState>();
+        let page = |note| {
             if let Err(e) = app.emit("note", note) {
                 eprintln!("could not emit a notification: {e}");
             }
+        };
+        let system = |title: &str, body: String| {
+            let toast = app.notification().builder().title(title).body(body);
             if let Err(e) = toast.show() {
                 eprintln!("could not show a notification: {e}");
             }
         };
-        watch_notes(&app.state::<AppState>(), room.into(), changed, show).await;
+        let show = |entry: Entry| {
+            let room = Some(id.clone());
+            show_note(&state.config_dir, RoomNote { room, entry }, page, system);
+        };
+        watch_notes(&state, room.into(), changed, show).await;
     });
 }
 
@@ -1363,6 +1385,24 @@ async fn set_notify_types(app: AppHandle, types: NotifyTypes) -> Result<(), Stri
     blocking(app, move |_, state| set_types(state, types)).await
 }
 
+/// Whether the system shows the notifications too.
+#[tauri::command]
+async fn get_system_notes(app: AppHandle) -> bool {
+    blocking(app, |_, state| settings::system(&state.config_dir)).await
+}
+
+/// Switches the system's notifications on or off, from the next one on.
+#[tauri::command]
+async fn set_system_notes(app: AppHandle, on: bool) -> Result<(), String> {
+    blocking(app, move |_, state| {
+        settings::save_system(&state.config_dir, on).map_err(|e| {
+            eprintln!("could not save the notification settings: {e}");
+            "could not save the notification settings".to_owned()
+        })
+    })
+    .await
+}
+
 /// See [`logic_setup`].
 #[tauri::command]
 async fn get_logic_setup(app: AppHandle) -> Option<Setup> {
@@ -1463,6 +1503,8 @@ pub fn run() {
             set_locale,
             get_notify_types,
             set_notify_types,
+            get_system_notes,
+            set_system_notes,
             get_logic_setup,
             choose_archipelago,
             set_up_helper,
@@ -2369,6 +2411,56 @@ mod tests {
         state.rooms.lock().unwrap().active = None;
         let titles: Vec<_> = (notes(&state).into_iter().map(|n| n.entry.title)).collect();
         assert_eq!(titles, ["No room"]);
+    }
+
+    #[tokio::test]
+    async fn the_system_gets_notes_only_while_switched_on_and_the_app_always_does() {
+        let dir = temp_dir("system");
+        let (page, system) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));
+        let show = |entry: Entry| {
+            let note = RoomNote {
+                room: Some("r1".into()),
+                entry,
+            };
+            show_note(
+                &dir,
+                note,
+                |n| page.lock().unwrap().push((n.entry.title, n.entry.body)),
+                |title, body| system.lock().unwrap().push((title.to_owned(), body)),
+            );
+        };
+        let text = |title: &str| (title.to_owned(), "<b>A & B</b>".to_owned());
+        // None: as it is before the switch was ever used.
+        for (title, switch) in [
+            ("1 <new>", None),
+            ("2 <on>", Some(true)),
+            ("3 <off>", Some(false)),
+        ] {
+            if let Some(on) = switch {
+                settings::save_system(&dir, on).unwrap();
+            }
+            let (keep, to_keep) = mpsc::unbounded_channel();
+            let (title, body) = text(title);
+            let (kind, slot) = (notify::Kind::Hint, None);
+            keep.send(Note {
+                kind,
+                slot,
+                title,
+                body,
+            })
+            .unwrap();
+            drop(keep);
+            keep_notes(&dir, "r1", to_keep, show).await;
+        }
+
+        let all = ["1 <new>", "2 <on>", "3 <off>"].map(text);
+        assert_eq!(*page.lock().unwrap(), all);
+        let kept: Vec<_> = (history::load(&dir, "r1").unwrap().into_iter())
+            .map(|e| (e.title, e.body))
+            .collect();
+        assert_eq!(kept, all);
+        let body = notify::escape_body("<b>A & B</b>");
+        assert_eq!(*system.lock().unwrap(), [("2 <on>".to_owned(), body)]);
     }
 
     #[tokio::test(start_paused = true)]

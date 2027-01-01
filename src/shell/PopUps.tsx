@@ -76,7 +76,7 @@ function PopUp(props: {
 /** The notifications that just came in, in the corner of the page's column. They never take the
  * focus. */
 export function PopUps(props: {
-	/** None while the notification center is open: it lists them. */
+	/** None while the notification center is open, which lists them, or when switched off. */
 	off: boolean;
 	onRead: (notes: RoomNote[]) => void;
 	/** Gives the focus to the page's column. */

@@ -1,14 +1,78 @@
-import { useEffect, useId, useRef, useState } from "react";
+import {
+	type ComponentProps,
+	type ReactNode,
+	useEffect,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { type NotifyTypes, type Result, setNotifyTypes } from "./ipc.ts";
+import { loadSystem, switchSystem, toldSystem, useSystem } from "./notes.ts";
 import { m } from "./paraglide/messages.js";
 import { Alert } from "./routes/room-form.tsx";
 
+/** A checkbox at the end of a row, with room around it to click on. */
+export const RowCheckbox = (
+	props: Omit<ComponentProps<"input">, "type" | "className">,
+) => (
+	<label className="-mr-2.5 grid size-10 shrink-0 place-items-center">
+		<input type="checkbox" className="size-5" {...props} />
+	</label>
+);
+
+/** Whether the system shows the notifications too, in Settings and in the notification center: the
+ * checkbox, once that is known, and why it couldn't be read or saved, on a line of its own in the
+ * wrapping row it is in. */
+export function SystemSwitch(
+	props: Pick<
+		ComponentProps<"input">,
+		"id" | "aria-label" | "aria-describedby"
+	>,
+) {
+	const { on, error } = useSystem();
+	const alert = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		loadSystem();
+		return toldSystem;
+	}, []);
+	// It can be just below what a small window shows.
+	useEffect(() => {
+		if (error) alert.current?.scrollIntoView({ block: "nearest" });
+	}, [error]);
+	return (
+		<>
+			{on !== null && (
+				<RowCheckbox
+					{...props}
+					checked={on}
+					onChange={(e) => switchSystem(e.target.checked)}
+				/>
+			)}
+			<div
+				ref={alert}
+				className="basis-full scroll-my-4 wrap-anywhere empty:hidden"
+			>
+				<Alert
+					text={
+						error &&
+						(on === null
+							? m.notify_types_load_failed({ error })
+							: m.notify_types_save_failed({ error }))
+					}
+				/>
+			</div>
+		</>
+	);
+}
+
 /** Which types of notification are on, for all your games: a section of Settings. `loaded` is what
- * Rust had when the page opened, or why it can't be read. */
+ * Rust had when the page opened, or why it can't be read. `children`: its other settings. */
 export function NotifySwitches({
 	loaded,
+	children,
 }: {
 	loaded: Result<NotifyTypes, string>;
+	children: ReactNode;
 }) {
 	const ids = useId();
 	const types = loaded.ok ? loaded.value : null;
@@ -89,6 +153,7 @@ export function NotifySwitches({
 			<div ref={alert} className="mt-3 scroll-my-4 wrap-anywhere empty:hidden">
 				<Alert text={error} />
 			</div>
+			{children}
 		</section>
 	);
 }

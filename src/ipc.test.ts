@@ -17,6 +17,7 @@ import {
 	getOverview,
 	getRoom,
 	getSlot,
+	getSystemNotes,
 	HintError,
 	HintNames,
 	HintRow,
@@ -50,6 +51,7 @@ import {
 	setLocale,
 	setNotifyTypes,
 	setSlotMuted,
+	setSystemNotes,
 	setUpHelper,
 	type UpdateRoomInput,
 	updateRoom,
@@ -1083,6 +1085,27 @@ test("getNotifyTypes and setNotifyTypes reject when their command fails", async 
 	const unread = createMock(new URLSearchParams("mockGetPrefsError=1"));
 	mockIPC((cmd, args) => unread.handle(cmd, args));
 	await expect(getNotifyTypes()).rejects.toBe("mock: get_notify_types failed");
+});
+
+test("system notes are off, then as last saved, even after a reload, and can fail", async () => {
+	const params = new URLSearchParams();
+	const state = seedMock(params);
+	const mock = createMock(params, state);
+	mockIPC((cmd, args) => mock.handle(cmd, args));
+	expect(await getSystemNotes()).toBe(false);
+	await setSystemNotes(true);
+	expect(await getSystemNotes()).toBe(true);
+
+	const reloaded = createMock(params, JSON.parse(JSON.stringify(state)));
+	mockIPC((cmd, args) => reloaded.handle(cmd, args));
+	expect(await getSystemNotes()).toBe(true);
+
+	const failing = createMock(new URLSearchParams("mockSetPrefsError=1"));
+	mockIPC((cmd, args) => failing.handle(cmd, args));
+	await expect(setSystemNotes(true)).rejects.toBe(
+		"mock: set_system_notes failed",
+	);
+	expect(await getSystemNotes()).toBe(false);
 });
 
 test("setNotifyTypes calls are sent one at a time, in order, past a failed one", async () => {

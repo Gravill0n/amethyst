@@ -109,7 +109,7 @@ export type MockState = {
 	yamls?: string[];
 	/** `mockRegions`; absent means the usual MISSING. */
 	regions?: number;
-	/** `mockSetPrefsError`: set_slot_muted and set_notify_types fail. */
+	/** `mockSetPrefsError`: set_slot_muted, set_notify_types and set_system_notes fail. */
 	setPrefsError?: boolean;
 	/** `mockGetPrefsError`: get_notify_types fails. */
 	getPrefsError?: boolean;
@@ -121,6 +121,8 @@ export type MockState = {
 	muted?: Record<string, boolean>;
 	/** Which types of notification are on; absent means all. */
 	notifyTypes?: NotifyTypes;
+	/** Whether the system shows the notifications too; absent means no. */
+	systemNotes?: boolean;
 	/** Hints about your slots, unsorted; absent in state saved before they existed. */
 	hints?: HintRow[];
 	/** Your slots' hint points by name. */
@@ -592,7 +594,7 @@ function seedNotes(n: number, room: string, now: number): RoomNote[] {
  * points spent); `mockHintError=throw` makes it throw instead.
  * set_slot_muted saves without a restart; `mockSetPrefsError=1` makes it fail once its checks pass.
  * set_notify_types saves which types of notification are on (all at first) and fails with
- * `mockSetPrefsError=1` too; `mockGetPrefsError=1` makes get_notify_types fail.
+ * `mockSetPrefsError=1` too, as does set_system_notes (off at first); `mockGetPrefsError=1` makes get_notify_types fail.
  * `mockLocaleError=1` makes set_locale fail.
  * `mockSetup=none|found|outdated|no_tracker|ready|error` (by default ready, or what `mockLogic` says is
  * missing; then only the helper is for `not_set_up`): the user's Archipelago.
@@ -1223,6 +1225,12 @@ export function createMock(
 			case "set_notify_types":
 				if (s.setPrefsError) throw `mock: ${cmd} failed`;
 				s.notifyTypes = a.types as NotifyTypes;
+				return null;
+			case "get_system_notes":
+				return s.systemNotes ?? false;
+			case "set_system_notes":
+				if (s.setPrefsError) throw `mock: ${cmd} failed`;
+				s.systemNotes = a.on as boolean;
 				return null;
 			default:
 				throw new Error(`mock ipc: unknown command ${cmd}`);

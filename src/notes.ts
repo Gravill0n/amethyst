@@ -1,5 +1,12 @@
 import { useSyncExternalStore } from "react";
-import { getNotes, onNote, type RoomNote, readNotes } from "./ipc.ts";
+import {
+	getNotes,
+	getSystemNotes,
+	onNote,
+	type RoomNote,
+	readNotes,
+	setSystemNotes,
+} from "./ipc.ts";
 import { currentOverview, subscribe as onLive } from "./live.ts";
 
 /** As many as Rust keeps per room, and of those without a room. */
@@ -98,4 +105,81 @@ export async function markRead(ids: number[]): Promise<void> {
 		marking.delete(ids);
 		show();
 	}
+}
+
+/** Whether the system shows the notifications too: as last switched, ahead of Rust while that is being
+ * saved; null until it is read. `error`: why it couldn't be read, or the last switch saved. */
+export type System = { on: boolean | null; error: string | null };
+let system: System = { on: null, error: null };
+/** What Rust has. */
+let systemSaved: boolean | null = null;
+let lastSave: Promise<void> = Promise.resolve();
+
+function showSystem(now: System) {
+	system = now;
+	for (const l of listeners) l();
+}
+
+export const currentSystem = () => system;
+
+export const useSystem = (): System =>
+	useSyncExternalStore(subscribe, currentSystem);
+
+/** Reads it from Rust, unless it is known: only this page changes it. */
+export async function loadSystem(): Promise<void> {
+	if (system.on !== null) return;
+	let error: string | null = null;
+	let on: boolean | null = null;
+	try {
+		on = await getSystemNotes();
+	} catch (e) {
+		error = String(e);
+	}
+	// Known, and maybe switched, since.
+	if (system.on !== null) return;
+	systemSaved = on;
+	showSystem({ on, error });
+}
+
+/** Shows at once, and goes back if it can't be saved. One save at a time, so that the last one wins. */
+export function switchSystem(on: boolean): Promise<void> {
+	showSystem({ on, error: null });
+	const save = lastSave.then(async () => {
+		let error: string | null = null;
+		try {
+			await setSystemNotes(on);
+			systemSaved = on;
+		} catch (e) {
+			error = String(e);
+		}
+		// Switched again since: that one tells.
+		if (lastSave === save) showSystem({ on: systemSaved, error });
+	});
+	lastSave = save;
+	return save;
+}
+
+/** The error was shown: it isn't any more the next time. */
+export function toldSystem() {
+	if (system.error !== null) showSystem({ ...system, error: null });
+}
+
+const POP_UPS = "pop_ups";
+
+/** Whether new notifications pop up in the app, a choice of this page only. */
+export function popUpsOn(): boolean {
+	try {
+		return localStorage.getItem(POP_UPS) !== "off";
+	} catch {
+		return true;
+	}
+}
+
+export const usePopUps = () => useSyncExternalStore(subscribe, popUpsOn);
+
+export function switchPopUps(on: boolean) {
+	try {
+		localStorage.setItem(POP_UPS, on ? "on" : "off");
+	} catch {}
+	for (const l of listeners) l();
 }

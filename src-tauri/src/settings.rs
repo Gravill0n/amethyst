@@ -1,5 +1,5 @@
 //! App-wide settings: `settings.json` (in the app config dir), beside `rooms.json`. Which types of
-//! notification are on, and the user's Archipelago.
+//! notification are on, whether the system shows them too, and the user's Archipelago.
 
 use std::fs;
 use std::io;
@@ -42,6 +42,9 @@ struct SettingsFile {
     version: u32,
     #[serde(default)]
     notify: NotifyTypes,
+    /// Whether the system shows the notifications too.
+    #[serde(default)]
+    system: bool,
     /// The Archipelago the user chose or set up.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     archipelago: Option<PathBuf>,
@@ -52,6 +55,7 @@ impl Default for SettingsFile {
         SettingsFile {
             version: VERSION,
             notify: NotifyTypes::default(),
+            system: false,
             archipelago: None,
         }
     }
@@ -105,6 +109,16 @@ pub fn save(config_dir: &Path, types: NotifyTypes) -> io::Result<()> {
     update(config_dir, |file| file.notify = types)
 }
 
+/// Whether the system shows the notifications too.
+pub fn system(config_dir: &Path) -> bool {
+    read(config_dir).system
+}
+
+/// Saves whether the system shows the notifications too.
+pub fn save_system(config_dir: &Path, on: bool) -> io::Result<()> {
+    update(config_dir, |file| file.system = on)
+}
+
 /// The Archipelago the user chose or set up. It may be gone since.
 pub fn archipelago(config_dir: &Path) -> Option<PathBuf> {
     read(config_dir).archipelago
@@ -154,9 +168,21 @@ mod tests {
         let text = fs::read_to_string(dir.join("settings.json")).unwrap();
         assert_eq!(
             serde_json::from_str::<serde_json::Value>(&text).unwrap(),
-            json!({"version": 1, "notify": {"unlocked": true, "unstuck": true, "hint": false,
-                "goal_achievable": true, "goal_reached": true}})
+            json!({"version": 1, "system": false, "notify": {"unlocked": true, "unstuck": true,
+                "hint": false, "goal_achievable": true, "goal_reached": true}})
         );
+    }
+
+    #[test]
+    fn nothing_goes_to_the_system_until_it_is_switched_on() {
+        let dir = temp_dir("system");
+        assert!(!system(&dir), "no file");
+        fs::write(path(&dir), r#"{"version": 1, "notify": {"hint": false}}"#).unwrap();
+        assert!(!system(&dir), "a file from before the switch");
+        for on in [true, false] {
+            save_system(&dir, on).unwrap();
+            assert_eq!(system(&dir), on);
+        }
     }
 
     #[test]
@@ -190,7 +216,7 @@ mod tests {
     }
 
     #[test]
-    fn saving_a_part_keeps_the_other() {
+    fn saving_a_part_keeps_the_others() {
         let dir = temp_dir("parts");
         // As M5 wrote it, with a field of a later version.
         let old = r#"{"version": 1, "notify": {"hint": false}, "later": 1}"#;
@@ -198,12 +224,15 @@ mod tests {
         assert_eq!(archipelago(&dir), None);
         save_archipelago(&dir, Path::new("/a/ArchipelagoLauncher")).unwrap();
         assert_eq!(load(&dir), NO_HINT);
-        for _ in 0..20 {
+        for i in 0..20 {
+            let on = i % 2 == 0;
             std::thread::scope(|s| {
                 s.spawn(|| save(&dir, NotifyTypes::default()).unwrap());
+                s.spawn(|| save_system(&dir, on).unwrap());
                 s.spawn(|| save_archipelago(&dir, Path::new("/b/ArchipelagoLauncher")).unwrap());
             });
             assert_eq!(load(&dir), NotifyTypes::default());
+            assert_eq!(system(&dir), on);
             assert_eq!(
                 archipelago(&dir).unwrap(),
                 Path::new("/b/ArchipelagoLauncher")
