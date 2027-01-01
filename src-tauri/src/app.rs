@@ -694,9 +694,9 @@ pub async fn watch_port<F: Future<Output = Option<String>>>(
     }
 }
 
-/// Sends `text` on the active room's chat slot. No active room (or no runner): `NotConnected`.
-pub fn say(runner: Option<&RoomRunner>, text: &str) -> Result<(), SayError> {
-    runner.map_or(Err(SayError::NotConnected), |r| r.say(text))
+/// Sends `text` as your slot `slot` of the active room. No active room (or no runner): `NotConnected`.
+pub fn say(runner: Option<&RoomRunner>, slot: &str, text: &str) -> Result<(), SayError> {
+    runner.map_or(Err(SayError::NotConnected), |r| r.say(slot, text))
 }
 
 /// Requests a hint for your slot `slot` in the active room. No active room: `NotConnected`.
@@ -1289,9 +1289,9 @@ async fn get_chat(app: AppHandle) -> Vec<ChatEntry> {
 }
 
 #[tauri::command]
-async fn send_chat(app: AppHandle, text: String) -> Result<(), SayError> {
+async fn send_chat(app: AppHandle, slot: String, text: String) -> Result<(), SayError> {
     blocking(app, move |_, state| {
-        say(state.runner.lock().unwrap().as_ref(), &text)
+        say(state.runner.lock().unwrap().as_ref(), &slot, &text)
     })
     .await
 }
@@ -1668,7 +1668,7 @@ mod tests {
 
     #[test]
     fn send_chat_without_an_active_room_is_not_connected() {
-        assert_eq!(say(None, "hello"), Err(SayError::NotConnected));
+        assert_eq!(say(None, "P1", "hello"), Err(SayError::NotConnected));
     }
 
     #[test]
@@ -3651,7 +3651,7 @@ mod tests {
         assert_eq!(connections(), (5, 5));
         let runner = state.runner.lock().unwrap().take().unwrap();
         assert_eq!(runner.id(), id);
-        assert_eq!(runner.say("hello"), Ok(()));
+        assert_eq!(runner.say("P1", "hello"), Ok(()));
         let asked = std::fs::read_to_string(&log.0).unwrap();
         assert!(!asked.contains(password), "a detail can't quote it");
         drop(runner);

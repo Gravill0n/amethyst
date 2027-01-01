@@ -77,7 +77,7 @@ export type MockState = {
 	notice: Overview["notice"];
 	ticks: number;
 	nextId: number;
-	/** The chat slot is reconnecting: send_chat fails. */
+	/** The chat slot is reconnecting: sending as it fails. */
 	chatDown: boolean;
 	chat: ChatEntry[];
 	chatNextId: number;
@@ -384,6 +384,19 @@ function itemSend(
 	};
 }
 
+/** Like Rust's `concerned`: those of `mine` that an item, a hint or a goal names, or the one that got
+ * the answer. */
+function concerned(line: ChatLine, mine: string[], asker: string | null) {
+	const named = line.parts.filter((p) => p.kind === "player");
+	const about: Record<string, (string | null)[]> = {
+		ItemSend: named.map((p) => p.text),
+		Hint: named.map((p) => p.text),
+		Goal: [line.parts[0].text.split(" (Team")[0]],
+		CommandResult: [asker],
+	};
+	return mine.filter((n) => about[line.kind]?.includes(n)).sort();
+}
+
 /** Received before Amethyst connected, so without a time. */
 const received = (
 	name: string,
@@ -461,7 +474,7 @@ const SEED_CHAT: ChatLine[] = [
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
- * `mockChatDown=1`: the chat slot is reconnecting, so send_chat gives NotConnected.
+ * `mockChatDown=1`: the chat slot is reconnecting, so sending as it gives NotConnected.
  * `mockNeverConnected=Connecting|Refused`: your first slot hasn't connected since the room opened, so
  * like Rust it has no checks, items, names, points or hints of its own, and its logic is Loading.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
@@ -507,6 +520,7 @@ export function seedMock(params: URLSearchParams): MockState {
 		...MOCK_TRACKER,
 		room_id: roomId === "none" ? null : roomId,
 	};
+	const mine = NAMES.slice(0, Number(params.get("mockMine")) || 2);
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
 		(_, i) => ({
@@ -516,7 +530,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			has_password: i % 2 === 0,
 			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
-			my_slots: NAMES.slice(0, Number(params.get("mockMine")) || 2),
+			my_slots: mine,
 			slots: SLOTS,
 			web_tracker: webTracker ? tracker : null,
 			team: 0,
@@ -542,6 +556,7 @@ export function seedMock(params: URLSearchParams): MockState {
 			id: i,
 			time: now - (SEED_CHAT.length - i) * 60_000,
 			line,
+			slots: concerned(line, mine, mine[0]),
 		})),
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
@@ -614,8 +629,10 @@ export function createMock(
 		return room.slots.find((x) => room.my_slots.includes(x.name))?.name ?? null;
 	}
 
-	function addChat(line: ChatLine) {
-		s.chat.push({ id: s.chatNextId++, time: Date.now(), line });
+	/** `asker`: who gets this answer to a command. */
+	function addChat(line: ChatLine, asker: string | null = null) {
+		const slots = concerned(line, activeRoom()?.my_slots ?? [], asker);
+		s.chat.push({ id: s.chatNextId++, time: Date.now(), line, slots });
 		if (s.chat.length > 500) s.chat.shift();
 	}
 
@@ -998,11 +1015,16 @@ export function createMock(
 				const t = String(a.text ?? "").trim();
 				// `\p{Cc}` is what Rust `char::is_control` tests.
 				if (!t || /\p{Cc}/u.test(t) || [...t].length > 2000) throw "Invalid";
-				const slot = chatSlot(room);
-				if (!slot || s.chatDown || never(room, slot)) throw "NotConnected";
-				addChat(plain("Chat", `${slot}: ${t}`));
+				const row = overview()?.slots.find((r) => r.name === a.slot);
+				if (!row?.mine || row.state.kind !== "Connected") throw "NotConnected";
+				addChat(plain("Chat", `${row.name}: ${t}`));
+				// A bare !hint answers like MultiServer.py, without listing the hints.
+				const answer =
+					t === "!hint"
+						? `A hint costs ${row.hint_cost} points. You have ${row.hint_points} points.`
+						: `Mock reply to ${t}`;
 				if (t.startsWith("!"))
-					addChat(plain("CommandResult", `Mock reply to ${t}`));
+					addChat(plain("CommandResult", answer), row.name);
 				return null;
 			}
 			case "get_hint_names": {

@@ -1,3 +1,4 @@
+import { emit } from "@tauri-apps/api/event";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import type { ChatEntry } from "../ipc.ts";
@@ -20,6 +21,7 @@ const entry = (id: number, text = `line ${id}`): ChatEntry => ({
 	id,
 	time: id,
 	line: { kind: "Chat", parts: [{ kind: "text", text }] },
+	slots: [],
 });
 
 test("merge dedupes by id, keeps id order, caps at the newest 500", () => {
@@ -116,6 +118,30 @@ test("followChat listens before loading, so no line is lost in between", async (
 	stop();
 	await mock.emitTick();
 	expect(lines()).toHaveLength(seeded + 1);
+});
+
+test("followChat keeps a line changed while the older buffer loads", async () => {
+	const { mock, stop, settle, lines } = follow();
+	// The buffer as read by Rust, whose answer comes after the event.
+	const loaded = await mock.handle("get_chat", {});
+	let answer = (_: unknown) => {};
+	const late = new Promise((r) => {
+		answer = r;
+	});
+	vi.spyOn(mock, "handle").mockReturnValueOnce(late);
+	await settle();
+	const changed = { ...entry(3), slots: ["Gravi_Emerald", "Gravi_Zelda"] };
+	await emit("chat", { runner: 1, lines: [changed] });
+	answer(loaded);
+	await settle();
+	expect(lines()).toHaveLength(11);
+	expect(lines()[3]).toEqual(changed);
+
+	// Later changes still replace it.
+	const again = { ...changed, slots: [] };
+	await emit("chat", { runner: 1, lines: [again] });
+	expect(lines()[3]).toEqual(again);
+	stop();
 });
 
 test("followChat ignores another runner's lines; a restart starts ids over", async () => {

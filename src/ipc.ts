@@ -284,10 +284,12 @@ export const ChatEntry = z.object({
 	id: z.int(),
 	time: z.int(),
 	line: ChatLine,
+	/** Names of your slots it is about (ap/print.rs `concerned`), sorted; none for a player's message. */
+	slots: z.array(z.string()),
 });
 export type ChatEntry = z.infer<typeof ChatEntry>;
 
-/** The `chat` event: new lines of runner `runner` (see `Overview.runner`). */
+/** The `chat` event: new or changed lines of runner `runner` (see `Overview.runner`). */
 export const ChatEvent = z.object({
 	runner: z.int(),
 	lines: z.array(ChatEntry),
@@ -489,8 +491,12 @@ export async function getChat(): Promise<ChatEntry[]> {
 	return z.array(ChatEntry).parse(await invoke("get_chat"));
 }
 
-export function sendChat(text: string): Promise<Result<null, SayError>> {
-	return call("send_chat", { text }, z.null(), SayError);
+/** Sends `text` as your slot `slot`; only that slot gets the answer to a `!command`. */
+export function sendChat(
+	slot: string,
+	text: string,
+): Promise<Result<null, SayError>> {
+	return call("send_chat", { slot, text }, z.null(), SayError);
 }
 
 /** Hint autocomplete for your slot; null for others' slots or with no active room. */
@@ -576,8 +582,9 @@ export function setNotifyTypes(types: NotifyTypes): Promise<void> {
 }
 
 /**
- * New chat lines, batched (≤ 4/s). Ids restart with each runner: reload with `getChat` when
- * `Overview.runner` changes, ignore events of another runner, and drop ids already shown.
+ * New chat lines, and those now about one more of your slots, batched (≤ 4/s). An id already shown
+ * replaces its line. Ids restart with each runner: reload with `getChat` when `Overview.runner`
+ * changes, and ignore events of another runner.
  */
 export function onChat(cb: (e: ChatEvent) => void): Promise<UnlistenFn> {
 	return listen("chat", (e) => cb(ChatEvent.parse(e.payload)));

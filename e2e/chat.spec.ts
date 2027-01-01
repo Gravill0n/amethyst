@@ -117,7 +117,10 @@ test("chat lists every kind, colours parts, appends ticks and sticks to the bott
 			}
 		).__TAURI_INTERNALS__;
 		for (let i = 0; i < 40; i++)
-			await ipc.invoke("send_chat", { text: `filler ${i}` });
+			await ipc.invoke("send_chat", {
+				slot: "Gravi_Emerald",
+				text: `filler ${i}`,
+			});
 	});
 	await expect(lines(page).last()).toContainText(/filler 39|Rupee/);
 	expect(
@@ -204,12 +207,12 @@ test("French chat panel", async ({ page }) => {
 	expect(errors).toEqual([]);
 });
 
-type Call = { cmd: string; args: { text?: string } };
+type Call = { cmd: string; args: { slot?: string; text?: string } };
 const sends = (page: Page) =>
 	page.evaluate(() =>
 		(window as unknown as { __mockIpcCalls: Call[] }).__mockIpcCalls
 			.filter((c) => c.cmd === "send_chat")
-			.map((c) => c.args.text),
+			.map((c) => `${c.args.slot}: ${c.args.text}`),
 	);
 
 test("sends messages and commands as the chat slot", async ({ page }) => {
@@ -229,7 +232,7 @@ test("sends messages and commands as the chat slot", async ({ page }) => {
 	await page.keyboard.press("Enter");
 	await expect(input).toHaveValue("");
 	await expect(lines(page).last()).toContainText("Gravi_Emerald: hello");
-	expect(await sends(page)).toEqual(["hello"]);
+	expect(await sends(page)).toEqual(["Gravi_Emerald: hello"]);
 
 	await input.fill("!hint Surf");
 	await page.getByRole("button", { name: "Send" }).click();
@@ -254,7 +257,10 @@ test("sends messages and commands as the chat slot", async ({ page }) => {
 		/^Not sent: a message is 1 to 2000 characters/,
 	);
 	await expect(input).toHaveValue("a\u0007b");
-	expect(await sends(page)).toEqual(["hello", "!hint Surf"]);
+	expect(await sends(page)).toEqual([
+		"Gravi_Emerald: hello",
+		"Gravi_Emerald: !hint Surf",
+	]);
 
 	// Refused by Rust, for a reason it knows or not: the text is kept, and can be sent again.
 	for (const [error, text] of [
@@ -275,7 +281,11 @@ test("sends messages and commands as the chat slot", async ({ page }) => {
 	await input.press("Enter");
 	await expect(input).toHaveValue("");
 	await expect(page.locator("#chat-note")).toBeEmpty();
-	expect(await sends(page)).toEqual(["hello", "!hint Surf", "still here"]);
+	expect(await sends(page)).toEqual([
+		"Gravi_Emerald: hello",
+		"Gravi_Emerald: !hint Surf",
+		"Gravi_Emerald: still here",
+	]);
 	await noHorizontalScroll(page);
 	expect(errors).toEqual([]);
 });

@@ -38,7 +38,8 @@ export function mergeChat(prev: ChatEntry[], add: ChatEntry[]): ChatEntry[] {
 
 /**
  * Feeds `add` runner `runner`'s chat: listens first, then loads the buffer, so no line is lost in
- * between (`mergeChat` dedupes the overlap). Returns the cleanup, safe before listening started.
+ * between. A line that came by event meanwhile may have changed since the buffer was read: the event's
+ * is kept. Returns the cleanup, safe before listening started.
  */
 export function followChat(
 	runner: number,
@@ -46,12 +47,19 @@ export function followChat(
 ): () => void {
 	let live = true;
 	let off: (() => void) | undefined;
-	const push = (lines: ChatEntry[]) => live && add(lines);
-	onChat((e) => e.runner === runner && push(e.lines))
+	let early: Set<number> | undefined = new Set();
+	onChat((e) => {
+		if (!live || e.runner !== runner) return;
+		for (const l of e.lines) early?.add(l.id);
+		add(e.lines);
+	})
 		.then((f) => {
 			if (!live) return f();
 			off = f;
-			return getChat().then(push);
+			return getChat().then((lines) => {
+				if (live) add(lines.filter((l) => !early?.has(l.id)));
+				early = undefined;
+			});
 		})
 		.catch(() => {});
 	return () => {
@@ -140,7 +148,7 @@ function ChatInput(props: {
 		busy.current = true;
 		setSending(true);
 		try {
-			const res = await sendChat(check.text);
+			const res = await sendChat(props.slot, check.text);
 			if (res.ok) {
 				setText("");
 				setError(null);

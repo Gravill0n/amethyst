@@ -53,7 +53,7 @@ const STUCK_AFTER: u32 = 3;
 /// Serialised as a plain string.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub enum SayError {
-    /// The chat slot is not connected (or there is none). Nothing is queued.
+    /// The slot is not one of yours, or not connected. Nothing is queued.
     NotConnected,
     /// Empty, not printable, or longer than 2000 characters.
     Invalid,
@@ -141,7 +141,7 @@ pub struct Overview {
     pub banner: Option<RoomBanner>,
     /// Set for the runner's lifetime by [`RoomRunner::set_notice`]; the UI may dismiss it.
     pub notice: Option<RoomNotice>,
-    /// The slot the room's chat sends as; null with none of yours.
+    /// The slot the room's own chat sends as; null with none of yours.
     pub chat_slot: Option<String>,
     pub slots: Vec<SlotRow>,
     /// Every hint about your slots (as receiver or finder), once each, unfound first, then by
@@ -640,14 +640,13 @@ impl RoomRunner {
         self.changed.clone()
     }
 
-    /// Sends `text` as `Say` on the chat slot's connection, which must be `Connected`.
-    pub fn say(&self, text: &str) -> Result<(), SayError> {
+    /// Sends `text` as `Say` on your slot `slot`'s own connection, which must be `Connected`.
+    pub fn say(&self, slot: &str, text: &str) -> Result<(), SayError> {
         let text = text.trim();
         if !say_text_ok(text) {
             return Err(SayError::Invalid);
         }
-        let chat = self.chat_slot.as_deref().ok_or(SayError::NotConnected)?;
-        self.say_on(chat, text)
+        self.say_on(slot, text)
             .then_some(())
             .ok_or(SayError::NotConnected)
     }
@@ -1921,7 +1920,7 @@ pub(crate) mod tests {
         assert!(detail().missing.iter().all(unknown));
         set_hints(runner, name, &["Cave"]);
         assert!(runner.snapshot().hints.iter().any(|h| h.receiving == name));
-        wait_until("the chat slot is connected", || runner.say(name).is_ok()).await;
+        wait_until("its chat is connected", || runner.say(name, name).is_ok()).await;
         let said = || stats.lock().unwrap().says.iter().any(|(_, t)| t == name);
         wait_until("chat", said).await;
     }
@@ -2126,7 +2125,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn only_your_slots_drop_notext_and_say_goes_to_the_chat_slot() {
+    async fn only_your_slots_drop_notext_and_say_goes_to_the_named_one() {
         let (addr, stats) = mock(Duration::ZERO, |_| None).await;
         // known_slot P1 is not yours: the chat slot is your first slot in room order.
         let runner = RoomRunner::start(
@@ -2144,10 +2143,22 @@ pub(crate) mod tests {
                 .all(|r| r.state == ConnState::Connected)
         })
         .await;
-        runner.say("  hello ").unwrap();
-        wait_until("say arrives", || !stats.lock().unwrap().says.is_empty()).await;
+        // P1 is connected, but not yours. P4 is yours, but away for a while.
+        let away = Err(SayError::NotConnected);
+        assert_eq!(runner.say("P1", "not mine"), away);
+        assert_eq!(runner.say("nobody", "not in the room"), away);
+        let set_state = |state| runner.shared.lock().unwrap().get_mut("P4").unwrap().state = state;
+        set_state(ConnState::Connecting);
+        assert_eq!(runner.say("P4", "too early"), away);
+        set_state(ConnState::Connected);
+        runner.say("P4", "  hello ").unwrap();
+        runner.say("P2", "last").unwrap();
+        wait_until("both arrive", || stats.lock().unwrap().says.len() >= 2).await;
         let s = stats.lock().unwrap();
-        assert_eq!(s.says, [("P2".to_owned(), "hello".to_owned())]);
+        let mut says = s.says.clone();
+        says.sort();
+        let said = |slot: &str, text: &str| (slot.to_owned(), text.to_owned());
+        assert_eq!(says, [said("P2", "last"), said("P4", "hello")]);
         let mut tags = s.tags.clone();
         tags.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(
@@ -2325,7 +2336,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn say_needs_valid_text_and_a_connected_chat_slot() {
+    async fn say_needs_valid_text_and_a_connected_slot() {
         let (addr, stats) = mock(Duration::from_millis(300), |_| None).await;
         let runner = RoomRunner::start(
             &room(&addr, &["P1"]),
@@ -2340,10 +2351,10 @@ pub(crate) mod tests {
             "a\nb".into(),
             "x".repeat(2001),
         ] {
-            assert_eq!(runner.say(&bad), Err(SayError::Invalid), "{bad:?}");
+            assert_eq!(runner.say("P1", &bad), Err(SayError::Invalid), "{bad:?}");
         }
         // Connecting.
-        assert_eq!(runner.say("early"), Err(SayError::NotConnected));
+        assert_eq!(runner.say("P1", "early"), Err(SayError::NotConnected));
         wait_until("P1 connected", || {
             runner.snapshot().slots[0].state == ConnState::Connected
         })
@@ -2352,9 +2363,9 @@ pub(crate) mod tests {
             attempt: 0,
             retry_at: 0,
         };
-        assert_eq!(runner.say("late"), Err(SayError::NotConnected));
+        assert_eq!(runner.say("P1", "late"), Err(SayError::NotConnected));
         runner.shared.lock().unwrap().get_mut("P1").unwrap().state = ConnState::Connected;
-        runner.say(&"é".repeat(2000)).unwrap();
+        runner.say("P1", &"é".repeat(2000)).unwrap();
         wait_until("say arrives", || !stats.lock().unwrap().says.is_empty()).await;
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert_eq!(
@@ -2370,7 +2381,7 @@ pub(crate) mod tests {
             Default::default(),
         );
         assert_eq!(none.snapshot().chat_slot, None);
-        assert_eq!(none.say("hello"), Err(SayError::NotConnected));
+        assert_eq!(none.say("P1", "hello"), Err(SayError::NotConnected));
     }
 
     fn hint(kind: HintKind, name: &str) -> HintRequest {
@@ -3167,11 +3178,11 @@ pub(crate) mod tests {
                     r.shared.lock().unwrap()[name].state == ConnState::Connected
                 });
             }
-            r.say("amethyst local test").unwrap();
+            r.say(&slot, "amethyst local test").unwrap();
             check(&slot, "amethyst local test", None);
-            r.say("!hint").unwrap();
+            r.say(&slot, "!hint").unwrap();
             check(&slot, ": !hint", Some(&["CommandResult"]));
-            assert!(r.say_on(&hint_slot, "!hint"));
+            r.say(&hint_slot, "!hint").unwrap();
             check(&hint_slot, ": !hint", Some(&["CommandResult"]));
 
             let status = || r.shared.lock().unwrap()[&hint_slot].clone();
@@ -3287,7 +3298,9 @@ pub(crate) mod tests {
                 Default::default(),
             );
             let listed: std::collections::BTreeSet<Key> = tokio::task::block_in_place(|| {
-                wait("solo chat slot connected", &|| solo.say("!hint").is_ok());
+                wait("solo chat slot connected", &|| {
+                    solo.say(&r.name, "!hint").is_ok()
+                });
                 wait("!hint reply", &|| {
                     solo.chat().iter().any(|e| e.line.kind == "CommandResult")
                 });
