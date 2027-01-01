@@ -146,12 +146,23 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 		`/room/room-1?${MOCK}`,
 		(page) => page.keyboard.press("Alt+n"),
 	],
+	"pop-ups": [`${SLOT}?${MOCK}`, popUps],
 	"hint form": [`${SLOT}?${MOCK}`, (page) => page.keyboard.press("Alt+r")],
 	"delete a room": [
 		`/room/room-1/edit?${MOCK}`,
 		(page) => page.locator("main form button").last().click(),
 	],
 };
+
+async function popUps(page: Page, title = "Gravi_Emerald") {
+	await page.evaluate(async (title) => {
+		const { __mockNote } = window as unknown as {
+			__mockNote: (n: object) => Promise<unknown>;
+		};
+		for (let i = 0; i < 3; i++) await __mockNote({ title });
+	}, title);
+	await expect(page.locator("[data-pop-ups] button")).toHaveCount(3);
+}
 
 async function addRoom(page: Page, slot?: string) {
 	await findPlayers(page, slot);
@@ -179,6 +190,7 @@ const LONG_SCREENS: typeof SCREENS = {
 		`/room/room-1?${LONG}&mockNotes=200&mockReadNotesError=1`,
 		SCREENS.notifications[1],
 	],
+	"pop-ups": [`${LONG_SLOT}?${LONG}`, (page) => popUps(page, LONG_NAME)],
 	"hint form": [`${LONG_SLOT}?${LONG}`, SCREENS["hint form"][1]],
 	"delete a room": [`/room/room-1/edit?${LONG}`, SCREENS["delete a room"][1]],
 };

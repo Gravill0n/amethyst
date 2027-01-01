@@ -13,6 +13,10 @@ export type Notes = { entries: RoomNote[]; unread: number };
 const heard = new Map<string | null, RoomNote[]>();
 /** The ids being marked as read, one array per call: they show as read until Rust has answered. */
 const marking = new Set<number[]>();
+/** The ids of those that came in, as opposed to loaded, until `takeNew` gives them. */
+const arrived = new Set<number>();
+/** Time enough for the page to learn which room it is connected to. */
+const NEW_MS = 10_000;
 
 const connectedRoom = () => currentOverview()?.room_id ?? null;
 /** The room whose notifications show. */
@@ -57,10 +61,17 @@ function subscribe(l: () => void) {
 	};
 }
 
+/** Whether `note` just came in. True only once, for its pop-up, and not for one of the room you had
+ * left, when you come back to it later. */
+export const takeNew = (note: RoomNote) =>
+	arrived.delete(note.id) && Date.now() - note.time < NEW_MS;
+
 /** Follows the notifications for as long as the app runs: call it once, at start. */
 export async function followNotes(): Promise<void> {
-	// The only place where new ones come in, as opposed to loaded ones.
-	await onNote((n) => add([n]));
+	await onNote((n) => {
+		arrived.add(n.id);
+		add([n]);
+	});
 	room = connectedRoom();
 	onLive(() => {
 		if (connectedRoom() === room) return;

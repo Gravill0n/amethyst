@@ -115,6 +115,28 @@ test("one that comes during the load shows once, be it in the answer or not", as
 	expect(notes.currentNotes().unread).toBe(2);
 });
 
+test("only what came in is new, once, and not for long", async () => {
+	const { mock, live, notes } = await started(`${ROOM_1}&mockNotes=6`);
+	const taken = () =>
+		notes
+			.currentNotes()
+			.entries.filter(notes.takeNew)
+			.map((n) => n.id);
+	expect(taken()).toEqual([]);
+	const added = await mock.emitNote();
+	expect(taken()).toEqual([added.id]);
+	expect(taken()).toEqual([]);
+
+	// From the room that was just left; then back there, soon or a minute later.
+	await live.connect("room-2");
+	const [soon, late] = [Date.now(), Date.now() - 60_000];
+	await emit("note", note(soon));
+	await emit("note", note(late));
+	expect(taken()).toEqual([]);
+	await live.connect("room-1");
+	expect(taken()).toEqual([soon]);
+});
+
 test("ignores the events of another room, not those of no room", async () => {
 	const { ids } = await started(ROOM_1);
 	await emit("note", note(1, { room: "room-2" }));

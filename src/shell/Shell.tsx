@@ -1,12 +1,15 @@
 import { Outlet, useMatch, useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
+import type { RoomNote } from "../ipc.ts";
 import { focusPage } from "../leave.ts";
 import { useOverview } from "../live.ts";
+import { markRead } from "../notes.ts";
 import { m } from "../paraglide/messages.js";
 import { ChatPanel } from "../routes/chat-panel.tsx";
 import { useShortcut } from "../shortcuts.ts";
 import { JumpDialog } from "./JumpDialog.tsx";
-import { NotesPanel } from "./NotesPanel.tsx";
+import { type Failed, NotesPanel } from "./NotesPanel.tsx";
+import { PopUps } from "./PopUps.tsx";
 import { openShortcuts, ShortcutsDialog } from "./ShortcutsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
@@ -46,6 +49,13 @@ export function Shell() {
 	const [notes, setNotes] = useState(false);
 	const openNotes = () => setNotes(true);
 	useShortcut("notes", openNotes);
+	/** Kept while the notification center is closed: it says it once open. */
+	const [failed, setFailed] = useState<Failed>();
+	const read = (notes: RoomNote[]) => {
+		const ids = notes.filter((n) => !n.read).map((n) => n.id);
+		if (ids.length)
+			markRead(ids).catch((e) => setFailed({ ids, why: String(e) }));
+	};
 	useShortcut("list", openShortcuts);
 	// Not only out of the field: Page Down and the arrows then scroll the page.
 	useShortcut("leave", () => page.current?.focus());
@@ -67,7 +77,7 @@ export function Shell() {
 			<div className={side}>
 				<Sidebar />
 			</div>
-			<div className="flex min-w-0 flex-1 flex-col">
+			<div className="relative flex min-w-0 flex-1 flex-col">
 				{/* Hidden, not removed: its keys still work there. */}
 				<div hidden={!!adding}>
 					<TopBar onJump={jump} onNotes={openNotes} />
@@ -81,6 +91,11 @@ export function Shell() {
 				>
 					<Outlet />
 				</div>
+				<PopUps
+					off={notes}
+					onRead={read}
+					onLeave={() => page.current?.focus()}
+				/>
 			</div>
 			{o && (
 				<div className={side}>
@@ -97,6 +112,8 @@ export function Shell() {
 				open={notes}
 				// Under the bell, so beside the chat when there is one.
 				className={o && !adding ? "mr-88" : "mr-4"}
+				failed={failed}
+				onRead={read}
 				onClose={() => setNotes(false)}
 				onLeave={() => page.current?.focus()}
 			/>

@@ -1,4 +1,4 @@
-import { Link } from "@tanstack/react-router";
+import { Link, type LinkComponentProps } from "@tanstack/react-router";
 import {
 	Flag,
 	KeyRound,
@@ -6,10 +6,10 @@ import {
 	LockOpen,
 	type LucideIcon,
 } from "lucide-react";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { RoomNote } from "../ipc.ts";
 import { useOverview } from "../live.ts";
-import { markRead, useNotes } from "../notes.ts";
+import { useNotes } from "../notes.ts";
 import { m } from "../paraglide/messages.js";
 import { relativeTime, useNow } from "../routes/room.tsx";
 import { Alert } from "../routes/room-form.tsx";
@@ -24,6 +24,29 @@ const ICON: Record<RoomNote["kind"], [LucideIcon, string]> = {
 
 const row = "flex w-full gap-3 px-4.5 py-2.5";
 
+/** A link to what `note` is about: its game while it is yours, else the overview. Nothing if it is
+ * about no room. */
+export function NoteLink(
+	props: { note: RoomNote } & Pick<
+		LinkComponentProps<"a">,
+		"id" | "aria-labelledby" | "onClick" | "className" | "children"
+	>,
+) {
+	const { note, ...link } = props;
+	const o = useOverview();
+	if (note.room === null) return null;
+	const slot = o?.slots.find((s) => s.mine && s.name === note.slot)?.name;
+	return slot === undefined ? (
+		<Link to="/room/$id" params={{ id: note.room }} {...link} />
+	) : (
+		<Link
+			to="/room/$id/slot/$slot"
+			params={{ id: note.room, slot }}
+			{...link}
+		/>
+	);
+}
+
 function Note(props: {
 	note: RoomNote;
 	now: number;
@@ -32,7 +55,6 @@ function Note(props: {
 	onRead: () => void;
 }) {
 	const { note } = props;
-	const o = useOverview();
 	const id = useId();
 	const [Icon, colour] = ICON[note.kind];
 	const content = (
@@ -74,43 +96,33 @@ function Note(props: {
 				)}
 			</>
 		);
-	const slot = o?.slots.find((s) => s.mine && s.name === note.slot)?.name;
-	const link = {
-		onClick: props.onOpen,
-		className: `group ${row} -outline-offset-2 hover:bg-raised/50`,
-	};
-	return slot === undefined ? (
-		<Link to="/room/$id" params={{ id: note.room }} {...link}>
+	return (
+		<NoteLink
+			note={note}
+			onClick={props.onOpen}
+			className={`group ${row} -outline-offset-2 hover:bg-raised/50`}
+		>
 			{content}
-		</Link>
-	) : (
-		<Link to="/room/$id/slot/$slot" params={{ id: note.room, slot }} {...link}>
-			{content}
-		</Link>
+		</NoteLink>
 	);
 }
 
-type Failed = { ids: number[]; why: string };
+/** The last ones that couldn't be marked as read, and why. */
+export type Failed = { ids: number[]; why: string };
 
 function Notes(props: {
 	failed: Failed | undefined;
-	onFail: (failed: Failed) => void;
+	onRead: (notes: RoomNote[]) => void;
 	onOpen: () => void;
 	onClose: () => void;
 }) {
-	const { failed } = props;
+	const { failed, onRead } = props;
 	const { entries } = useNotes();
 	const now = useNow();
 	const id = useId();
 	const box = useRef<HTMLDivElement>(null);
 	const keepFocus = useKeptFocus(box);
 	const unread = entries.filter((n) => !n.read);
-
-	const read = (notes: RoomNote[]) => {
-		const ids = notes.filter((n) => !n.read).map((n) => n.id);
-		if (ids.length)
-			markRead(ids).catch((e) => props.onFail({ ids, why: String(e) }));
-	};
 
 	return (
 		<div ref={box} className="flex min-h-0 flex-col" {...keepFocus}>
@@ -123,7 +135,7 @@ function Notes(props: {
 						type="button"
 						// Not `disabled`, which would lose the focus once they are read.
 						aria-disabled={!unread.length}
-						onClick={() => read(entries)}
+						onClick={() => onRead(entries)}
 						className="min-h-10 rounded-lg px-2 text-accent not-aria-disabled:hover:bg-raised aria-disabled:opacity-50"
 					>
 						{m.notes_read_all()}
@@ -163,9 +175,9 @@ function Notes(props: {
 												now={now}
 												onOpen={() => {
 													props.onOpen();
-													read([n]);
+													onRead([n]);
 												}}
-												onRead={() => read([n])}
+												onRead={() => onRead([n])}
 											/>
 										</li>
 									))}
@@ -182,6 +194,8 @@ function Notes(props: {
 export function NotesPanel(props: {
 	open: boolean;
 	className: string;
+	failed: Failed | undefined;
+	onRead: (notes: RoomNote[]) => void;
 	onClose: () => void;
 	/** Gives the focus to the page's column. */
 	onLeave: () => void;
@@ -194,9 +208,6 @@ export function NotesPanel(props: {
 		// The newest one, rather than the first button.
 		dialog.current?.querySelector<HTMLElement>("ul a, ul button")?.focus();
 	}, [open]);
-	/** The last ones that couldn't be marked as read, and why. Kept while closed: opening an entry
-	 * closes the panel before the answer. */
-	const [failed, setFailed] = useState<Failed>();
 	return (
 		<dialog
 			ref={dialog}
@@ -216,8 +227,8 @@ export function NotesPanel(props: {
 		>
 			{open && (
 				<Notes
-					failed={failed}
-					onFail={setFailed}
+					failed={props.failed}
+					onRead={props.onRead}
 					onOpen={() => {
 						dialog.current?.close();
 						// Not back to what had it: this page can be the one already open.

@@ -104,8 +104,12 @@ export function ProgressBar(props: Checks & { height?: string }) {
 }
 
 /** Keeps the focus in `box` when an update removes what had it, or what an open dialog will give it
- * back to: what took its place gets it. Give the result to `box`. */
-export function useKeptFocus(box: RefObject<HTMLElement | null>) {
+ * back to: what took its place gets it, or `onEmpty` decides when nothing is left. Give the result to
+ * `box`. */
+export function useKeptFocus(
+	box: RefObject<HTMLElement | null>,
+	onEmpty?: () => void,
+) {
 	const focused = useRef<{ el: Element; at: number } | null>(null);
 	const places = () => [
 		...(box.current?.querySelectorAll<HTMLElement>(
@@ -118,10 +122,20 @@ export function useKeptFocus(box: RefObject<HTMLElement | null>) {
 		const f = focused.current;
 		if (!f) return;
 		const all = places();
-		if (f.el.isConnected) f.at = all.indexOf(f.el as HTMLElement);
-		// Not from what you gave it to since, on leaving a dialog.
-		else if (document.activeElement?.matches("body, dialog, dialog *"))
-			all[Math.min(f.at, all.length - 1)]?.focus({ preventScroll: true });
+		if (f.el.isConnected) {
+			f.at = all.indexOf(f.el as HTMLElement);
+			return;
+		}
+		const lost = () =>
+			document.activeElement?.matches("body, dialog, dialog *");
+		if (lost()) {
+			// None either for what isn't one of them, such as a row.
+			const next = all[Math.min(f.at, all.length - 1)];
+			if (next) next.focus({ preventScroll: true });
+			else onEmpty?.();
+		}
+		// Somewhere else now: what you gave it to since, on leaving a dialog, or what `onEmpty` did.
+		if (!lost() && focused.current === f) focused.current = null;
 	});
 	return {
 		onFocus: (e: FocusEvent) => {

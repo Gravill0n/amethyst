@@ -159,6 +159,8 @@ test("the bell and Alt+N open the panel, which marks nothing; Esc, a click outsi
 		await expect(panel(page)).toBeHidden();
 		await expect(chat).toBeFocused();
 		await expect(chat).toHaveValue("half a mess");
+		// The dialog tells that it closed in the next frame: faster than anyone presses a key.
+		await page.evaluate(() => new Promise(requestAnimationFrame));
 	}
 	await expect(page).toHaveURL(/\/room\/room-1$/);
 
@@ -371,4 +373,259 @@ test("a long history scrolls inside the panel", async ({ page }) => {
 	await entries(page, "Earlier").last().getByRole("link").focus();
 	await expect(entries(page, "Earlier").last()).toBeInViewport({ ratio: 1 });
 	await expect(markAll(page)).toBeInViewport({ ratio: 1 });
+});
+
+const popUps = (page: Page) =>
+	page
+		.getByRole("group")
+		.filter({ has: page.getByRole("button", { name: /^Close / }) });
+const popUp = (page: Page, name: string) =>
+	popUps(page).filter({ hasText: name });
+/** Adds new ones with these titles, the last one the newest. */
+const addAll = async (page: Page, titles: string[], more: object = {}) => {
+	for (const title of titles) await add(page, { title, ...more });
+};
+
+test("a new one pops up for 8 s, the 3 newest at most, and stays unread", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.clock.install();
+	await page.goto(`/?${MOCK}&mockNotes=6`);
+	await expect(bell(page)).toHaveText("3");
+	// There before the first one, or it isn't announced.
+	const live = page.locator("[data-pop-ups]");
+	await expect(live).toHaveAttribute("aria-live", "polite");
+	// None for those of an earlier launch.
+	await expect(popUps(page)).toHaveCount(0);
+
+	const chat = page.locator("#chat-input");
+	await chat.fill("half a mess");
+	await addAll(page, ["One", "Two", "<b>Three</b>", "Four"]);
+	await expect(popUps(page)).toHaveText([/^Four/, /^<b>Three<\/b>/, /^Two/]);
+	await expect(live.getByRole("group")).toHaveCount(3);
+	await expect(popUp(page, "Four")).toContainText("Surf opened 12 new checks");
+	await expect(chat).toBeFocused();
+	await expect(bell(page)).toHaveText("7");
+
+	await page.clock.runFor(7000);
+	await expect(popUps(page)).toHaveCount(3);
+	await add(page, { title: "Five" });
+	await page.clock.runFor(1500);
+	await expect(popUps(page)).toHaveText([/^Five/]);
+	await page.clock.runFor(7000);
+	await expect(popUps(page)).toHaveCount(0);
+	await expect(chat).toBeFocused();
+	await expect(bell(page)).toHaveText("8");
+	expect(await marked(page)).toEqual([]);
+	expect(errors).toEqual([]);
+});
+
+test("none goes while the pointer or the focus is on one", async ({ page }) => {
+	await inLocale(page, "en");
+	await page.clock.install();
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	await addAll(page, ["One", "Two"]);
+	await page.clock.runFor(7000);
+	await popUp(page, "One").hover();
+	await page.clock.runFor(20_000);
+	await expect(popUps(page)).toHaveCount(2);
+	// Time to read them again, then they go.
+	await page.mouse.move(300, 300);
+	await page.clock.runFor(7000);
+	await expect(popUps(page)).toHaveCount(2);
+
+	const open = popUp(page, "Two").getByRole("link", { name: "Open Two" });
+	await open.focus();
+	await page.clock.runFor(20_000);
+	await expect(popUps(page)).toHaveCount(2);
+	await expect(open).toBeFocused();
+	await column(page).focus();
+	await page.clock.runFor(8500);
+	await expect(popUps(page)).toHaveCount(0);
+	expect(await marked(page)).toEqual([]);
+});
+
+test("Open goes where the panel's entry goes, Close stays; both mark it as read", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	const chat = page.locator("#chat-input");
+	await chat.fill("half a mess");
+	const one = await add(page, { title: "One" });
+	const two = await add(page, { title: "Two" });
+	// With the mouse the chat keeps the focus, so nothing holds the other one.
+	await popUp(page, "One").getByRole("button", { name: "Close One" }).click();
+	await expect(popUps(page)).toHaveText([/^Two/]);
+	await expect(chat).toBeFocused();
+	await expect(bell(page)).toHaveText("1");
+	expect(await marked(page)).toEqual([[one]]);
+
+	await popUp(page, "Two").getByRole("link", { name: "Open Two" }).click();
+	await expect(title(page, "Gravi_Emerald")).toBeVisible();
+	await expect(popUps(page)).toHaveCount(0);
+	await expect(column(page)).toBeFocused();
+	await expect(bell(page)).toHaveText("");
+	expect(await marked(page)).toEqual([[one], [two]]);
+
+	// The page already open, then a goal's, and one that leads nowhere.
+	await addAll(page, ["Three"]);
+	await addAll(page, ["Goal"], { kind: "goal", slot: null });
+	await add(page, KEYRING);
+	await expect(popUps(page)).toHaveCount(3);
+	await expect(popUp(page, "keyring").getByRole("link")).toHaveCount(0);
+	await popUp(page, "Three").getByRole("link").focus();
+	await page.keyboard.press("Enter");
+	await expect(popUps(page)).toHaveCount(2);
+	await expect(column(page)).toBeFocused();
+	await expect(title(page, "Gravi_Emerald")).toBeVisible();
+	await popUp(page, "Goal").getByRole("link").click();
+	await expect(title(page, "Room overview")).toBeVisible();
+	await expect(bell(page)).toHaveText("1");
+	expect(errors).toEqual([]);
+});
+
+test("by keyboard, the focus goes to the next pop-up, then to the page", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	await addAll(page, ["One", "Two", "Three"]);
+	const close = (name: string) =>
+		page.getByRole("button", { name: `Close ${name}` });
+	await close("Three").focus();
+	// Held down, it closes only the first.
+	await page.keyboard.down("Enter");
+	await page.keyboard.down("Enter");
+	await page.keyboard.up("Enter");
+	await expect(popUps(page)).toHaveCount(2);
+	await expect(close("Two")).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(popUps(page)).toHaveText([/^One/]);
+	await expect(close("One")).toBeFocused();
+	await page.keyboard.press("Escape");
+	await expect(popUps(page)).toHaveCount(0);
+	await expect(column(page)).toBeFocused();
+	expect(await marked(page)).toHaveLength(3);
+
+	// A later one takes no focus, even when nothing has it.
+	await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+	await addAll(page, ["Four"]);
+	await expect(popUps(page)).toHaveCount(1);
+	await expect(page.locator("body")).toBeFocused();
+
+	// Pushed out by newer ones.
+	await close("Four").focus();
+	await addAll(page, ["Five", "Six", "Seven"]);
+	await expect(popUp(page, "Four")).toHaveCount(0);
+	await expect(close("Five")).toBeFocused();
+});
+
+test("none while the panel is open or the page is hidden, nor later", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	await addAll(page, ["One"]);
+	await page.getByRole("link", { name: "Open One" }).focus();
+	await page.keyboard.press("Alt+n");
+	await expect(panel(page)).toBeVisible();
+	await expect(page.locator("[data-pop-ups] *")).toHaveCount(0);
+	await addAll(page, ["Two"]);
+	await expect(entries(page, "New")).toHaveCount(2);
+	await page.keyboard.press("Escape");
+	await expect(panel(page)).toBeHidden();
+	// What had it is gone.
+	await expect(column(page)).toBeFocused();
+	await expect(popUps(page)).toHaveCount(0);
+
+	const hide = (hidden: boolean) =>
+		page.evaluate((hidden) => {
+			Object.defineProperty(document, "hidden", {
+				configurable: true,
+				get: () => hidden,
+			});
+			document.dispatchEvent(new Event("visibilitychange"));
+		}, hidden);
+	await hide(true);
+	await addAll(page, ["Three"]);
+	await expect(bell(page)).toHaveText("3");
+	await hide(false);
+	await addAll(page, ["Four"]);
+	await expect(popUps(page)).toHaveText([/^Four/]);
+	expect(await marked(page)).toEqual([]);
+	expect(errors).toEqual([]);
+});
+
+test("another room's go with it, and don't come back", async ({ page }) => {
+	await inLocale(page, "en");
+	await page.goto("/?mockRooms=2&mockActive=1&mockTicks=0");
+	await expect(title(page, "Room overview")).toBeVisible();
+	await addAll(page, ["One"]);
+	await add(page, KEYRING);
+	await expect(popUps(page)).toHaveCount(2);
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	await page.getByRole("button", { name: "Connect to Room 2" }).click();
+	await expect(popUps(page)).toHaveText([/^Password still/]);
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	await page.getByRole("button", { name: "Connect to Room 1" }).click();
+	await expect(bell(page)).toHaveText("2");
+	await expect(popUps(page)).toHaveText([/^Password still/]);
+});
+
+test("a pop-up that couldn't be marked as read is unread, and the panel says why", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}&mockReadNotesError=1`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	await addAll(page, ["One"]);
+	await page.getByRole("button", { name: "Close One" }).click();
+	await expect(popUps(page)).toHaveCount(0);
+	await expect(bell(page)).toHaveText("1");
+	await page.keyboard.press("Alt+n");
+	await expect(panel(page).getByRole("alert")).toHaveText(
+		"Could not mark as read: could not save the notifications",
+	);
+	expect(errors).toEqual([]);
+});
+
+test("pop-ups are at the bottom right of the page, never over the chat", async ({
+	page,
+}) => {
+	await inLocale(page, "en");
+	await page.goto(`/?${MOCK}`);
+	await expect(title(page, "Room overview")).toBeVisible();
+	await page.evaluate(() => document.fonts.ready.then(() => {}));
+	await addAll(page, ["One", "Two", "Three ".repeat(60)], {
+		body: "A line\n".repeat(9),
+	});
+	await expect(popUps(page)).toHaveCount(3);
+	const inCorner = async (right: number) => {
+		const live = page.locator("[data-pop-ups]");
+		await expect(live).toBeInViewport({ ratio: 1 });
+		const box = await live.boundingBox();
+		const height = page.viewportSize()?.height ?? 0;
+		expect(box?.width).toBe(400);
+		expect((box?.x ?? 0) + 400).toBe(right - 16);
+		expect((box?.y ?? 0) + (box?.height ?? 0)).toBe(height - 16);
+	};
+	const width = page.viewportSize()?.width ?? 0;
+	await inCorner(width - 336);
+	// Three lines of text each.
+	for (const box of await popUps(page).all())
+		expect((await box.boundingBox())?.height).toBeLessThan(90);
+	await page.getByRole("link", { name: /switch room$/ }).click();
+	await page.getByRole("link", { name: "Add a room" }).click();
+	await expect(page).toHaveURL(/\/rooms\/new$/);
+	await inCorner(width);
 });
