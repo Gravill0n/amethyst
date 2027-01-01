@@ -22,7 +22,7 @@
 //! then for its own `_read_hints_{team}_{slot}` (see `ap::slot` for the sources).
 //!
 //! A full session built with [`Session::with_text`] connects without `NoText` and turns every
-//! `PrintJSON` into [`HandlerEvent::Print`]; other sessions ignore PrintJSON.
+//! `PrintJSON` into a [`HandlerEvent::Print`]; other sessions ignore PrintJSON.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -34,7 +34,7 @@ use super::datapackage::{DataPackageCache, GameNames};
 use super::print::{self, ChatLine};
 use super::protocol::{
     ClientMessage, Connect, GameData, Get, GetDataPackage, NetworkItem, NetworkPlayer, NetworkSlot,
-    ServerMessage, SetNotify,
+    PrintJson, ServerMessage, SetNotify,
 };
 
 #[derive(Debug, Clone, PartialEq)]
@@ -56,7 +56,11 @@ pub enum HandlerEvent {
     },
     /// The slot's hint points, from `Connected` or a `RoomUpdate`.
     HintPoints(i64),
-    Print(ChatLine),
+    /// A text line, as received and as this session names it.
+    Print {
+        raw: PrintJson,
+        line: ChatLine,
+    },
     Error(String),
 }
 
@@ -355,12 +359,10 @@ impl Session {
             }),
             ServerMessage::PrintJson(p) => {
                 if let (Some(mine), Some(slot)) = (&self.text, &self.slot) {
-                    ev.push(HandlerEvent::Print(print::render(
-                        p,
-                        &self.names,
-                        slot,
-                        mine,
-                    )));
+                    ev.push(HandlerEvent::Print {
+                        raw: p.clone(),
+                        line: print::render(p, &self.names, slot, mine),
+                    });
                 }
             }
             ServerMessage::Bounced(_) | ServerMessage::Other(_) => {}
@@ -767,7 +769,7 @@ mod tests {
         s.handle(&connected());
         let (out, ev) = s.handle(&chat);
         assert!(out.is_empty());
-        let [HandlerEvent::Print(line)] = ev.as_slice() else {
+        let [HandlerEvent::Print { line, .. }] = ev.as_slice() else {
             panic!("{ev:?}")
         };
         assert_eq!(line.item_send, Some((4, 1)));

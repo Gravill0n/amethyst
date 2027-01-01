@@ -1117,21 +1117,20 @@ pub struct ChatEvent<'a> {
     pub lines: &'a [ChatEntry],
 }
 
-/// Emits the chat lines added since the last emit (ids above the last one sent), at most 4
-/// times a second. Ids restart at 0 per runner: the frontend reloads with `get_chat` when
+/// Emits the chat lines added or changed since the last emit, at most 4 times a second: a changed
+/// one comes again under its id. Ids restart at 0 per runner: the frontend reloads with `get_chat` when
 /// `Overview::runner` changes and ignores events of another runner. Ends once the runner's slot
 /// tasks are gone (the watch channel closes).
 fn emit_chat(app: AppHandle, runner: u64, mut chat: watch::Receiver<ChatBuffer>) {
     tauri::async_runtime::spawn(async move {
-        let mut next_id = 0;
+        let mut sent = 0;
         while chat.changed().await.is_ok() {
-            let new: Vec<ChatEntry> = chat
-                .borrow_and_update()
-                .lines
-                .iter()
-                .filter(|e| e.id >= next_id)
-                .cloned()
-                .collect();
+            let new = {
+                let buffer = chat.borrow_and_update();
+                let new = buffer.since(sent);
+                sent = buffer.changes;
+                new
+            };
             // A replaced runner may still wake once: only emit for the current one.
             let current = app
                 .state::<AppState>()
@@ -1140,8 +1139,7 @@ fn emit_chat(app: AppHandle, runner: u64, mut chat: watch::Receiver<ChatBuffer>)
                 .unwrap()
                 .as_ref()
                 .is_some_and(|r| r.subscribe_chat().same_channel(&chat));
-            if let Some(last) = new.last() {
-                next_id = last.id + 1;
+            if !new.is_empty() {
                 let event = ChatEvent {
                     runner,
                     lines: &new,
@@ -2340,6 +2338,7 @@ mod tests {
                 parts: vec![],
                 item_send: None,
             },
+            slots: ["P1".to_owned()].into(),
         }];
         let v = serde_json::to_value(ChatEvent {
             runner: 2,
@@ -2348,6 +2347,7 @@ mod tests {
         .unwrap();
         assert_eq!(v["runner"], 2);
         assert_eq!(v["lines"][0]["id"], 4);
+        assert_eq!(v["lines"][0]["slots"], serde_json::json!(["P1"]));
     }
 
     #[test]

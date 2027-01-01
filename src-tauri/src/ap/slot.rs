@@ -16,12 +16,16 @@
 //! `on_changed_hints` pushes the whole list again as a `SetReply` on every change. Each full slot
 //! watches its own key and keeps the list, named, in [`SlotStatus::hints`].
 //!
-//! The room's one text connection (see [`TextLink`]) also keeps the chat buffer and `last_sent`:
-//! `ItemSend` is broadcast to the whole team (`MultiServer.py` `broadcast_team`), so that one
-//! connection sees every slot's sends.
+//! All your slots receive text (see [`TextLink`]), because the server answers a command only on the
+//! connection that sent it, and a hint only on those of the slots it is about. They share one
+//! [`ChatBuffer`], where each line shows once: what goes to everyone is taken from one of them
+//! ([`TextLink::listens`]), and equal lines of several connections are one entry
+//! ([`ChatBuffer::push`]). `ItemSend` is broadcast to the whole team (`MultiServer.py`
+//! `broadcast_team`), so any of them sees every slot's sends for `last_sent`.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::future::Future;
+use std::hash::{BuildHasher, RandomState};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -32,8 +36,8 @@ use tokio::task::JoinHandle;
 
 use super::datapackage::GameNames;
 use super::net::{self, NetError};
-use super::print::ChatLine;
-use super::protocol::{ClientMessage, Hint};
+use super::print::{self, ChatLine};
+use super::protocol::{ClientMessage, Hint, PrintJson};
 use super::session::{HandlerEvent, Session, hints_key};
 use crate::helper::Report;
 use crate::logic::LogicHandle;
@@ -69,7 +73,7 @@ pub struct SlotStatus {
     pub total: usize,
     /// `ClientStatus` from data storage, written by any full slot of the room.
     pub goal_status: Option<i64>,
-    /// Unix ms of the slot's last `ItemSend` (self-finds included), seen by the text connection.
+    /// Unix ms of the slot's last `ItemSend` (self-finds included), as your slots see it.
     pub last_sent: Option<u64>,
     /// Failed attempts in a row (as `Reconnecting.attempt` + 1), kept while the next attempt is
     /// `Connecting`; 0 once connected. Read by `RoomRunner::stuck`.
@@ -89,6 +93,8 @@ pub struct SlotStatus {
     /// Epoch of the current connection (set at `Connected`): what [`SlotConfig::outbound`]
     /// packets for it are tagged with.
     pub epoch: u64,
+    /// Unix ms of the last `Connected`.
+    pub connected_at: u64,
     /// Every hint where this slot finds or receives the item (full slots), as last read.
     pub hints: Arc<Vec<HintRow>>,
     /// Whether a hint list was ever read: until then an empty `hints` means nothing.
@@ -145,7 +151,14 @@ pub struct HintRow {
 pub type Shared = Arc<Mutex<BTreeMap<String, SlotStatus>>>;
 
 /// Chat buffer size, in lines.
-pub const CHAT_LINES: usize = 500;
+// ponytail: a game's chat is filtered from these, so a release of more lines than this empties it;
+// keep lines per slot if that matters.
+pub const CHAT_LINES: usize = 2000;
+
+/// Equal lines that different connections receive within this time are one line.
+// ponytail: a copy that comes later shows twice, and two slots that get the same answer this close
+// share one entry; the server numbers no line, so there is nothing better to compare.
+const MERGE_MS: u64 = 2000;
 
 /// One chat line with its per-runner `id` and unix-ms arrival `time`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -153,36 +166,113 @@ pub struct ChatEntry {
     pub id: u64,
     pub time: u64,
     pub line: ChatLine,
+    /// Names of your slots it is about (see [`print::concerned`]).
+    pub slots: BTreeSet<String>,
+}
+
+/// An entry with what [`ChatBuffer::push`] compares. A hash, so that no received text is kept.
+#[derive(Debug, Clone)]
+struct Kept {
+    entry: ChatEntry,
+    hash: u64,
+    /// Numbers of your slots that received it.
+    received: Vec<i64>,
+    /// [`ChatBuffer::changes`] when it was last changed.
+    change: u64,
 }
 
 /// The newest [`CHAT_LINES`] lines. `next_id` keeps counting across reconnects.
 #[derive(Debug, Clone, Default)]
 pub struct ChatBuffer {
-    pub next_id: u64,
-    pub lines: VecDeque<ChatEntry>,
+    next_id: u64,
+    /// Grows with each new or changed entry.
+    pub changes: u64,
+    lines: VecDeque<Kept>,
+    hasher: RandomState,
 }
 
 impl ChatBuffer {
-    fn push(&mut self, line: ChatLine, time: u64) {
+    /// Adds the line `raw`, which your slot `from` received at `now`. If another of your slots
+    /// received the same less than [`MERGE_MS`] ago, it is that entry. `raw` is compared and not
+    /// `line`: sessions can name the same player differently. False if nothing changed.
+    fn push(
+        &mut self,
+        raw: &PrintJson,
+        line: ChatLine,
+        slots: BTreeSet<String>,
+        from: i64,
+        now: u64,
+    ) -> bool {
+        let hash = self.hasher.hash_one(raw);
+        let recent = self.lines.iter_mut().rev();
+        // The oldest, so that two equal lines stay two on every connection.
+        let same = recent
+            .take_while(|k| now.saturating_sub(k.entry.time) < MERGE_MS)
+            .filter(|k| k.hash == hash && !k.received.contains(&from))
+            .last();
+        if let Some(k) = same {
+            k.received.push(from);
+            let before = k.entry.slots.len();
+            k.entry.slots.extend(slots);
+            if k.entry.slots.len() == before {
+                return false;
+            }
+            self.changes += 1;
+            k.change = self.changes;
+            return true;
+        }
         if self.lines.len() == CHAT_LINES {
             self.lines.pop_front();
         }
-        self.lines.push_back(ChatEntry {
-            id: self.next_id,
-            time,
-            line,
+        self.changes += 1;
+        self.lines.push_back(Kept {
+            entry: ChatEntry {
+                id: self.next_id,
+                time: now,
+                line,
+                slots,
+            },
+            hash,
+            received: vec![from],
+            change: self.changes,
         });
         self.next_id += 1;
+        true
+    }
+
+    /// The entries added or changed since [`Self::changes`] was `change`, oldest first; all for 0.
+    pub fn since(&self, change: u64) -> Vec<ChatEntry> {
+        let new = self.lines.iter().filter(|k| k.change > change);
+        new.map(|k| k.entry.clone()).collect()
     }
 }
 
-/// What the room's text connection (full slots only) needs on top of its config.
+/// What a connection that receives text (your slots, all full) needs on top of its config.
 #[derive(Debug)]
 pub struct TextLink {
     /// The user's slot numbers, for `mine` marks.
     pub mine: BTreeSet<i64>,
-    /// Every chat line is pushed here.
+    /// Your slots' names: the chat slot, then the others in the room's order.
+    pub order: Arc<[String]>,
+    /// The room's chat, shared by these connections.
     pub chat: watch::Sender<ChatBuffer>,
+}
+
+impl TextLink {
+    /// Whether lines sent to everyone are taken from your slot `name`'s connection: the first
+    /// connected one of `order`. One that connected less than [`MERGE_MS`] ago doesn't silence those
+    /// after it yet: they may still be reading lines sent before it was there, and what both get is
+    /// merged.
+    // ponytail: lines sent between a connection's loss and its noticing are lost, as with one
+    // connection; keep the dropped lines of the others for a while if that matters.
+    fn listens(&self, map: &BTreeMap<String, SlotStatus>, name: &str, now: u64) -> bool {
+        let silences = |n: &String| {
+            map.get(n).is_some_and(|s| {
+                s.state == ConnState::Connected && now.saturating_sub(s.connected_at) >= MERGE_MS
+            })
+        };
+        !(self.order.iter().take_while(|n| *n != name)).any(silences)
+    }
 }
 
 /// A packet to send, with the epoch of the connection it is for ([`SlotStatus::epoch`]).
@@ -200,7 +290,7 @@ pub struct SlotConfig {
     /// Hosted rooms: `InvalidSlot` may be another room on a reused port, so it is retried with
     /// backoff (the port refresh can fix it) instead of being terminal.
     pub retry_invalid_slot: bool,
-    /// Some: the text connection (no `NoText`). Full slots only.
+    /// Some: receives text (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
     /// Packets to send (`Say`); those for another connection are dropped. Full slots only.
     pub outbound: Option<mpsc::UnboundedReceiver<Outgoing>>,
@@ -285,13 +375,9 @@ async fn run_slot(
         Session::status_only(&cfg.name, &cfg.password, &uuid)
     }
     .expect_seed(&cfg.seed_name);
-    let chat = match cfg.text {
-        Some(t) => {
-            session = session.with_text(t.mine);
-            Some(t.chat)
-        }
-        None => None,
-    };
+    if let Some(t) = &cfg.text {
+        session = session.with_text(t.mine.clone());
+    }
     // Status-only connections send nothing after Connect and have no logic.
     let mut outbound = cfg.outbound.filter(|_| cfg.full);
     let mut logic = cfg.logic.filter(|_| cfg.full);
@@ -333,9 +419,17 @@ async fn run_slot(
                     permit = None;
                 }
                 let now = now_ms();
-                for ev in events {
-                    if let (HandlerEvent::Print(line), Some(chat)) = (ev, &chat) {
-                        chat.send_modify(|c| c.push(line.clone(), now));
+                if let (Some(text), Some(slot)) = (&cfg.text, s.slot()) {
+                    let listens = text.listens(&shared.lock().unwrap(), &cfg.name, now);
+                    for ev in events {
+                        if let HandlerEvent::Print { raw, line } = ev
+                            && (listens || print::is_own(raw, slot))
+                        {
+                            let slots = print::concerned(raw, slot, &text.mine);
+                            (text.chat).send_if_modified(|c| {
+                                c.push(raw, line.clone(), slots, slot.slot, now)
+                            });
+                        }
                     }
                 }
                 if let Some(l) = &mut logic {
@@ -474,6 +568,7 @@ impl Tracker {
                 self.connected_at = Some(Instant::now());
                 status.state = ConnState::Connected;
                 status.failures = 0;
+                status.connected_at = now;
                 // `Connected` replays every item from index 0.
                 status.items = Arc::default();
                 status.names = s.names(&slot.game);
@@ -507,7 +602,7 @@ impl Tracker {
                 }
                 return;
             }
-            HandlerEvent::Print(line) => {
+            HandlerEvent::Print { line, .. } => {
                 let sender = line
                     .item_send
                     .and_then(|(from, _)| slot.slot_info.get(&from));
@@ -1259,13 +1354,13 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn text_slot_keeps_newest_chat_lines_and_last_sent_across_a_reconnect() {
-        // Connection 0: 300 lines, then Bob (2) sends to Alice (1), then the socket drops.
-        // Connection 1: 300 more lines, then Alice finds her own item.
+        // Connection 0: 1200 lines, then Bob (2) sends to Alice (1), then the socket drops.
+        // Connection 1: 1200 more lines, then Alice finds her own item.
         let (addr, seen) = mock(|conn, p| match p["cmd"].as_str().unwrap() {
             "GetDataPackage" => Some(vec![data_package()]),
             "Connect" => {
                 let mut v = vec![connected(1)];
-                v.extend((0..300).map(|n| chat_line(conn * 300 + n)));
+                v.extend((0..1200).map(|n| chat_line(conn * 1200 + n)));
                 v.push(if conn == 0 {
                     item_send(2, 1)
                 } else {
@@ -1283,6 +1378,7 @@ pub(crate) mod tests {
         let mut cfg = cfg(&addr, "Alice", true);
         cfg.text = Some(TextLink {
             mine: BTreeSet::from([1]),
+            order: ["Alice".to_owned()].into(),
             chat,
         });
         let task = tokio::spawn(run_slot(
@@ -1297,13 +1393,14 @@ pub(crate) mod tests {
         let bob = shared.lock().unwrap()["Bob"].clone();
         assert!(bob.last_sent.is_some_and(|t| t <= alice.last_sent.unwrap()));
         let buf = chat_rx.borrow().clone();
-        assert_eq!(buf.next_id, 602);
-        assert_eq!(buf.lines.len(), CHAT_LINES);
-        let ids: Vec<u64> = buf.lines.iter().map(|e| e.id).collect();
-        assert_eq!(ids, (102..602).collect::<Vec<_>>());
-        assert_eq!(buf.lines[0].line.parts[0].text, "Bob: 102");
-        assert_eq!(buf.lines[499].line.item_send, Some((1, 1)));
-        assert!(buf.lines.iter().all(|e| e.time > 0));
+        assert_eq!(buf.next_id, 2402);
+        let lines = buf.since(0);
+        let ids: Vec<u64> = lines.iter().map(|e| e.id).collect();
+        assert_eq!(ids, (402..2402).collect::<Vec<_>>());
+        assert_eq!(ids.len(), CHAT_LINES);
+        assert_eq!(lines[0].line.parts[0].text, "Bob: 402");
+        assert_eq!(lines[CHAT_LINES - 1].line.item_send, Some((1, 1)));
+        assert!(lines.iter().all(|e| e.time > 0));
         // Both connections were text connections.
         let tags: Vec<Value> = seen
             .lock()
@@ -1314,6 +1411,95 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(tags, [json!(["Tracker"]), json!(["Tracker"])]);
         task.abort();
+    }
+
+    /// Pushes `text` as received by slot `from`, which it is about.
+    fn push(c: &mut ChatBuffer, text: &str, from: i64, now: u64) -> bool {
+        let raw: PrintJson = serde_json::from_value(json!({"data": [{"text": text}]})).unwrap();
+        let line = ChatLine {
+            kind: String::new(),
+            parts: vec![],
+            item_send: None,
+        };
+        c.push(&raw, line, [format!("P{from}")].into(), from, now)
+    }
+
+    fn about(entries: &[ChatEntry]) -> Vec<(u64, String)> {
+        let slots = |e: &ChatEntry| e.slots.iter().cloned().collect::<Vec<_>>().join(",");
+        entries.iter().map(|e| (e.id, slots(e))).collect()
+    }
+
+    #[test]
+    fn equal_lines_of_several_slots_are_one_entry_for_a_while() {
+        let mut c = ChatBuffer::default();
+        // Twice on slot 1 is two lines, on slot 2 as well.
+        for (from, now) in [(1, 1000), (1, 1001), (2, 1002), (2, 1003)] {
+            assert!(push(&mut c, "a", from, now));
+        }
+        let both = |id| (id, "P1,P2".to_owned());
+        assert_eq!(about(&c.since(0)), [both(0), both(1)]);
+        // Another line, then the same one just in time and too late.
+        push(&mut c, "b", 3, 1004);
+        push(&mut c, "a", 3, 2999);
+        push(&mut c, "a", 4, 3001);
+        assert_eq!(
+            about(&c.since(0)),
+            [
+                (0, "P1,P2,P3".to_owned()),
+                both(1),
+                (2, "P3".to_owned()),
+                (3, "P4".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_changed_after_it_was_sent_is_sent_again() {
+        let mut c = ChatBuffer::default();
+        push(&mut c, "a", 1, 0);
+        push(&mut c, "b", 1, 0);
+        let sent = c.changes;
+        assert!(c.since(sent).is_empty());
+        push(&mut c, "a", 2, 1);
+        assert_eq!(about(&c.since(sent)), [(0, "P1,P2".to_owned())]);
+        // A copy that says nothing new isn't.
+        let sent = c.changes;
+        let raw = serde_json::from_value(json!({"data": [{"text": "b"}]})).unwrap();
+        let line = c.since(0)[1].line.clone();
+        assert!(!c.push(&raw, line, BTreeSet::new(), 3, 1));
+        assert!(c.since(sent).is_empty());
+    }
+
+    #[test]
+    fn lines_to_everyone_come_from_the_first_connected_slot() {
+        let link = TextLink {
+            mine: BTreeSet::new(),
+            order: ["P3", "P1", "P2"].map(str::to_owned).into(),
+            chat: watch::channel(ChatBuffer::default()).0,
+        };
+        let now = 10_000;
+        // Who listens, with these slots connected for this long.
+        let listening = |connected: &[(&str, u64)]| -> String {
+            let mut map = shared(&["P1", "P2", "P3"]).lock().unwrap().clone();
+            for (n, ms) in connected {
+                let st = map.get_mut(*n).unwrap();
+                (st.state, st.connected_at) = (ConnState::Connected, now - ms);
+            }
+            let names = connected.iter().map(|(n, _)| *n);
+            (names
+                .filter(|n| link.listens(&map, n, now))
+                .collect::<Vec<_>>())
+            .join(",")
+        };
+        assert_eq!(listening(&[("P1", 9000), ("P2", 9000), ("P3", 9000)]), "P3");
+        assert_eq!(listening(&[("P1", 9000), ("P2", 9000)]), "P1");
+        assert_eq!(listening(&[("P2", 9000)]), "P2");
+        // P3 is just back: P1 goes on for a while, P2 stays silent.
+        assert_eq!(
+            listening(&[("P1", 9000), ("P2", 9000), ("P3", 1999)]),
+            "P1,P3"
+        );
+        assert_eq!(listening(&[("P1", 9000), ("P2", 9000), ("P3", 2000)]), "P3");
     }
 
     #[test]
