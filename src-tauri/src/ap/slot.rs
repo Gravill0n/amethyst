@@ -421,9 +421,14 @@ async fn run_slot(
                 let now = now_ms();
                 if let (Some(text), Some(slot)) = (&cfg.text, s.slot()) {
                     let listens = text.listens(&shared.lock().unwrap(), &cfg.name, now);
+                    let takes = |raw: &PrintJson| match raw.kind.as_deref() {
+                        // Each connection is greeted when it joins: the chat slot's is enough.
+                        Some("Tutorial") => text.order.first() == Some(&cfg.name),
+                        _ => listens || print::is_own(raw, slot),
+                    };
                     for ev in events {
                         if let HandlerEvent::Print { raw, line } = ev
-                            && (listens || print::is_own(raw, slot))
+                            && takes(raw)
                         {
                             let slots = print::concerned(raw, slot, &text.mine);
                             (text.chat).send_if_modified(|c| {
@@ -1414,7 +1419,7 @@ pub(crate) mod tests {
     }
 
     /// Pushes `text` as received by slot `from`, which it is about.
-    fn push(c: &mut ChatBuffer, text: &str, from: i64, now: u64) -> bool {
+    pub(crate) fn push(c: &mut ChatBuffer, text: &str, from: i64, now: u64) -> bool {
         let raw: PrintJson = serde_json::from_value(json!({"data": [{"text": text}]})).unwrap();
         let line = ChatLine {
             kind: String::new(),
@@ -1424,7 +1429,8 @@ pub(crate) mod tests {
         c.push(&raw, line, [format!("P{from}")].into(), from, now)
     }
 
-    fn about(entries: &[ChatEntry]) -> Vec<(u64, String)> {
+    /// Each entry's id and slots.
+    pub(crate) fn about(entries: &[ChatEntry]) -> Vec<(u64, String)> {
         let slots = |e: &ChatEntry| e.slots.iter().cloned().collect::<Vec<_>>().join(",");
         entries.iter().map(|e| (e.id, slots(e))).collect()
     }

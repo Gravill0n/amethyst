@@ -672,9 +672,9 @@ impl RoomRunner {
 
     /// Sends `!hint <name>` (or `!hint_location <name>`) on your slot `slot`'s own connection.
     /// The server answers in the chat, which whoever asked from the hints page may not be reading, so
-    /// what it would only explain there is refused here: the name must be exactly one of the slot's game's item (or
-    /// location) names and the slot must afford the hint. Success shows as a new hint in the
-    /// slot's [`SlotStatus::hints`].
+    /// what it would only explain there is refused here: the name must be exactly one of the slot's
+    /// game's item (or location) names and the slot must afford the hint. Success shows as a new hint
+    /// in the slot's [`SlotStatus::hints`].
     pub fn request_hint(&self, slot: &str, req: &HintRequest) -> Result<(), HintError> {
         if !self.outbound.contains_key(slot) {
             return Err(HintError::UnknownSlot);
@@ -2233,6 +2233,7 @@ pub(crate) mod tests {
 
         // To everyone: the chat slot's copy. To one that just joined: not if it isn't that one.
         push(&stats, &mine, &line("Join", "P5 joined"));
+        push(&stats, &["P3"], &line("", "Warning: no compression"));
         push(
             &stats,
             &["P3"],
@@ -2321,6 +2322,34 @@ pub(crate) mod tests {
         let mut all = texts(&both).await;
         all.sort();
         assert_eq!(all, ["0", "1", "2", "3"]);
+    }
+
+    #[tokio::test]
+    async fn the_greeting_comes_from_the_chat_slot_only() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let both = ["P1", "P2"];
+        let runner = RoomRunner::start(
+            &room(&addr, &both),
+            "",
+            &cache_dir("greeting"),
+            Default::default(),
+        );
+        long_connected(&runner, &both).await;
+        let set_p1 = |state| runner.shared.lock().unwrap().get_mut("P1").unwrap().state = state;
+        let greeting = line("Tutorial", "Now that you are connected");
+
+        // P2 is back first, and listens.
+        set_p1(ConnState::Connecting);
+        push(&stats, &["P2"], &greeting);
+        push(&stats, &["P2"], &line("Countdown", "3"));
+        let chat = chat_of(&runner, &stats, &["P2"]).await;
+        assert_eq!(chat, [("3".to_owned(), json!([]))]);
+
+        set_p1(ConnState::Connected);
+        push(&stats, &["P1"], &greeting);
+        let chat = chat_of(&runner, &stats, &both).await;
+        let once = ("Now that you are connected".to_owned(), json!([]));
+        assert_eq!(chat[1..], [once]);
     }
 
     /// Of more slots than handshakes at a time, the chat slot is not among the late ones.

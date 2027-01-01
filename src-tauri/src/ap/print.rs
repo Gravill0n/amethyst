@@ -57,9 +57,11 @@ pub fn render(
         slot.and_then(|s| roster.slot_info.get(&s))
             .map_or("", |s| s.game.as_str())
     };
+    let mut left = MAX_LINE_CHARS;
     let parts = p
         .data
         .iter()
+        .take(MAX_PARTS)
         .map(|part| {
             let text = part.text.clone().unwrap_or_default();
             let id = text.parse::<i64>().ok();
@@ -94,9 +96,11 @@ pub fn render(
                 // `text`, `color` and types newer than us: plain text.
                 _ => (ChatPartKind::Text, text, None, false),
             };
+            let text = truncate(text, left.min(MAX_PART_CHARS));
+            left -= text.chars().count();
             ChatPart {
                 kind,
-                text: truncate(text),
+                text,
                 flags,
                 mine,
             }
@@ -107,7 +111,7 @@ pub fn render(
         _ => None,
     };
     ChatLine {
-        kind: p.kind.clone().unwrap_or_default(),
+        kind: truncate(p.kind.clone().unwrap_or_default(), MAX_PART_CHARS),
         parts,
         item_send,
     }
@@ -151,8 +155,13 @@ pub fn concerned(p: &PrintJson, roster: &SlotState, mine: &BTreeSet<i64>) -> BTr
 /// Longest chat part text kept, in chars.
 const MAX_PART_CHARS: usize = 1000;
 
-fn truncate(mut text: String) -> String {
-    if let Some((i, _)) = text.char_indices().nth(MAX_PART_CHARS) {
+/// Most parts kept of a line, and most chars of them all. The server's own lines have up to about 15
+/// parts, and its long answers (`!missing`) come as one `PrintJSON` per line.
+const MAX_PARTS: usize = 200;
+const MAX_LINE_CHARS: usize = 10_000;
+
+fn truncate(mut text: String, max: usize) -> String {
+    if let Some((i, _)) = text.char_indices().nth(max) {
         text.truncate(i);
     }
     text
@@ -394,5 +403,22 @@ mod tests {
         assert_eq!(l.parts[0].text, "é".repeat(1000));
         assert_eq!(l.parts[1].text.len(), 1000);
         assert_eq!(l.parts[2].text, "short");
+    }
+
+    #[test]
+    fn an_oversized_line_is_cut() {
+        let line = |parts: Vec<Value>| {
+            let p = print(json!({"type": "k".repeat(5000), "data": parts}));
+            render(&p, &names(), &roster(), &BTreeSet::new())
+        };
+        let many = line(vec![json!({"text": "é"}); 100_000]);
+        assert_eq!(many.kind.len(), 1000);
+        assert_eq!(many.parts.len(), 200);
+        assert!(many.parts.iter().all(|p| p.text == "é"));
+
+        let long = line(vec![json!({"text": "é".repeat(900)}); 200]);
+        let sizes: Vec<_> = long.parts.iter().map(|p| p.text.chars().count()).collect();
+        assert_eq!(sizes[..12], [vec![900; 11], vec![100]].concat());
+        assert_eq!(sizes.iter().sum::<usize>(), 10_000);
     }
 }
