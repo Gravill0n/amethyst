@@ -15,6 +15,7 @@ const row = (name: string, game: string, mine: boolean): SlotRow => ({
 	logic: null,
 	hint_points: null,
 	hint_cost: null,
+	lock: null,
 	stuck: false,
 	revision: 0,
 });

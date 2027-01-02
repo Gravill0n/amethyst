@@ -17,8 +17,8 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, HintRow, ItemCount, Outgoing, Shared, SlotConfig, SlotStatus,
-    TextLink, hint_cost, jittered, now_ms, spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, HintRow, ItemCount, Outgoing, SLOTLOCK, Shared, SlotConfig,
+    SlotStatus, TextLink, hint_cost, jittered, now_ms, spawn_slot, unlock_item,
 };
 use crate::helper::{Helper, Report, Why, YamlAnswer};
 use crate::logic::{LogicHandle, LogicId, Source};
@@ -166,15 +166,26 @@ pub struct SlotRow {
     pub last_sent: Option<u64>,
     /// The newest item your slot received; null before any, and for the others' slots.
     pub last_item: Option<ItemCount>,
-    /// Your slots' logic; null for the others'.
+    /// Your slots' logic; null for the others', and for a [`SLOTLOCK`] slot, which has none.
     pub logic: Option<SlotLogic>,
+    /// Null unless one of your slots locks it.
+    pub lock: Option<Lock>,
     /// Your slots' hint points and what one hint costs; null for the others'.
     pub hint_points: Option<i64>,
     pub hint_cost: Option<i64>,
-    /// See [`is_stuck`].
+    /// See [`is_stuck`]. A locked slot is not.
     pub stuck: bool,
     /// See [`SlotStatus::revision`].
     pub revision: u64,
+}
+
+/// What locks a slot: it is not to be played before your [`SLOTLOCK`] slot `by` has its
+/// [`unlock_item`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct Lock {
+    pub by: String,
+    /// Whether it has.
+    pub open: bool,
 }
 
 /// `ClientStatus` GOAL: the slot reached its goal. The server never undoes it.
@@ -221,6 +232,9 @@ pub struct CaughtUp {
     pub checked: usize,
     /// See [`is_stuck`].
     pub stuck: bool,
+    /// Whether another of your slots locks it (see [`Lock`]): then nothing is in logic, and it is
+    /// not stuck.
+    pub locked: bool,
     /// Whether the slot's goal is in logic.
     pub goal: bool,
     /// What gave the logic.
@@ -725,18 +739,22 @@ impl RoomRunner {
 
     pub fn snapshot(&self) -> Overview {
         let map = self.shared.lock().unwrap();
+        let mut locks = self.locks(&map);
         let mut hints: Vec<HintRow> = Vec::new();
         let slots: Vec<SlotRow> = self
             .slots
             .iter()
             .map(|(s, mine)| {
                 let st = map.get(&s.name).cloned().unwrap_or_default();
-                let logic = mine.then(|| slot_logic(&st));
+                let logic = (*mine && s.game != SLOTLOCK).then(|| slot_logic(&st));
+                let lock = locks.remove(&s.name);
                 if *mine {
                     hints.extend(st.hints.iter().cloned());
                 }
                 SlotRow {
-                    stuck: is_stuck(logic.as_ref(), st.goal_status, st.checked, st.total),
+                    stuck: lock.as_ref().is_none_or(|l| l.open)
+                        && is_stuck(logic.as_ref(), st.goal_status, st.checked, st.total),
+                    lock,
                     hint_points: mine.then_some(st.hint_points),
                     hint_cost: mine.then(|| hint_cost(st.hint_cost_pct, st.total)),
                     name: s.name.clone(),
@@ -786,10 +804,20 @@ impl RoomRunner {
     /// Every slot of the room, for `notify::Notifier`.
     pub fn views(&self) -> Vec<SlotView> {
         let map = self.shared.lock().unwrap();
+        let locks = self.locks(&map);
+        // Until your SlotLock slot says what it locks, a locked slot would look open.
+        let locks_unknown = self.slots.iter().any(|(s, mine)| {
+            *mine
+                && s.game == SLOTLOCK
+                && map.get(&s.name).is_none_or(|st| {
+                    st.locks.is_none() && !matches!(st.state, ConnState::Refused(_))
+                })
+        });
         self.slots
             .iter()
             .map(|(s, mine)| {
                 let st = map.get(&s.name);
+                let locked = locks.get(&s.name).is_some_and(|l| !l.open);
                 SlotView {
                     name: s.name.clone(),
                     game: s.game.clone(),
@@ -803,12 +831,40 @@ impl RoomRunner {
                         .filter(|_| *mine)
                         .map(|st| st.names.clone())
                         .unwrap_or_default(),
-                    logic: st
-                        .filter(|_| *mine)
-                        .map_or(LogicView::Unavailable, logic_view),
+                    logic: match st.filter(|_| *mine && s.game != SLOTLOCK).map(logic_view) {
+                        None => LogicView::Unavailable,
+                        Some(LogicView::CaughtUp(_)) if locks_unknown => LogicView::Behind,
+                        Some(LogicView::CaughtUp(l)) if locked => LogicView::CaughtUp(CaughtUp {
+                            in_logic: BTreeSet::new(),
+                            stuck: false,
+                            locked,
+                            goal: false,
+                            ..l
+                        }),
+                        Some(logic) => logic,
+                    },
                 }
             })
             .collect()
+    }
+
+    /// What your [`SLOTLOCK`] slots lock, by slot. With two of them on one slot, it is open once both
+    /// are.
+    fn locks(&self, map: &BTreeMap<String, SlotStatus>) -> BTreeMap<String, Lock> {
+        let mut locks = BTreeMap::new();
+        for (by, st) in self.slots.iter().filter_map(|(s, mine)| {
+            let st = map.get(&s.name).filter(|_| *mine)?;
+            Some((&s.name, st))
+        }) {
+            for slot in st.locks.iter().flat_map(|l| l.iter()) {
+                let open = st.counts.contains_key(&unlock_item(slot));
+                if !open || !locks.contains_key(slot) {
+                    let by = by.clone();
+                    locks.insert(slot.clone(), Lock { by, open });
+                }
+            }
+        }
+        locks
     }
 
     /// Your slot `slot`'s game's item and location names; None for others' slots.
@@ -862,6 +918,7 @@ fn logic_view(st: &SlotStatus) -> LogicView {
                 items: st.items.clone(),
                 checked: st.checked,
                 stuck: is_stuck(Some(&slot_logic(st)), st.goal_status, st.checked, st.total),
+                locked: false,
                 goal: *goal,
                 id: LogicId::from(&**world),
             })
@@ -1549,6 +1606,7 @@ pub(crate) mod tests {
             items: Arc::new(vec![13, 20]),
             checked: 1,
             stuck: false,
+            locked: false,
             goal: false,
             id: LogicId {
                 archipelago: "0.6.8".into(),
@@ -1739,6 +1797,7 @@ pub(crate) mod tests {
             items: Arc::new(first.into()),
             checked: 2,
             stuck: false,
+            locked: false,
             goal: false,
             id: LogicId {
                 archipelago: "0.6.8".into(),
@@ -2911,6 +2970,81 @@ pub(crate) mod tests {
         }
     }
 
+    /// P1 and P2 are yours. So is P3, which locks P1 and someone else's P4.
+    #[tokio::test]
+    async fn a_locked_slot_is_neither_stuck_nor_in_the_notifications_until_it_opens() {
+        let mut room = room("ws://127.0.0.1:1", &["P1", "P2", "P3"]);
+        room.slots[2].game = SLOTLOCK.into();
+        let runner = RoomRunner::start(&room, "", &cache_dir("locks"), Default::default());
+        runner.stop();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let ready = |in_logic: &[i64]| SlotStatus {
+            state: ConnState::Connected,
+            total: 2,
+            missing: Arc::new([3, 4].into()),
+            logic: Report::Ready {
+                epoch: 0,
+                items: 0,
+                in_logic: Arc::new(in_logic.iter().copied().collect()),
+                goal: true,
+                world: world(&[]),
+            },
+            ..SlotStatus::default()
+        };
+        let set = |name: &str, st: SlotStatus| {
+            runner.shared.lock().unwrap().insert(name.into(), st);
+        };
+        let caught_up = |n: usize| match runner.views().swap_remove(n).logic {
+            LogicView::CaughtUp(l) => Some((l.locked, l.in_logic.len(), l.goal)),
+            _ => None,
+        };
+        set("P1", ready(&[]));
+        set("P2", ready(&[3]));
+        assert_eq!((caught_up(0), caught_up(1)), (None, None), "locks unknown");
+        let refused = ConnState::Refused(vec![]);
+        set(
+            "P3",
+            SlotStatus {
+                state: refused,
+                ..SlotStatus::default()
+            },
+        );
+        assert_eq!(caught_up(1), Some((false, 1, true)), "never to be known");
+
+        let mut keeper = ready(&[]);
+        keeper.locks = Some(Arc::new(["P1".into(), "P4".into()].into()));
+        set("P3", keeper.clone());
+        let lock = |open| {
+            Some(Lock {
+                by: "P3".into(),
+                open,
+            })
+        };
+        let rows = runner.snapshot().slots;
+        let locks: Vec<_> = rows.iter().map(|r| r.lock.clone()).collect();
+        assert_eq!(locks, [lock(false), None, None, lock(false), None]);
+        assert!(!rows[0].stuck);
+        assert!(!rows[2].stuck && rows[2].logic.is_none(), "it has no logic");
+        assert_eq!(caught_up(0), Some((true, 0, false)));
+        assert_eq!(caught_up(1), Some((false, 1, true)));
+        assert_eq!(runner.views()[2].logic, LogicView::Unavailable);
+
+        let item = ItemCount {
+            name: "Unlock P1".into(),
+            count: 1,
+            index: 0,
+            sender: None,
+            flags: 1,
+            time: None,
+        };
+        keeper.counts = Arc::new([(item.name.clone(), item)].into());
+        set("P3", keeper);
+        let rows = runner.snapshot().slots;
+        assert_eq!((&rows[0].lock, &rows[3].lock), (&lock(true), &lock(false)));
+        assert!(rows[0].stuck);
+        assert_eq!(caught_up(0), Some((false, 0, true)));
+    }
+
     fn hint_row(receiving: &str, finding: &str, item: &str, found: bool) -> HintRow {
         HintRow {
             receiving: receiving.into(),
@@ -3017,6 +3151,10 @@ pub(crate) mod tests {
                 in_logic: 4,
                 goal: true,
             }),
+            lock: Some(Lock {
+                by: "L".into(),
+                open: false,
+            }),
             hint_points: Some(12),
             hint_cost: Some(5),
             stuck: false,
@@ -3050,6 +3188,7 @@ pub(crate) mod tests {
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
                 "last_item": {"name": "Potion", "count": 2, "index": 4, "sender": "P2", "flags": 1, "time": 8},
                 "logic": {"kind": "Ready", "detail": {"in_logic": 4, "goal": true}},
+                "lock": {"by": "L", "open": false},
                 "hint_points": 12, "hint_cost": 5, "stuck": false, "revision": 6}],
                 "hints": [{"receiving": "P1", "finding": "P2", "item": "Hookshot",
                 "location": "P2's spot", "entrance": "Misery Mire", "found": false, "status": 30,
@@ -3137,12 +3276,13 @@ pub(crate) mod tests {
         let other = SlotRow {
             last_item: None,
             logic: None,
+            lock: None,
             hint_points: None,
             hint_cost: None,
             ..o.slots[0].clone()
         };
         let v = serde_json::to_value(&other).unwrap();
-        for key in ["last_item", "logic", "hint_points", "hint_cost"] {
+        for key in ["last_item", "logic", "lock", "hint_points", "hint_cost"] {
             assert_eq!(v[key], Value::Null, "{key}");
         }
         assert_eq!(
@@ -3186,6 +3326,49 @@ pub(crate) mod tests {
                 .unwrap(),
             hint(HintKind::Location, "Cave")
         );
+    }
+
+    /// By hand, against a local AP server only (never a live room), with a SlotLock slot that locks at
+    /// least two others: `AMETHYST_LOCAL_SERVER=127.0.0.1:38281 AMETHYST_LOCAL_SLOT=<the SlotLock slot>
+    /// cargo test --lib room::tests::local_slotlock -- --ignored --nocapture`. Prints what is locked,
+    /// then waits for `/send <the SlotLock slot> Unlock <first>` and `/hint <the SlotLock slot> Unlock
+    /// <second>` in the server's console.
+    #[tokio::test(flavor = "multi_thread")]
+    #[ignore]
+    async fn local_slotlock() {
+        let server = std::env::var("AMETHYST_LOCAL_SERVER").expect("set AMETHYST_LOCAL_SERVER");
+        assert!(server.starts_with("127.0.0.1:") || server.starts_with("localhost:"));
+        let keeper = std::env::var("AMETHYST_LOCAL_SLOT").expect("set AMETHYST_LOCAL_SLOT");
+        let p = probe(&server, "", &keeper).await.unwrap();
+        let room = Room {
+            known_slot: keeper.clone(),
+            seed_name: p.seed_name,
+            my_slots: p.slots.iter().map(|s| s.name.clone()).collect(),
+            slots: p.slots,
+            team: p.team,
+            ..room(&server, &[])
+        };
+        let runner = RoomRunner::start(&room, "", &cache_dir("local-lock"), Default::default());
+        let locked = || -> Vec<String> {
+            let rows = runner.snapshot().slots.into_iter();
+            rows.filter(|r| r.lock.as_ref().is_some_and(|l| !l.open && l.by == keeper))
+                .map(|r| r.name)
+                .collect()
+        };
+        wait_until("locks", || locked().len() >= 2).await;
+        let before = locked();
+        println!("locked: {before:?}");
+        let start = Instant::now();
+        let hinted = || {
+            let hints = runner.snapshot().hints;
+            (hints.iter()).any(|h| h.receiving == keeper && h.item == unlock_item(&before[1]))
+        };
+        while locked() != before[1..] || !hinted() {
+            assert!(start.elapsed() < Duration::from_secs(60), "{:?}", locked());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        println!("locked: {:?}, the first hinted", locked());
+        runner.stop();
     }
 
     /// By hand, against a local AP server only (never a live room): `AMETHYST_LOCAL_SERVER=127.0.0.1:38281

@@ -1,5 +1,5 @@
 import { getRouteApi, useRouter } from "@tanstack/react-router";
-import { Bell, BellOff, Lightbulb } from "lucide-react";
+import { Bell, BellOff, Lightbulb, Lock } from "lucide-react";
 import {
 	type ReactNode,
 	useCallback,
@@ -15,11 +15,12 @@ import {
 	setSlotMuted,
 } from "../ipc.ts";
 import { loadOverview, useOverview } from "../live.ts";
+import { isLocked, isSlotLock, keptBy } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader, ProgressBar } from "../ui.tsx";
 import { hintTables } from "./hints.tsx";
 import { ANYTHING, type Asked, RequestHintDialog } from "./request-hint.tsx";
-import { NotConnected, Trouble, useNow } from "./room.tsx";
+import { NotConnected, Trouble, Unlock, useNow } from "./room.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
 import {
 	SlotChecks,
@@ -30,6 +31,7 @@ import {
 } from "./slot-checks.tsx";
 import { SlotHints } from "./slot-hints.tsx";
 import { SlotItems } from "./slot-items.tsx";
+import { SlotLocks } from "./slot-locks.tsx";
 import { Logic } from "./slot-logic.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
@@ -100,11 +102,11 @@ function Connection({ state }: { state: ConnState }) {
 }
 
 /** The slot's checks in numbers: the bar and its legend. */
-function Progress({ slot }: { slot: SlotDetail }) {
+function Progress({ slot, locked }: { slot: SlotDetail; locked: boolean }) {
 	const done = slot.done.length;
 	const left = slot.missing.length;
 	const inLogic =
-		slot.logic.kind === "Ready" ? slot.logic.detail.in_logic : null;
+		slot.logic.kind === "Ready" && !locked ? slot.logic.detail.in_logic : null;
 	const legend: [number, string, string][] =
 		inLogic === null
 			? [
@@ -151,6 +153,8 @@ const TAB: Record<Tab, () => string> = {
 /** The page's sections, each with how many it has. */
 function Tabs(props: {
 	tab: Tab;
+	/** What the checks' tab is called. */
+	checks: string;
 	counts: Record<Tab, number | null>;
 	onChange: (tab: Tab) => void;
 }) {
@@ -167,7 +171,7 @@ function Tabs(props: {
 					onClick={() => props.onChange(tab)}
 					className="-mb-px flex min-h-11 items-center gap-2 rounded-t border-b-3 border-transparent px-4 text-[17px] text-dim -outline-offset-2 hover:bg-raised/40 hover:text-ink aria-[current]:border-accent aria-[current]:text-ink"
 				>
-					{TAB[tab]()}{" "}
+					{tab === "checks" ? props.checks : TAB[tab]()}{" "}
 					{props.counts[tab] !== null && (
 						<span className="text-sm text-dim tabular-nums">
 							{props.counts[tab]}
@@ -286,6 +290,8 @@ export function SlotPage() {
 		s.done.length + s.missing.length === 0 &&
 		!(row?.state.kind === "Connected" && row.total === 0);
 	const hints = hintTables(overview.hints, [s.name], {});
+	const locked = row && isLocked(row);
+	const keeper = isSlotLock(s.game);
 	return (
 		<main className={page}>
 			<PageHeader
@@ -309,21 +315,50 @@ export function SlotPage() {
 				</Mute>
 			</PageHeader>
 
-			<div className="flex flex-wrap items-center gap-x-6 gap-y-3.5">
-				{!unknown && <Progress slot={s} />}
-				<Logic key={s.name} slot={s} unknown={unknown} hold={hold} />
-			</div>
+			{locked && (
+				<div className="flex items-start gap-3 rounded-[10px] border border-line bg-panel px-4 py-3.5">
+					<Lock aria-hidden size={20} className="mt-0.5 shrink-0 text-accent" />
+					<div className="min-w-0 wrap-anywhere">
+						<p>
+							<strong>{m.lock_locked()}.</strong>{" "}
+							<Unlock o={overview} s={row} />
+						</p>
+						{s.logic.kind === "Ready" && (
+							<p className="text-dim">{m.lock_checks()}</p>
+						)}
+					</div>
+				</div>
+			)}
+			{!keeper && (
+				<div className="flex flex-wrap items-center gap-x-6 gap-y-3.5">
+					{!unknown && <Progress slot={s} locked={!!locked} />}
+					{/* It would say that the goal is in logic. */}
+					{!(locked && s.logic.kind === "Ready") && (
+						<Logic key={s.name} slot={s} unknown={unknown} hold={hold} />
+					)}
+				</div>
+			)}
 
 			<Tabs
 				tab={tab}
+				checks={keeper ? m.lock_games() : TAB.checks()}
 				counts={{
-					checks: unknown ? null : s.missing.length + s.done.length,
+					checks: unknown
+						? null
+						: keeper
+							? keptBy(overview, s.name).length
+							: s.missing.length + s.done.length,
 					items: unknown ? null : s.items.reduce((n, it) => n + it.count, 0),
 					hints: hints.need.length + hints.others.length,
 				}}
 				onChange={(t) => show({ tab: t === "checks" ? undefined : t })}
 			/>
-			{tab === "checks" && (
+			{tab === "checks" && keeper && (
+				<section aria-label={m.lock_games()} className="space-y-3">
+					<SlotLocks slot={s} unknown={unknown} overview={overview} />
+				</section>
+			)}
+			{tab === "checks" && !keeper && (
 				<SlotChecks
 					key={s.name}
 					slot={s}

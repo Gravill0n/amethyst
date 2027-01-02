@@ -23,7 +23,7 @@ import {
 } from "../ipc.ts";
 import { fold } from "../jump.ts";
 import { loadOverview, useOverview } from "../live.ts";
-import { WHY_TEXT } from "../overview.ts";
+import { isSlotLock, WHY_TEXT } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { Crystal } from "../shell/Sidebar.tsx";
 import { BANNER, head, small, Table, Trouble, useNow } from "./room.tsx";
@@ -352,7 +352,10 @@ function AddedRoom({ id, games }: Added) {
 						? m.not_connected_heading()
 						: waiting
 							? m.setup_logic_wait()
-							: m.setup_logic_done({ ready, total: games.length })}
+							: m.setup_logic_done({
+									ready,
+									total: games.filter((g) => !isSlotLock(g.game)).length,
+								})}
 				</p>
 			</div>
 			<div className="max-w-215 space-y-4">
@@ -447,7 +450,10 @@ function GameLogic({ slot, row }: { slot: ProbeSlot; row?: SlotRow }) {
 			className="flex flex-wrap items-center gap-x-3 gap-y-1 py-1 outline-none"
 		>
 			{!row || !logic ? (
-				<span className="text-dim">{m.sidebar_not_connected()}</span>
+				<span className="text-dim">
+					{/* A SlotLock slot needs none. */}
+					{row ? "—" : m.sidebar_not_connected()}
+				</span>
 			) : logic.kind === "Ready" ? (
 				<span className="text-ok">{m.setup_logic_ready()}</span>
 			) : none ? (

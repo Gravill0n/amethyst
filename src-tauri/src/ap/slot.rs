@@ -108,6 +108,27 @@ pub struct SlotStatus {
     pub hint_points: i64,
     /// `RoomInfo.hint_cost` (percent), set at each `Connected` (full slots); see [`hint_cost`].
     pub hint_cost_pct: i64,
+    /// For a [`SLOTLOCK`] slot, the names of the slots it locked when the seed was made, set at each
+    /// `Connected` (full slots). None before, and for any other game.
+    pub locks: Option<Arc<BTreeSet<String>>>,
+}
+
+/// The game that locks other slots of its room until it receives their [`unlock_item`]
+/// (github.com/gjgfuj/SlotLock). Nothing enforces it: the server and the logic ignore the locks.
+pub const SLOTLOCK: &str = "SlotLock";
+
+/// What a [`SLOTLOCK`] slot must receive, once, for `slot` to be played.
+pub fn unlock_item(slot: &str) -> String {
+    format!("Unlock {slot}")
+}
+
+/// The slots that `slot_data` says are locked. Only that is read from it: it also says where each
+/// unlock is, which would spoil the game.
+fn locked_slots(slot_data: &serde_json::Value) -> BTreeSet<String> {
+    let names = slot_data["locked_slots"].as_array();
+    (names.into_iter().flatten())
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect()
 }
 
 /// A received item, named, with how many came. The rest is about the last of them.
@@ -608,6 +629,8 @@ impl Tracker {
                 status.items = Arc::default();
                 status.names = s.names(&slot.game);
                 status.hint_cost_pct = s.hint_cost();
+                status.locks =
+                    (slot.game == SLOTLOCK).then(|| Arc::new(locked_slots(&slot.slot_data)));
             }
             HandlerEvent::HintPoints(n) => {
                 status.hint_points = *n;
@@ -1557,6 +1580,24 @@ pub(crate) mod tests {
         ]);
         assert_eq!(map["Bob"].last_sent, Some(3));
         assert_eq!(map["Alice"].last_sent, None);
+    }
+
+    #[test]
+    fn a_slotlock_slot_says_what_it_locks_and_no_other_game_does() {
+        let data =
+            json!({"locked_slots": ["Bob", "Cy"], "item_locations": {"Unlock Bob": [[1, 3]]}});
+        let locks = |game: &str, data: &Value| {
+            let mut c = connected(1);
+            c["slot_data"] = data.clone();
+            c["slot_info"]["1"]["game"] = json!(game);
+            track(&[json!([data_package()]), json!([c])])["Alice"]
+                .locks
+                .clone()
+        };
+        let names = |l: &[&str]| Some(Arc::new(l.iter().map(|n| n.to_string()).collect()));
+        assert_eq!(locks("SlotLock", &data), names(&["Bob", "Cy"]));
+        assert_eq!(locks("SlotLock", &json!({"locked_slots": "?"})), names(&[]));
+        assert_eq!(locks("Pokemon Emerald", &data), None);
     }
 
     fn frame(packets: Value) -> String {

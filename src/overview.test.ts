@@ -1,15 +1,18 @@
 import { expect, test } from "vitest";
-import type { SlotRow } from "./ipc.ts";
+import type { HintRow, Overview, SlotRow } from "./ipc.ts";
 import {
 	filterRows,
 	hintsAvailable,
+	keptBy,
 	loadFilter,
 	loadSort,
 	logicCell,
+	logicOf,
 	type SortKey,
 	saveFilter,
 	saveSort,
 	sortRows,
+	unlockHint,
 } from "./overview.ts";
 
 function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
@@ -26,6 +29,7 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		logic: null,
 		hint_points: null,
 		hint_cost: null,
+		lock: null,
 		stuck: false,
 		revision: 0,
 		...over,
@@ -301,4 +305,29 @@ test("logic sorts by in-logic count, pinned and nulls last", () => {
 		"Zed",
 		"Ash",
 	]);
+});
+
+test("a locked game counts for nothing in logic, and its hint is the one of its unlock", () => {
+	const ready = {
+		kind: "Ready",
+		detail: { in_logic: 3, goal: false },
+	} as const;
+	const game = (name: string, open: boolean) =>
+		row(name, { mine: true, logic: ready, lock: { by: "Keys", open } });
+	const [shut, open] = [game("Ada", false), game("Bo", true)];
+	expect([logicOf(shut), logicOf(open)]).toEqual([null, ready]);
+	expect(filterRows([shut, open], "in_logic")).toEqual([open]);
+	const o = { slots: [shut, open, row("Cy")] } as Overview;
+	expect(names(keptBy(o, "Keys"))).toEqual(["Ada", "Bo"]);
+
+	const hint = (receiving: string, item: string, found = false) =>
+		({ receiving, item, found }) as HintRow;
+	const others = [
+		hint("Keys", "Unlock Bo"),
+		hint("Cy", "Unlock Ada"),
+		hint("Keys", "Unlock Ada", true),
+	];
+	expect(unlockHint(others, shut)).toBeUndefined();
+	const it = hint("Keys", "Unlock Ada");
+	expect(unlockHint([...others, it], shut)).toBe(it);
 });

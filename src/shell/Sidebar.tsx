@@ -1,9 +1,15 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { Lightbulb, List, Settings } from "lucide-react";
-import { useEffect, useId, useRef } from "react";
+import { Lightbulb, List, Lock, Settings } from "lucide-react";
+import { type ReactNode, useEffect, useId, useRef } from "react";
 import type { Overview, SlotLogic, SlotRow } from "../ipc.ts";
 import { useOverview } from "../live.ts";
-import { logicCell, logicOf } from "../overview.ts";
+import {
+	isLocked,
+	isSlotLock,
+	keptBy,
+	logicCell,
+	logicOf,
+} from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { type ShortcutId, useShortcut } from "../shortcuts.ts";
 import { Kbd, ProgressBar, progressText } from "../ui.tsx";
@@ -142,12 +148,7 @@ function Room({ o }: { o: Overview }) {
 					>
 						{mine.map((s, i) => (
 							<li key={s.name}>
-								<Game
-									room={o.room_id}
-									s={s}
-									short={names[i]}
-									keys={`game${i + 1}`}
-								/>
+								<Game o={o} s={s} short={names[i]} keys={`game${i + 1}`} />
 							</li>
 						))}
 					</ul>
@@ -158,21 +159,35 @@ function Room({ o }: { o: Overview }) {
 }
 
 function Game(props: {
-	room: string;
+	o: Overview;
 	s: SlotRow;
 	short: string;
 	keys: ShortcutId;
 }) {
-	const { room, s, keys } = props;
+	const { o, s, keys } = props;
 	const logic = logicOf(s);
 	const ready = logic?.kind === "Ready";
 	const tone = `${ready ? "font-bold" : ""} tabular-nums ${s.stuck ? "text-warn" : ready ? "text-ok" : "text-dim"}`;
-	const state = s.stuck
-		? m.overview_logic_stuck()
-		: logic
-			? logicCell(logic).text
-			: m.sidebar_not_connected();
-	const brief = briefState(logic, state);
+	const kept = isSlotLock(s.game) ? keptBy(o, s.name) : [];
+	const open = kept.filter((g) => !isLocked(g)).length;
+	const state = isLocked(s)
+		? m.lock_locked()
+		: kept.length > 0
+			? m.lock_count({ open, total: kept.length })
+			: s.stuck
+				? m.overview_logic_stuck()
+				: logic
+					? logicCell(logic).text
+					: s.state.kind === "Connected"
+						? "—"
+						: m.sidebar_not_connected();
+	const brief: ReactNode = isLocked(s) ? (
+		<Lock size={15} className="inline" />
+	) : kept.length > 0 ? (
+		`${open}/${kept.length}`
+	) : (
+		briefState(logic, state)
+	);
 	/** The strip's panel gives the count in words, and any state in full. */
 	const full = ready && !s.stuck ? "" : state;
 	const checks = {
@@ -182,7 +197,7 @@ function Game(props: {
 	};
 	const to = {
 		to: "/room/$id/slot/$slot",
-		params: { id: room, slot: s.name },
+		params: { id: o.room_id, slot: s.name },
 	} as const;
 	const navigate = useNavigate();
 	useShortcut(keys, () => navigate(to));

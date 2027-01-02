@@ -27,6 +27,7 @@ import {
 	type UpdateRoomInput,
 	type WebTracker,
 } from "../ipc.ts";
+import { isSlotLock, unlockItem } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 
 const NAMES = [
@@ -218,7 +219,12 @@ const manyMissing = (regions: number) =>
 		}));
 	}).flat();
 /** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
-const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
+const HINT_COST: Record<string, number> = {
+	Gravi_Emerald: 5,
+	Gravi_Zelda: 6,
+	// Only yours with `mockSlotLock`, or `mockMine`, where it has no points.
+	Ash: 5,
+};
 const HINT_POINTS: Record<string, number> = {
 	Gravi_Emerald: 12,
 	Gravi_Zelda: 2,
@@ -254,7 +260,13 @@ const HINT_NAMES: Record<string, HintNames> = {
 			"Sanctuary",
 		],
 	},
+	SlotLock: {
+		items: ["Gravi_Emerald", "Gravi_Zelda", "Misty", "Brock"].map(unlockItem),
+		locations: ["Free Item Gravi_Zelda 1", "Free Item Misty 1"],
+	},
 };
+/** For `mockSlotLock`: Ash's. */
+const LOCKS = ["Gravi_Emerald", "Gravi_Zelda", "Misty", "Brock"];
 const hintRow = (
 	receiving: string,
 	finding: string,
@@ -570,6 +582,8 @@ function seedNotes(n: number, room: string, now: number): RoomNote[] {
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
+ * `mockSlotLock=1`: Ash is yours too and plays SlotLock, with 20 hint points and hints at 5. It locks
+ * LOCKS: Gravi_Emerald and Brock are open, the unlock of Misty is hinted, that of Gravi_Zelda isn't.
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
@@ -623,7 +637,11 @@ export function seedMock(params: URLSearchParams): MockState {
 		...MOCK_TRACKER,
 		room_id: roomId === "none" ? null : roomId,
 	};
-	const mine = NAMES.slice(0, Number(params.get("mockMine")) || 2);
+	const slotLock = params.get("mockSlotLock") === "1";
+	const mine = NAMES.slice(
+		0,
+		Number(params.get("mockMine")) || (slotLock ? 3 : 2),
+	);
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
 		(_, i) => ({
@@ -634,7 +652,9 @@ export function seedMock(params: URLSearchParams): MockState {
 			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
 			my_slots: mine,
-			slots: SLOTS,
+			slots: slotLock
+				? SLOTS.map((x) => (x.name === "Ash" ? { ...x, game: "SlotLock" } : x))
+				: SLOTS,
 			web_tracker: webTracker ? tracker : null,
 			team: 0,
 		}),
@@ -666,7 +686,15 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		received: { ...SEED_ITEMS },
+		received: {
+			...SEED_ITEMS,
+			...(slotLock && {
+				Ash: [
+					received(unlockItem("Brock"), "Gravi_Emerald", 1),
+					received(unlockItem("Gravi_Emerald"), null, 1),
+				],
+			}),
+		},
 		logic,
 		detail: params.get("mockDetail"),
 		retryFails: params.get("mockRetry") === "fail",
@@ -682,8 +710,15 @@ export function seedMock(params: URLSearchParams): MockState {
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
 		hints:
-			params.get("mockHints") === "0" ? [] : SEED_HINTS.map((h) => ({ ...h })),
-		hintPoints: { ...HINT_POINTS },
+			params.get("mockHints") === "0"
+				? []
+				: [
+						...SEED_HINTS.map((h) => ({ ...h })),
+						...(slotLock
+							? [hintRow("Ash", "Link", unlockItem("Misty"), "Sanctuary")]
+							: []),
+					],
+		hintPoints: { ...HINT_POINTS, ...(slotLock && { Ash: 20 }) },
 		setup:
 			SETUPS[
 				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
@@ -917,6 +952,9 @@ export function createMock(
 		const now = Date.now();
 		const chat = chatSlot(room);
 		const unreadable = s.banner === "PasswordUnavailable";
+		const keeper = room.slots.find(
+			(x) => isSlotLock(x.game) && room.my_slots.includes(x.name),
+		);
 		const about = (h: HintRow) =>
 			[h.receiving, h.finding].some(
 				(n) => room.my_slots.includes(n) && !never(room, n),
@@ -940,7 +978,16 @@ export function createMock(
 				const checked =
 					detail?.done.length ?? Math.min(total, i * 7 + s.ticks * (i % 3));
 				const goal_status = goalStatus(i);
-				const logic = detail?.logic ?? null;
+				const logic = isSlotLock(slot.game) ? null : (detail?.logic ?? null);
+				const lock =
+					keeper && LOCKS.includes(slot.name)
+						? {
+								by: keeper.name,
+								open: (s.received?.[keeper.name] ?? []).some(
+									(it) => it.name === unlockItem(slot.name),
+								),
+							}
+						: null;
 				const off = never(room, slot.name);
 				return {
 					name: slot.name,
@@ -984,7 +1031,9 @@ export function createMock(
 							: (s.hintPoints?.[slot.name] ?? 0)
 						: null,
 					hint_cost: mine ? (off ? 0 : (HINT_COST[slot.name] ?? 1)) : null,
-					stuck: isStuck(logic, goal_status, checked, total),
+					lock,
+					stuck:
+						lock?.open !== false && isStuck(logic, goal_status, checked, total),
 					// Each event says that the slot changed.
 					revision: ++revision,
 				};

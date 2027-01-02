@@ -169,8 +169,10 @@ export const SlotRow = z.object({
 	last_sent: z.int().nullable(),
 	/** The newest item your slot received; null before any, and for the others' slots. */
 	last_item: ReceivedItem.nullable(),
-	/** Your slots' logic; null for the others'. */
+	/** Your slots' logic; null for the others', and for a SlotLock slot, which has none. */
 	logic: SlotLogic.nullable(),
+	/** Null unless `by`, your SlotLock slot, locks it: not to be played before it is open. */
+	lock: z.object({ by: z.string(), open: z.boolean() }).nullable(),
 	/** Your slots' hint points and what one hint costs; null for the others'. */
 	hint_points: z.int().nullable(),
 	hint_cost: z.int().nullable(),

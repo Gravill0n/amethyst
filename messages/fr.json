@@ -340,6 +340,27 @@
 		}
 	],
 	"slot_hints_empty": "Aucun indice à trouver",
+	"lock_locked": "Verrouillé",
+	"lock_open": "Déverrouillé",
+	"lock_needs": "Il faut « {item} ».",
+	"lock_hinted": "Indice : {location}, dans le monde de {player}.",
+	"lock_checks": "Les vérifications en logique ci-dessous sont celles qui s'ouvriront avec.",
+	"lock_games": "Jeux",
+	"lock_col_state": "État",
+	"lock_col_unlock": "Déverrouillage",
+	"lock_count": "{open} sur {total} déverrouillés",
+	"lock_none": "Cet emplacement ne verrouille aucun jeu",
+	"lock_client": "Gardez le client SlotLock ouvert pendant que vous jouez : c'est lui qui envoie les vérifications de cet emplacement.",
+	"lock_summary": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} jeu est verrouillé.",
+				"countPlural=other": "{count} jeux sont verrouillés."
+			}
+		}
+	],
 	"slot_checks_heading": "Vérifications",
 	"slot_view_label": "Vérifications affichées",
 	"slot_view_left": "Restantes",
@@ -463,6 +484,7 @@
 	"notify_hint_group": "Nouvel indice : {item} pour {receiving}, chez {finding}",
 	"notify_hint_many": "{count} nouveaux indices",
 	"notify_unstuck": "{name} n'est plus bloqué",
+	"notify_unlocked": "{name} est déverrouillé",
 	"notify_goal_in_logic": "Votre objectif est en logique",
 	"notify_checks_one": "1 nouvelle vérification",
 	"notify_checks_many": "{count} nouvelles vérifications",

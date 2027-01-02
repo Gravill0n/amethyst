@@ -1,4 +1,5 @@
 import type { HintNames, Overview, SlotDetail } from "./ipc.ts";
+import { isSlotLock } from "./overview.ts";
 import { m } from "./paraglide/messages.js";
 
 /** What "Go to anything" finds, and what choosing it opens. `name` is shown as it is; `slot` is the
@@ -107,17 +108,21 @@ export function indexGame(slot: SlotDetail, names: HintNames | null): Entry[] {
 			count ? 0 : 1,
 		);
 	const received = new Set(slot.items.map((it) => it.name));
+	// Its page has no list of checks.
+	const { missing, done } = isSlotLock(slot.game)
+		? { missing: [], done: [] }
+		: slot;
 	return [
 		...slot.items.map((it) => item(it.name, it.count, it.time)),
 		...(names?.items ?? [])
 			.filter((n) => !received.has(n))
 			.map((n) => item(n, 0, null)),
-		...slot.missing.map((c) =>
+		...missing.map((c) =>
 			c.in_logic
 				? check(c, "in_logic", 0)
 				: check(c, c.in_logic === null ? null : "out_of_logic", 1),
 		),
-		...slot.done.map((c) => check(c, "done", 2)),
+		...done.map((c) => check(c, "done", 2)),
 	];
 }
 

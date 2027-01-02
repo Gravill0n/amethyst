@@ -106,6 +106,9 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 	game: [`${SLOT}?view=left&${MOCK}`],
 	"game, items": [`${SLOT}?tab=items&${MOCK}`],
 	"game, hints": [`${SLOT}?tab=hints&state=all&${MOCK}`],
+	"overview, locked games": [`/room/room-1?${MOCK}&mockSlotLock=1`],
+	"locked game": [`/room/room-1/slot/Gravi_Zelda?${MOCK}&mockSlotLock=1`],
+	"SlotLock slot": [`/room/room-1/slot/Ash?${MOCK}&mockSlotLock=1`],
 	"closed room": [
 		`/room/room-1?${MOCK}&mockClosed=1`,
 		(page) => expect(page.locator("dialog[open]")).toBeVisible(),
@@ -182,6 +185,8 @@ const LONG_SCREENS: typeof SCREENS = {
 	game: [`${LONG_SLOT}?view=left&${LONG}`],
 	"game, items": [`${LONG_SLOT}?tab=items&${LONG}`],
 	"game, hints": [`${LONG_SLOT}?tab=hints&state=all&${LONG}`],
+	"overview, locked games": [`/room/room-1?${LONG}&mockSlotLock=1`],
+	"SlotLock slot": [`/room/room-1/slot/Ash?${LONG}&mockSlotLock=1`],
 	"game, checks done": [
 		`/room/room-1/slot/${encodeURIComponent("50%/?#<b>&x</b>")}?view=done&${LONG}`,
 	],

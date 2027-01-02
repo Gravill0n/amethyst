@@ -167,6 +167,7 @@ impl From<&CaughtUp> for Base {
                 items: l.items.len(),
                 checked: l.checked,
                 stuck: l.stuck,
+                locked: l.locked,
                 goal: Some(l.goal),
             },
         }
@@ -286,6 +287,9 @@ struct LogicBaseline {
     items: usize,
     checked: usize,
     stuck: bool,
+    /// Absent from what older versions saved.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    locked: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     goal: Option<bool>,
 }
@@ -411,7 +415,7 @@ impl Notifier {
                 state.in_logic = None;
             }
             if on.unstuck != types.unstuck {
-                state.stuck = false;
+                (state.stuck, state.locked) = (false, false);
             }
             if on.goal_achievable != types.goal_achievable {
                 state.goal = None;
@@ -507,7 +511,7 @@ impl Notifier {
                     state.items = l.items.len();
                 }
                 if !on.unstuck {
-                    state.stuck = l.stuck;
+                    (state.stuck, state.locked) = (l.stuck, l.locked);
                 }
                 if !on.goal_achievable {
                     state.goal = Some(l.goal);
@@ -541,7 +545,7 @@ impl Notifier {
         }
         slot.noted_at = Some(now);
         let mut heading = clean(&v.name);
-        if lines[0] == unstuck_text(locale, v) {
+        if [unlocked_text(locale, v), unstuck_text(locale, v)].contains(&lines[0]) {
             heading = lines.remove(0);
         }
         if lines.is_empty() {
@@ -647,8 +651,13 @@ fn unstuck_text(locale: Locale, view: &SlotView) -> String {
     text(locale, "notify_unstuck", &[("name", &view.name)])
 }
 
-/// The lines of the types `on` about what `now` has that `before` had not: [`unstuck_text`], then
-/// the goal, then the new checks. None when the server lost progress in between, or when the logic
+/// The same, when the slot that locked it has its unlock.
+fn unlocked_text(locale: Locale, view: &SlotView) -> String {
+    text(locale, "notify_unlocked", &[("name", &view.name)])
+}
+
+/// The lines of the types `on` about what `now` has that `before` had not: [`unstuck_text`] or
+/// [`unlocked_text`], then the goal, then the new checks. None when the server lost progress in between, or when the logic
 /// comes from other versions or another YAML.
 fn logic_lines(
     locale: Locale,
@@ -664,7 +673,9 @@ fn logic_lines(
     if now.checked < before.checked || now.id != before.id {
         return lines;
     }
-    if on.unstuck && before.stuck && !now.in_logic.is_empty() {
+    if on.unstuck && before.locked && !now.locked {
+        lines.push(unlocked_text(locale, view));
+    } else if on.unstuck && before.stuck && !now.in_logic.is_empty() {
         lines.push(unstuck_text(locale, view));
     }
     if on.goal_achievable
@@ -1291,6 +1302,7 @@ mod tests {
         CaughtUp {
             epoch: 1,
             stuck: in_logic.is_empty(),
+            locked: false,
             in_logic,
             items: Arc::new(items.to_vec()),
             checked: 10,
@@ -1502,6 +1514,38 @@ mod tests {
             run.settle(&at(&logic([1], &[POTION, SURF]))),
             [alices("Surf opened 1 new check")]
         );
+    }
+
+    #[test]
+    fn a_slot_that_opens_is_reported_with_its_checks_or_without() {
+        let locked = CaughtUp {
+            stuck: false,
+            locked: true,
+            ..logic([], &[])
+        };
+        let note = |body: &str| Note {
+            title: "Alice is unlocked".into(),
+            ..alices(body)
+        };
+        let mut run = run_from(&locked);
+        // Also when it opens while Amethyst is closed.
+        let mut later = run.restart();
+        assert_eq!(run.settle(&at(&logic([1, 2], &[]))), [note("2 new checks")]);
+        let titles = later.settle(&at(&logic([1, 2], &[])));
+        assert!(
+            titles[0].title.starts_with("Alice is unlocked"),
+            "{titles:?}"
+        );
+        // Items it received meanwhile opened nothing, and nothing in it can be reached yet.
+        let mut run = run_from(&locked);
+        let received = CaughtUp {
+            items: Arc::new(vec![POTION]),
+            ..locked.clone()
+        };
+        assert_eq!(run.settle(&at(&received)), []);
+        let opened = run.settle(&at(&logic([], &[POTION])));
+        assert_eq!(opened.len(), 1);
+        assert_eq!(opened[0].title, "Alice is unlocked");
     }
 
     #[test]

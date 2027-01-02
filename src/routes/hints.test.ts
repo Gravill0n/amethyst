@@ -88,6 +88,7 @@ const slotRow = (rest: Partial<SlotRow> = {}): SlotRow => ({
 	logic: null,
 	hint_points: 12,
 	hint_cost: 5,
+	lock: null,
 	stuck: false,
 	revision: 0,
 	...rest,

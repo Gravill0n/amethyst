@@ -4,6 +4,7 @@ import {
 	ArrowUp,
 	Flag,
 	Info,
+	Lock,
 	Moon,
 	TriangleAlert,
 	X,
@@ -16,6 +17,10 @@ import {
 	type Filter,
 	filterRows,
 	hintsAvailable,
+	inLogicOf,
+	isLocked,
+	isSlotLock,
+	keptBy,
 	loadFilter,
 	loadSort,
 	logicCell,
@@ -26,6 +31,8 @@ import {
 	saveFilter,
 	saveSort,
 	sortRows,
+	unlockHint,
+	unlockItem,
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
@@ -173,9 +180,10 @@ export function relativeTime(
 /** "301 checks in logic across your 8 games. Gravi_Emerald is stuck." */
 function summary(o: Overview, now: number): string {
 	const mine = o.slots.filter((s) => s.mine);
-	const counts = mine.flatMap((s) =>
-		s.logic?.kind === "Ready" ? s.logic.detail.in_logic : [],
-	);
+	const locked = mine.filter(isLocked).length;
+	// Those with something to do: a game that locks others has nothing of its own.
+	const games = mine.filter((s) => !isLocked(s) && !isSlotLock(s.game)).length;
+	const counts = mine.flatMap((s) => inLogicOf(s) ?? []);
 	const checks = counts.reduce((a, b) => a + b, 0);
 	const stuck = mine.filter((s) => s.stuck);
 	// All of them come from the same reading of the tracker.
@@ -185,13 +193,14 @@ function summary(o: Overview, now: number): string {
 	return [
 		counts.length === 0
 			? m.rooms_games({ count: mine.length, seed: o.seed_name })
-			: counts.length < mine.length
+			: counts.length < games
 				? m.overview_summary_partial({
 						checks,
 						ready: counts.length,
-						total: mine.length,
+						total: games,
 					})
-				: m.overview_summary({ checks, games: mine.length }),
+				: m.overview_summary({ checks, games }),
+		locked > 0 && m.lock_summary({ count: locked }),
 		stuck.length === 1 && m.overview_summary_stuck_one({ name: stuck[0].name }),
 		stuck.length > 1 && m.overview_summary_stuck({ count: stuck.length }),
 		tracked.length > 0 &&
@@ -314,7 +323,7 @@ function ChecksCell({ s }: { s: SlotRow }) {
 				<ProgressBar
 					height="h-1.5"
 					done={s.checked}
-					inLogic={s.logic?.kind === "Ready" ? s.logic.detail.in_logic : null}
+					inLogic={inLogicOf(s)}
 					total={s.total}
 				/>
 			</span>
@@ -322,7 +331,54 @@ function ChecksCell({ s }: { s: SlotRow }) {
 	);
 }
 
-function Logic({ s }: { s: SlotRow }) {
+export const Locked = () => (
+	// The icon goes above the word when the column is too narrow for both.
+	<span className="flex flex-wrap items-center gap-x-1.5 text-sm text-dim">
+		<Lock aria-hidden size={15} className="shrink-0" />
+		{m.lock_locked()}
+	</span>
+);
+
+/** What a locked slot waits for: where it is once hinted, else a way to ask. */
+export function Unlock({ o, s }: { o: Overview; s: SlotRow }) {
+	const item = unlockItem(s.name);
+	const hint = unlockHint(o.hints, s);
+	return (
+		<span className="text-dim">
+			{m.lock_needs({ item })}{" "}
+			{hint
+				? m.lock_hinted({ location: hint.location, player: hint.finding })
+				: s.lock && (
+						<Link
+							to="/room/$id/slot/$slot"
+							params={{ id: o.room_id, slot: s.lock.by }}
+							search={{ hint: item }}
+							aria-label={m.hints_request_for({ name: item })}
+							className="text-accent underline"
+						>
+							{m.hints_request_heading()}
+						</Link>
+					)}
+		</span>
+	);
+}
+
+function Logic({ o, s }: { o: Overview; s: SlotRow }) {
+	if (isLocked(s)) return <Locked />;
+	if (isSlotLock(s.game)) {
+		const games = keptBy(o, s.name);
+		const open = games.filter((g) => !isLocked(g)).length;
+		return (
+			<span className="text-dim tabular-nums">
+				<span aria-hidden>
+					{games.length > 0 ? `${open}/${games.length}` : "—"}
+				</span>
+				<span className="sr-only">
+					{m.lock_count({ open, total: games.length })}
+				</span>
+			</span>
+		);
+	}
 	if (s.stuck)
 		return (
 			<span
@@ -384,15 +440,15 @@ function LastItem(props: { item: ReceivedItem; owner: string; now: number }) {
 }
 
 /** One of your games: its connection takes the place of its game's name when something is wrong. */
-function MyRow(props: { room: string; s: SlotRow; now: number }) {
-	const { room, s, now } = props;
+function MyRow(props: { o: Overview; s: SlotRow; now: number }) {
+	const { o, s, now } = props;
 	const hints = hintsAvailable(s);
 	return (
 		<tr>
 			<th scope="row" className={`${cell} text-left font-normal`}>
 				<Link
 					to="/room/$id/slot/$slot"
-					params={{ id: room, slot: s.name }}
+					params={{ id: o.room_id, slot: s.name }}
 					className="font-semibold text-accent underline"
 				>
 					{s.name}
@@ -408,10 +464,15 @@ function MyRow(props: { room: string; s: SlotRow; now: number }) {
 				) : (
 					<span className={`${small} text-dim`}>{s.game}</span>
 				)}
+				{isLocked(s) && (
+					<span className={small}>
+						<Unlock o={o} s={s} />
+					</span>
+				)}
 			</th>
 			<ChecksCell s={s} />
 			<td className={cell}>
-				<Logic s={s} />
+				<Logic o={o} s={s} />
 			</td>
 			<td className={`${cell} tabular-nums ${hints ? "" : "text-dim"}`}>
 				{hints === null
@@ -464,6 +525,7 @@ function OtherRow(props: {
 				<span className={STATUS_CLASS[s.goal_status ?? -1]}>
 					{goalLabel(s.goal_status)}
 				</span>
+				{isLocked(s) && <Locked />}
 				<Trouble state={s.state} now={now} />
 				{s.last_sent !== null && (
 					<time
@@ -672,7 +734,7 @@ export function RoomOverview() {
 					}
 				>
 					{mine.map((s) => (
-						<MyRow key={s.name} room={id} s={s} now={now} />
+						<MyRow key={s.name} o={o} s={s} now={now} />
 					))}
 				</Table>
 			)}

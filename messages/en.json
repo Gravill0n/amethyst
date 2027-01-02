@@ -322,6 +322,27 @@
 		}
 	],
 	"slot_hints_empty": "No hints left to find",
+	"lock_locked": "Locked",
+	"lock_open": "Unlocked",
+	"lock_needs": "Needs “{item}”.",
+	"lock_hinted": "Hinted: {location}, in {player}'s world.",
+	"lock_checks": "The checks in logic below are what opens with it.",
+	"lock_games": "Games",
+	"lock_col_state": "State",
+	"lock_col_unlock": "Unlock",
+	"lock_count": "{open} of {total} unlocked",
+	"lock_none": "This slot locks no game",
+	"lock_client": "Keep the SlotLock client open while you play: it is what sends this slot's own checks.",
+	"lock_summary": [
+		{
+			"declarations": ["input count", "local countPlural = count: plural"],
+			"selectors": ["countPlural"],
+			"match": {
+				"countPlural=one": "{count} game is locked.",
+				"countPlural=other": "{count} games are locked."
+			}
+		}
+	],
 	"slot_checks_heading": "Checks",
 	"slot_view_label": "Checks shown",
 	"slot_view_left": "All left",
@@ -445,6 +466,7 @@
 	"notify_hint_group": "New hint: {receiving}'s {item} is in {finding}'s world",
 	"notify_hint_many": "{count} new hints",
 	"notify_unstuck": "{name} is no longer stuck",
+	"notify_unlocked": "{name} is unlocked",
 	"notify_goal_in_logic": "Your goal is in logic",
 	"notify_checks_one": "1 new check",
 	"notify_checks_many": "{count} new checks",

@@ -89,6 +89,7 @@ const row = {
 	logic: { kind: "Ready", detail: { in_logic: 4, goal: true } },
 	hint_points: 12,
 	hint_cost: 5,
+	lock: null,
 	stuck: false,
 	revision: 4,
 };

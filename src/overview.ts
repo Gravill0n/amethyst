@@ -1,4 +1,4 @@
-import type { LogicWhy, SlotLogic, SlotRow } from "./ipc.ts";
+import type { HintRow, LogicWhy, Overview, SlotLogic, SlotRow } from "./ipc.ts";
 import { m } from "./paraglide/messages.js";
 
 export type SortKey =
@@ -26,9 +26,34 @@ export const hintsAvailable = (s: SlotRow) =>
 			? Math.max(0, Math.floor(s.hint_points / s.hint_cost))
 			: Number.POSITIVE_INFINITY;
 
-/** Null when nothing can say anything about it: the logic of a game loads once it has connected. */
+/** The game that locks other slots until it receives their unlock (ap/slot.rs `SLOTLOCK`). It has no
+ * logic, and its checks are sent by its own client. */
+export const isSlotLock = (game: string) => game === "SlotLock";
+export const isLocked = (s: SlotRow) => s.lock?.open === false;
+/** What a SlotLock slot must receive for `slot` to be played. */
+export const unlockItem = (slot: string) => `Unlock ${slot}`;
+/** The slots that your SlotLock slot `name` locks, or did. */
+export const keptBy = (o: Overview, name: string) =>
+	o.slots.filter((s) => s.lock?.by === name);
+/** The hint that says where the unlock of a locked slot is, if there is one. */
+export const unlockHint = (hints: HintRow[], s: SlotRow) =>
+	hints.find(
+		(h) =>
+			!h.found && h.receiving === s.lock?.by && h.item === unlockItem(s.name),
+	);
+
+/** Null when nothing can say anything about it: the logic of a game loads once it has connected. Also
+ * while a game is locked: its logic doesn't know it, and nothing in it can be done. */
 export const logicOf = (s: SlotRow) =>
-	s.logic?.kind === "Loading" && neverConnected(s) ? null : s.logic;
+	isLocked(s) || (s.logic?.kind === "Loading" && neverConnected(s))
+		? null
+		: s.logic;
+
+/** How many checks of one of your games are in logic; null when that is unknown. */
+export const inLogicOf = (s: SlotRow) => {
+	const logic = logicOf(s);
+	return logic?.kind === "Ready" ? logic.detail.in_logic : null;
+};
 
 const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	player: (r) => r.name,
@@ -36,7 +61,7 @@ const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	percent: (r) => (r.total > 0 ? r.checked / r.total : null),
 	goal: (r) => r.goal_status,
 	activity: (r) => r.last_sent,
-	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
+	logic: inLogicOf,
 	hints: hintsAvailable,
 };
 
@@ -129,10 +154,7 @@ export type Filter = (typeof FILTERS)[number];
 
 /** Keeps every row, the Ready ones with checks in logic, or the stuck ones; order kept. */
 export function filterRows(rows: SlotRow[], filter: Filter) {
-	if (filter === "in_logic")
-		return rows.filter(
-			(r) => r.logic?.kind === "Ready" && r.logic.detail.in_logic > 0,
-		);
+	if (filter === "in_logic") return rows.filter((r) => (inLogicOf(r) ?? 0) > 0);
 	if (filter === "stuck") return rows.filter((r) => r.stuck);
 	return rows;
 }

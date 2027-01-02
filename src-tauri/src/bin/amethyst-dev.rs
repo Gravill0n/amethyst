@@ -575,6 +575,7 @@ mod tests {
             last_sent: None,
             last_item: None,
             logic: None,
+            lock: None,
             hint_points: None,
             hint_cost: None,
             stuck: false,
