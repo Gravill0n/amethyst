@@ -8,12 +8,12 @@
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
 use super::protocol::GameData;
 
 #[derive(Debug, Default, PartialEq, Eq)]
-struct Names {
+pub struct Names {
     items: HashMap<i64, String>,
     locations: HashMap<i64, String>,
 }
@@ -64,11 +64,15 @@ impl GameNames {
     }
 }
 
+/// The names in use, by cache file: every slot of a room needs those of all its games, so they share
+/// them.
+static SHARED: LazyLock<Mutex<HashMap<PathBuf, Weak<Names>>>> = LazyLock::new(Mutex::default);
+
 #[derive(Debug)]
 pub struct DataPackageCache {
     dir: PathBuf,
-    games: HashMap<String, Arc<Names>>,
-    data: HashMap<String, GameData>,
+    /// Each game's checksum and names.
+    games: HashMap<String, (String, Arc<Names>)>,
 }
 
 impl DataPackageCache {
@@ -76,7 +80,6 @@ impl DataPackageCache {
         DataPackageCache {
             dir: dir.into(),
             games: HashMap::new(),
-            data: HashMap::new(),
         }
     }
 
@@ -84,18 +87,26 @@ impl DataPackageCache {
     /// own checksum matches (apclientpp compares the stored checksum too), or when `game` is
     /// already in memory under `checksum`.
     pub fn load(&mut self, game: &str, checksum: &str) -> bool {
-        if self.get(game).is_some_and(|d| d.checksum == checksum) {
+        if self.games.get(game).is_some_and(|(sum, _)| sum == checksum) {
             return true;
         }
         let Some(path) = cache_path(&self.dir, game, checksum) else {
             return false;
         };
+        // Held while the file is read: the room's slots connect together, and only one has to.
+        let mut shared = SHARED.lock().unwrap();
+        if let Some(names) = shared.get(&path).and_then(Weak::upgrade) {
+            self.games.insert(game.into(), (checksum.into(), names));
+            return true;
+        }
         let Ok(text) = fs::read_to_string(&path) else {
             return false;
         };
         match serde_json::from_str::<GameData>(&text) {
             Ok(data) if data.checksum == checksum => {
-                self.insert(game, &data);
+                let names = self.insert(game, &data);
+                shared.retain(|_, n| n.strong_count() > 0);
+                shared.insert(path, Arc::downgrade(&names));
                 true
             }
             Ok(_) => false,
@@ -110,20 +121,38 @@ impl DataPackageCache {
     /// concurrent reader never sees half a file. A write failure is logged: the cache only saves a
     /// download next time.
     pub fn store(&mut self, game: &str, data: &GameData) {
-        self.insert(game, data);
+        let names = self.insert(game, data);
         let Some(path) = cache_path(&self.dir, game, &data.checksum) else {
             eprintln!("not caching data package for {game:?}: unusable checksum");
             return;
         };
+        let mut shared = SHARED.lock().unwrap();
+        match shared.get(&path).and_then(Weak::upgrade) {
+            // Another slot downloaded it too.
+            Some(same) if same == names => {
+                self.games
+                    .insert(game.into(), (data.checksum.clone(), same));
+            }
+            _ => {
+                shared.insert(path.clone(), Arc::downgrade(&names));
+            }
+        }
+        drop(shared);
         let text = serde_json::to_string(data).expect("GameData always serialises");
         if let Err(e) = crate::write_atomic(&path, text.as_bytes()) {
             eprintln!("could not cache data package {}: {e}", path.display());
         }
     }
 
-    /// The package in use for `game`, as the server sent it.
-    pub fn get(&self, game: &str) -> Option<&GameData> {
-        self.data.get(game)
+    /// The package in use for `game`, made again from its names.
+    pub fn get(&self, game: &str) -> Option<GameData> {
+        let (checksum, names) = self.games.get(game)?;
+        let flip = |m: &HashMap<i64, String>| m.iter().map(|(id, n)| (n.clone(), *id)).collect();
+        Some(GameData {
+            item_name_to_id: flip(&names.items),
+            location_name_to_id: flip(&names.locations),
+            checksum: checksum.clone(),
+        })
     }
 
     pub fn item_name(&self, game: &str, id: i64) -> String {
@@ -136,25 +165,24 @@ impl DataPackageCache {
 
     /// `game`'s names as known now (a later `store` doesn't change them).
     pub fn names(&self, game: &str) -> GameNames {
+        let names = |game: &str| self.games.get(game).map(|(_, names)| names.clone());
         GameNames {
-            game: self.games.get(game).cloned(),
-            archipelago: self.games.get("Archipelago").cloned(),
+            game: names(game),
+            archipelago: names("Archipelago"),
         }
     }
 
     /// Uses `data` for `game` without touching the cache directory.
-    pub fn insert(&mut self, game: &str, data: &GameData) {
-        self.data.insert(game.to_owned(), data.clone());
+    pub fn insert(&mut self, game: &str, data: &GameData) -> Arc<Names> {
         let flip = |m: &std::collections::BTreeMap<String, i64>| {
             m.iter().map(|(name, id)| (*id, name.clone())).collect()
         };
-        self.games.insert(
-            game.to_owned(),
-            Arc::new(Names {
-                items: flip(&data.item_name_to_id),
-                locations: flip(&data.location_name_to_id),
-            }),
-        );
+        let names = Arc::new(Names {
+            items: flip(&data.item_name_to_id),
+            locations: flip(&data.location_name_to_id),
+        });
+        (self.games).insert(game.to_owned(), (data.checksum.clone(), names.clone()));
+        names
     }
 }
 
@@ -213,6 +241,20 @@ mod tests {
             cache.location_name("Pokemon Emerald", 3860000),
             "Route 101 - Item"
         );
+    }
+
+    #[test]
+    fn caches_of_one_folder_share_the_names_while_in_use() {
+        let dir = temp_dir("shared");
+        let [mut a, mut b, mut c] = [(); 3].map(|()| DataPackageCache::new(&dir));
+        let names = |cache: &DataPackageCache| Arc::as_ptr(&cache.games["G"].1);
+        a.store("G", &game("abc123"));
+        b.store("G", &game("abc123"));
+        assert!(c.load("G", "abc123"));
+        assert_eq!((names(&a), names(&a)), (names(&b), names(&c)));
+        drop((a, b, c));
+        let path = dir.join("G-abc123.json");
+        assert!(SHARED.lock().unwrap()[&path].upgrade().is_none());
     }
 
     #[test]
