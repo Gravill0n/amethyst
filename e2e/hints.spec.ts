@@ -312,11 +312,9 @@ const sendButton = (page: Page) =>
 		name: /^(Request hint|Demander l'indice)$/,
 	});
 
-/** The datalist's suggestions for the name input. */
+/** The names suggested under the field for what is typed. */
 const suggestions = (page: Page) =>
-	nameInput(page).evaluate((el: HTMLInputElement) =>
-		[...(el.list?.options ?? [])].map((o) => o.value),
-	);
+	form(page).getByRole("list", { name: "Suggestions" }).getByRole("button");
 
 test("requests an item hint on the slot's own connection", async ({ page }) => {
 	const errors = trackErrors(page);
@@ -328,14 +326,29 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 
 	await page.getByLabel("Request a hint for").selectOption("Gravi_Emerald");
 	await expect(page.getByText("12 points, one costs 5")).toBeVisible();
-	await expect.poll(() => suggestions(page)).toContain("Surf");
-	expect(await suggestions(page)).not.toContain("Hookshot");
-	await item.fill("Su");
+	await expect(suggestions(page)).toHaveCount(0);
+	await item.fill("hook");
+	await expect(suggestions(page)).toHaveCount(0);
+	await item.fill("Sur");
+	await expect(suggestions(page)).toContainText(["Surf"]);
 	await expect(send).toBeDisabled();
 	await expect(
 		page.getByText("Choose an item from the list", { exact: false }),
 	).toBeVisible();
-	await item.fill("Surf");
+	// By keyboard: down to it, and Enter takes it without sending.
+	await item.focus();
+	await page.keyboard.press("ArrowDown");
+	await expect(suggestions(page).first()).toBeFocused();
+	await page.keyboard.press("ArrowUp");
+	await expect(item).toBeFocused();
+	await page.keyboard.press("ArrowDown");
+	await page.keyboard.press("Enter");
+	await expect(item).toHaveValue("Surf");
+	await expect(item).toBeFocused();
+	await expect(suggestions(page)).toHaveCount(0);
+	expect((await ipcCalls(page)).some((c) => c.cmd === "request_hint")).toBe(
+		false,
+	);
 	await expect(send).toBeEnabled();
 	await send.click();
 	await expect(
@@ -369,8 +382,9 @@ test("requests an item hint on the slot's own connection", async ({ page }) => {
 			"Not enough hint points: Gravi_Zelda can't pay for a hint yet.",
 		),
 	).toBeVisible();
-	await expect.poll(() => suggestions(page)).toContain("Hookshot");
-	await item.fill("Hookshot");
+	await item.fill("hook");
+	await suggestions(page).getByText("Hookshot").click();
+	await expect(item).toHaveValue("Hookshot");
 	await expect(send).toBeDisabled();
 
 	await switchLocale(page, "fr");
@@ -421,7 +435,6 @@ test("requests a location hint on the slot's own connection", async ({
 	await expect(kind(page)).toHaveValue("Item");
 
 	await page.getByLabel("Request a hint for").selectOption("Gravi_Emerald");
-	await expect.poll(() => suggestions(page)).toContain("Surf");
 	await nameInput(page).fill("Surf");
 	// Keyboard: from an item to a check; the input empties and swaps its list.
 	await kind(page).focus();
@@ -430,10 +443,11 @@ test("requests a location hint on the slot's own connection", async ({
 	const loc = nameInput(page);
 	await expect(loc).toHaveValue("");
 	await expect(page.getByText("12 points, one costs 5")).toBeVisible();
-	await expect.poll(() => suggestions(page)).toContain("Route 110 - Item 1");
-	expect(await suggestions(page)).not.toContain("Surf");
 
+	await loc.fill("surf");
+	await expect(suggestions(page)).toHaveCount(0);
 	await loc.fill("Route 1");
+	await expect(suggestions(page).first()).toHaveText(/^Route 1/);
 	await expect(send).toBeDisabled();
 	await expect(
 		page.getByText("Choose a check from the list", { exact: false }),
@@ -515,7 +529,6 @@ for (const [error, text] of [
 		await useEnglish(page);
 		await openHints(page, `&mockHintError=${error}`);
 		await page.getByLabel("Request a hint for").selectOption("Gravi_Emerald");
-		await expect.poll(() => suggestions(page)).toContain("Surf");
 		await nameInput(page).fill("Surf");
 		await sendButton(page).click();
 		await expect(page.getByText(text)).toBeVisible();
@@ -542,7 +555,6 @@ test("a backend error shows its reason in FR", async ({ page }) => {
 	await page
 		.getByLabel("Demander un indice pour")
 		.selectOption("Gravi_Emerald");
-	await expect.poll(() => suggestions(page)).toContain("Surf");
 	await nameInput(page).fill("Surf");
 	await sendButton(page).click();
 	await expect(
@@ -568,7 +580,6 @@ test("an answer that comes after you chose something else is about what was sent
 	const sent =
 		"Hint requested: it appears in Gravi_Emerald's hints when the server answers.";
 	await slot.selectOption("Gravi_Emerald");
-	await expect.poll(() => suggestions(page)).toContain("Surf");
 	await name.fill("Surf");
 	let answer = await hold(page, "request_hint");
 	await sendButton(page).click();
@@ -595,7 +606,6 @@ test("a late refusal names the game it was for", async ({ page }) => {
 	await openHints(page, "&mockHintError=NotConnected");
 	const slot = page.getByLabel("Request a hint for");
 	await slot.selectOption("Gravi_Emerald");
-	await expect.poll(() => suggestions(page)).toContain("Surf");
 	await nameInput(page).fill("Surf");
 	const answer = await hold(page, "request_hint");
 	await sendButton(page).click();

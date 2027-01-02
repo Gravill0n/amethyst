@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import {
 	getHintNames,
 	type HintError,
@@ -7,6 +7,7 @@ import {
 	requestHint,
 	type SlotRow,
 } from "../ipc.ts";
+import { fold } from "../jump.ts";
 import { neverConnected } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { useShortcut } from "../shortcuts.ts";
@@ -46,6 +47,24 @@ const field =
 /** What the form starts filled in with; an empty name for nothing in particular. */
 export type Asked = { kind: HintKind; name: string };
 
+/** How many names are suggested. */
+const SUGGESTED = 8;
+
+/** The names with what is typed in them, those that start with it first. None once it is one of them. */
+export function suggest(names: string[], typed: string): string[] {
+	const query = fold(typed.trim());
+	if (!query || names.includes(typed)) return [];
+	const starts: string[] = [];
+	const others: string[] = [];
+	for (const n of names) {
+		const at = fold(n).indexOf(query);
+		if (at === 0) starts.push(n);
+		else if (at > 0 && others.length < SUGGESTED) others.push(n);
+		if (starts.length === SUGGESTED) break;
+	}
+	return [...starts, ...others].slice(0, SUGGESTED);
+}
+
 /** Asks the server for a hint on the slot's own connection (not the chat slot's). */
 export function RequestHint(props: {
 	/** Yours. In a dialog, the only one it is for. */
@@ -82,6 +101,9 @@ export function RequestHint(props: {
 	}, [slot]);
 
 	const list = kind === "Location" ? names?.locations : names?.items;
+	const suggested = useMemo(() => suggest(list ?? [], target), [list, target]);
+	const input = useRef<HTMLInputElement>(null);
+	const suggestions = useRef<HTMLUListElement>(null);
 	const block = row ? hintBlock(row, list, target) : null;
 	const blocked = !row || block !== null || sending;
 
@@ -109,6 +131,21 @@ export function RequestHint(props: {
 		}
 	}
 
+	/** Up and Down go through the name and its suggestions. */
+	function onKeyDown(e: React.KeyboardEvent) {
+		const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+		const places: (Element | null)[] = [
+			input.current,
+			...(suggestions.current?.querySelectorAll("button") ?? []),
+		];
+		const at = places.indexOf(e.target as Element);
+		// Held since it took a suggestion, Enter must not send.
+		if (e.key === "Enter" && e.repeat && at === 0) e.preventDefault();
+		if (!step || at < 0) return;
+		e.preventDefault();
+		(places[at + step] as HTMLElement | undefined)?.focus();
+	}
+
 	// Typing an unknown name blocks quietly until there is text; the other reasons always show.
 	const reason =
 		block && !(block === "UnknownName" && (!target || !names))
@@ -125,6 +162,7 @@ export function RequestHint(props: {
 	return (
 		<form
 			onSubmit={submit}
+			onKeyDown={onKeyDown}
 			aria-label={dialog ? undefined : m.hints_request_heading()}
 			className={`flex flex-wrap items-end gap-3 ${dialog ? "mt-4" : "rounded-[10px] bg-panel px-4 pt-3.5 pb-4"}`}
 		>
@@ -186,7 +224,7 @@ export function RequestHint(props: {
 				<input
 					id={`${ids}-name`}
 					className={field}
-					list={`${ids}-names`}
+					ref={input}
 					autoComplete="off"
 					placeholder={
 						kind === "Location"
@@ -201,12 +239,31 @@ export function RequestHint(props: {
 						change({ target: e.target.value });
 					}}
 				/>
-				<datalist id={`${ids}-names`}>
-					{list?.map((n) => (
-						<option key={n} value={n} />
-					))}
-				</datalist>
 			</div>
+			{/* Not a `<datalist>`: WebKitGTK shows one in a window of its own, which it fills again with
+			    every name of the game at each letter. */}
+			{suggested.length > 0 && (
+				<ul
+					ref={suggestions}
+					aria-label={m.hints_request_suggestions()}
+					className={`basis-full overflow-hidden rounded-lg border border-line bg-deep ${dialog ? "" : "order-last"}`}
+				>
+					{suggested.map((n) => (
+						<li key={n}>
+							<button
+								type="button"
+								onClick={() => {
+									change({ target: n });
+									input.current?.focus();
+								}}
+								className="w-full px-3 py-1.5 text-left wrap-anywhere -outline-offset-2 hover:bg-raised focus:bg-raised"
+							>
+								{n}
+							</button>
+						</li>
+					))}
+				</ul>
+			)}
 			{/* In a dialog its room is kept, so that the buttons don't move under the pointer. */}
 			<p
 				id={`${ids}-note`}

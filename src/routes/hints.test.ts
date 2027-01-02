@@ -6,7 +6,7 @@ import {
 	hintTables,
 	validateHintsSearch,
 } from "./hints.tsx";
-import { hintBlock } from "./request-hint.tsx";
+import { hintBlock, suggest } from "./request-hint.tsx";
 
 const hint = (receiving: string, finding: string, rest = {}): HintRow => ({
 	receiving,
@@ -91,6 +91,18 @@ const slotRow = (rest: Partial<SlotRow> = {}): SlotRow => ({
 	stuck: false,
 	revision: 0,
 	...rest,
+});
+
+test("suggestions: names with what is typed, those that start with it first, 8 at most", () => {
+	const names = ["Old Rod", "Pokéblock", "Rod Case", "Super Rod", "Surf"];
+	expect(suggest(names, " rod")).toEqual(["Rod Case", "Old Rod", "Super Rod"]);
+	expect(suggest(names, "poke")).toEqual(["Pokéblock"]);
+	// Nothing to suggest: no text yet, no match, or the name is whole.
+	for (const typed of ["", " ", "bow", "Surf"])
+		expect(suggest(names, typed)).toEqual([]);
+	const many = Array.from({ length: 5000 }, (_, i) => `Route ${i}`);
+	expect(suggest(many, "route")).toEqual(many.slice(0, 8));
+	expect(suggest(many, "ute")).toEqual(many.slice(0, 8));
 });
 
 test("hintBlock: Send needs your connected slot, enough points and an exact name", () => {

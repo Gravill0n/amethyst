@@ -439,6 +439,7 @@
 	"hints_request_heading": "Demander un indice",
 	"hints_request_for": "Demander un indice pour {name}",
 	"hints_request_name": "Nom",
+	"hints_request_suggestions": "Suggestions",
 	"hints_request_type_item": "Tapez un objet",
 	"hints_request_type_location": "Tapez une vérification",
 	"hints_request_slot": "Demander un indice pour",

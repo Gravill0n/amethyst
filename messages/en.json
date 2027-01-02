@@ -421,6 +421,7 @@
 	"hints_request_heading": "Request a hint",
 	"hints_request_for": "Request a hint for {name}",
 	"hints_request_name": "Name",
+	"hints_request_suggestions": "Suggestions",
 	"hints_request_type_item": "Start typing an item",
 	"hints_request_type_location": "Start typing a check",
 	"hints_request_slot": "Request a hint for",
