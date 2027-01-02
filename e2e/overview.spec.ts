@@ -76,7 +76,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 		"Your games",
 		"Checks done",
 		"In logic",
-		"Open hints",
+		"Hints available",
 		"Last item received",
 	]);
 	await expect(others(page).getByRole("columnheader")).toHaveText([
@@ -89,7 +89,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 		/^Gravi_Emerald.*Pokemon Emerald/,
 		/^Gravi_Zelda.*A Link to the Past/,
 	]);
-	await expect(cell(page, /^Gravi_Emerald/, 2)).toHaveText("3");
+	await expect(cell(page, /^Gravi_Emerald/, 2)).toHaveText("2");
 	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText("Surf");
 	// Received before Amethyst connected: no time.
 	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText(/from Ash$/);
@@ -211,7 +211,7 @@ test("French overview", async ({ page }) => {
 		"Vos jeux",
 		"Vérifications faites",
 		"En logique",
-		"Indices à trouver",
+		"Indices possibles",
 		"Dernier objet reçu",
 	]);
 	await expect(others(page).getByRole("columnheader")).toHaveText([
@@ -349,10 +349,10 @@ test("one sort for both tables, by any header, kept on reload, EN then FR", asyn
 		await expectOrder(table, (a, b) => percent(a[i]) >= percent(b[i]));
 	}
 
-	await sort(mine(page), "Open hints");
+	await sort(mine(page), "Hints available");
 	await expectOrder(mine(page), (a, b) => Number(a[3]) <= Number(b[3]));
-	await sort(mine(page), "Open hints");
-	await expect(header(mine(page), "Open hints")).toHaveAttribute(
+	await sort(mine(page), "Hints available");
+	await expect(header(mine(page), "Hints available")).toHaveAttribute(
 		"aria-sort",
 		"descending",
 	);

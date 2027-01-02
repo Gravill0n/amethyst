@@ -1,11 +1,14 @@
 import { ChevronRight } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import type { ChatPart, HintRow, Overview, SlotDetail } from "../ipc.ts";
-import { openHints } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import type { MessagePart } from "../paraglide/runtime.js";
 import { Part } from "./chat-panel.tsx";
 import { relativeTime, senderText, useNow } from "./room.tsx";
+
+/** The hints not found yet that `game`, one of yours, receives or holds. */
+const openHints = (hints: HintRow[], game: string) =>
+	hints.filter((h) => !h.found && (h.receiving === game || h.finding === game));
 
 function Section(props: {
 	title: string;

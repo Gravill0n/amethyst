@@ -15,12 +15,12 @@ import {
 	FILTERS,
 	type Filter,
 	filterRows,
+	hintsAvailable,
 	loadFilter,
 	loadSort,
 	logicCell,
 	logicOf,
 	neverConnected,
-	openHints,
 	type Sort,
 	type SortKey,
 	saveFilter,
@@ -384,13 +384,9 @@ function LastItem(props: { item: ReceivedItem; owner: string; now: number }) {
 }
 
 /** One of your games: its connection takes the place of its game's name when something is wrong. */
-function MyRow(props: {
-	room: string;
-	s: SlotRow;
-	hints: number;
-	now: number;
-}) {
-	const { room, s, hints, now } = props;
+function MyRow(props: { room: string; s: SlotRow; now: number }) {
+	const { room, s, now } = props;
+	const hints = hintsAvailable(s);
 	return (
 		<tr>
 			<th scope="row" className={`${cell} text-left font-normal`}>
@@ -418,7 +414,11 @@ function MyRow(props: {
 				<Logic s={s} />
 			</td>
 			<td className={`${cell} tabular-nums ${hints ? "" : "text-dim"}`}>
-				{hints || !neverConnected(s) ? hints : "—"}
+				{hints === null
+					? "—"
+					: hints === Number.POSITIVE_INFINITY
+						? m.overview_hints_free()
+						: hints}
 			</td>
 			<td className={cell}>
 				{s.last_item ? (
@@ -519,10 +519,7 @@ export function RoomOverview() {
 
 	const notice =
 		o.notice && o.notice.detail.server !== dismissed ? o.notice : null;
-	const rows = filterRows(
-		sortRows(o.slots, sort.key, sort.dir, o.hints),
-		filter,
-	);
+	const rows = filterRows(sortRows(o.slots, sort.key, sort.dir), filter);
 	const mine = rows.filter((s) => s.mine);
 	const others = rows.filter((s) => !s.mine);
 	const sorting = { sort, onSort };
@@ -675,13 +672,7 @@ export function RoomOverview() {
 					}
 				>
 					{mine.map((s) => (
-						<MyRow
-							key={s.name}
-							room={id}
-							s={s}
-							hints={openHints(o.hints, s.name).length}
-							now={now}
-						/>
+						<MyRow key={s.name} room={id} s={s} now={now} />
 					))}
 				</Table>
 			)}

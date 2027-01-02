@@ -1687,7 +1687,7 @@ for (const [state, en, fr] of [
 				`Gravi_Emerald ${why}`,
 			);
 			// Checks, logic, hints, last item.
-			await expect(row.getByRole("cell")).toHaveText(["—", "—", "1", "—"]);
+			await expect(row.getByRole("cell")).toHaveText(["—", "—", "—", "—"]);
 			await expect(
 				page.getByRole("navigation").getByRole("link", { name: /^Gravi_E/ }),
 			).toHaveAccessibleName(
