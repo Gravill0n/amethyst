@@ -211,7 +211,7 @@ test("French overview", async ({ page }) => {
 		"Vos jeux",
 		"Vérifications faites",
 		"En logique",
-		"Indices possibles",
+		"Indices dispo.",
 		"Dernier objet reçu",
 	]);
 	await expect(others(page).getByRole("columnheader")).toHaveText([

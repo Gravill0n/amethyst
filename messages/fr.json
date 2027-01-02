@@ -212,7 +212,7 @@
 	"overview_col_last_sent_title": "Heure du dernier objet envoyé par ce joueur, y compris ceux trouvés pour lui-même",
 	"overview_col_logic": "En logique",
 	"overview_col_logic_title": "Emplacements manquants accessibles maintenant",
-	"overview_col_hints": "Indices possibles",
+	"overview_col_hints": "Indices dispo.",
 	"overview_col_hints_title": "Indices que ce jeu peut demander maintenant avec ses points",
 	"overview_hints_free": "Gratuits",
 	"overview_col_last_item": "Dernier objet reçu",
