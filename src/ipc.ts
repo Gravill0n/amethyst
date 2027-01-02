@@ -99,6 +99,8 @@ export const ConnState = z.discriminatedUnion("kind", [
 		detail: z.object({ attempt: z.int(), retry_at: z.int() }),
 	}),
 	z.object({ kind: z.literal("Refused"), detail: z.array(z.string()) }),
+	/** The room closed: nothing connects again by itself. */
+	z.object({ kind: z.literal("Closed") }),
 	z.object({
 		kind: z.literal("WebTracker"),
 		detail: z.object({ updated_at: z.int() }),
@@ -204,6 +206,8 @@ export const Overview = z.object({
 			detail: z.object({ server: z.string() }),
 		})
 		.nullable(),
+	/** The room closed, and stays so until `reopenRoom`. */
+	closed: z.boolean(),
 	/** The slot whose connection carries the room's chat; null with none of yours. */
 	chat_slot: z.string().nullable(),
 	slots: z.array(SlotRow),
@@ -471,6 +475,11 @@ export function updateRoom(
 
 export async function activateRoom(id: string): Promise<void> {
 	await invoke("activate_room", { id });
+}
+
+/** `activateRoom` for a room that closed: has its host start it again first, which can take 30 s. */
+export async function reopenRoom(id: string): Promise<void> {
+	await invoke("reopen_room", { id });
 }
 
 export async function disconnectRoom(): Promise<void> {

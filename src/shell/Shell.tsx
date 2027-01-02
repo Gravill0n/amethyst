@@ -10,6 +10,7 @@ import { useShortcut } from "../shortcuts.ts";
 import { JumpDialog } from "./JumpDialog.tsx";
 import { type Failed, NotesPanel } from "./NotesPanel.tsx";
 import { PopUps } from "./PopUps.tsx";
+import { RoomClosed } from "./RoomClosed.tsx";
 import { openShortcuts, ShortcutsDialog } from "./ShortcutsDialog.tsx";
 import { Sidebar } from "./Sidebar.tsx";
 import { TopBar } from "./TopBar.tsx";
@@ -105,6 +106,7 @@ export function Shell() {
 					<ChatPanel key={o.room_id} overview={o} game={game?.name ?? null} />
 				</div>
 			)}
+			{o && <RoomClosed key={o.room_id} overview={o} />}
 			<JumpDialog
 				opening={jumping}
 				onClose={() => setJumping(0)}

@@ -270,6 +270,7 @@ fn table(ov: &Overview, now: u64) -> String {
             ConnState::Connected => "connected".to_owned(),
             ConnState::Reconnecting { attempt, .. } => format!("reconnecting #{attempt}"),
             ConnState::Refused(why) => format!("refused: {}", why.join(",")),
+            ConnState::Closed => "room closed".to_owned(),
             ConnState::WebTracker { .. } => "web tracker".to_owned(),
         };
         // ClientStatus values.
@@ -588,6 +589,7 @@ mod tests {
             seed_name: "S".into(),
             banner: None,
             notice: None,
+            closed: false,
             chat_slot: None,
             slots,
             hints: vec![],

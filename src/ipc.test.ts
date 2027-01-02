@@ -104,6 +104,7 @@ test("schemas accept the Rust serde shapes", () => {
 		seed_name: "s",
 		banner: "PasswordUnavailable",
 		notice: { kind: "PortChanged", detail: { server: "h:2" } },
+		closed: true,
 		chat_slot: "P1",
 		slots: [row],
 		hints: [hint],
@@ -144,6 +145,7 @@ test("schemas accept the Rust serde shapes", () => {
 			detail: { updated_at: 9 },
 		}),
 	).toBeTruthy();
+	expect(SlotRow.shape.state.parse({ kind: "Closed" })).toBeTruthy();
 	expect(Overview.shape.banner.parse("WebTrackerUnavailable")).toBe(
 		"WebTrackerUnavailable",
 	);

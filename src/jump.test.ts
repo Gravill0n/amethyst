@@ -24,6 +24,7 @@ const overview = (...slots: SlotRow[]): Overview => ({
 	seed_name: "SEED",
 	banner: null,
 	notice: null,
+	closed: false,
 	chat_slot: null,
 	slots,
 	hints: [],

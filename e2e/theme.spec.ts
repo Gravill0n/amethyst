@@ -104,6 +104,10 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 		`/room/room-1?${MOCK}&mockGoalDone=1&mockLogic=Stuck&mockPortChanged=1&mockWebTracker=1&mockBanner=PasswordRejected`,
 	],
 	game: [`${SLOT}?view=left&items=all&${MOCK}`],
+	"closed room": [
+		`/room/room-1?${MOCK}&mockClosed=1`,
+		(page) => expect(page.locator("dialog[open]")).toBeVisible(),
+	],
 	"game without logic": [`${SLOT}?${MOCK}&mockLogic=needs_yaml`],
 	hints: [`/room/room-1/hints?state=all&${MOCK}`],
 	rooms: [
@@ -234,7 +238,9 @@ test.describe("every page and dialog", () => {
 				await expect(page.getByRole("main")).toBeVisible();
 				await open?.(page);
 				await expect(page.locator("dialog[open]")).toHaveCount(
-					/^(go to|shortcuts|notifications|hint form|delete)/.test(name)
+					/^(closed room|go to|shortcuts|notifications|hint form|delete)/.test(
+						name,
+					)
 						? 1
 						: 0,
 				);

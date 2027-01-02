@@ -81,6 +81,9 @@ export type MockState = {
 	nextId: number;
 	/** The chat slot is reconnecting: sending as it fails. */
 	chatDown: boolean;
+	/** The room closed. */
+	closed?: boolean;
+	reopenFails?: boolean;
 	chat: ChatEntry[];
 	chatNextId: number;
 	/** `Overview.runner`: bumped by every restart, which empties the chat and restarts its ids. */
@@ -569,6 +572,7 @@ function seedNotes(n: number, room: string, now: number): RoomNote[] {
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so sending as it gives NotConnected.
+ * `mockClosed=1`: the room closed; reopen_room opens it again, or fails with `mockClosed=fail`.
  * `mockNeverConnected=Connecting|Refused`: your first slot hasn't connected since the room opened, so
  * like Rust it has no checks, items, names, points or hints of its own, and its logic is Loading.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
@@ -649,6 +653,8 @@ export function seedMock(params: URLSearchParams): MockState {
 		ticks: 0,
 		nextId: rooms.length + 1,
 		chatDown: params.get("mockChatDown") === "1",
+		closed: params.get("mockClosed") !== null,
+		reopenFails: params.get("mockClosed") === "fail",
 		chat: SEED_CHAT.map((line, i) => ({
 			id: i,
 			time: now - (SEED_CHAT.length - i) * 60_000,
@@ -911,6 +917,7 @@ export function createMock(
 			seed_name: room.seed_name,
 			banner: s.banner,
 			notice: s.notice,
+			closed: s.closed === true,
 			chat_slot: chat,
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
 			slots: (unreadable ? [] : room.slots).map((slot, i): SlotRow => {
@@ -928,25 +935,31 @@ export function createMock(
 					name: slot.name,
 					game: slot.game,
 					mine,
-					state: off
-						? off === "Refused"
-							? { kind: off, detail: ["InvalidSlot"] }
-							: { kind: off }
-						: s.chatDown && slot.name === chat
-							? {
-									kind: "Reconnecting",
-									detail: { attempt: 1, retry_at: now + 3000 },
-								}
-							: room.web_tracker && !mine
-								? { kind: "WebTracker", detail: { updated_at: now - 10_000 } }
-								: i === 3
+					state:
+						s.closed && (mine || !room.web_tracker)
+							? { kind: "Closed" }
+							: off
+								? off === "Refused"
+									? { kind: off, detail: ["InvalidSlot"] }
+									: { kind: off }
+								: s.chatDown && slot.name === chat
 									? {
 											kind: "Reconnecting",
-											detail: { attempt: 2, retry_at: now + 5000 },
+											detail: { attempt: 1, retry_at: now + 3000 },
 										}
-									: i === 7
-										? { kind: "Refused", detail: ["InvalidSlot"] }
-										: { kind: "Connected" },
+									: room.web_tracker && !mine
+										? {
+												kind: "WebTracker",
+												detail: { updated_at: now - 10_000 },
+											}
+										: i === 3
+											? {
+													kind: "Reconnecting",
+													detail: { attempt: 2, retry_at: now + 5000 },
+												}
+											: i === 7
+												? { kind: "Refused", detail: ["InvalidSlot"] }
+												: { kind: "Connected" },
 					checked,
 					total,
 					goal_status: off ? null : goal_status,
@@ -1125,6 +1138,11 @@ export function createMock(
 				if (!s.rooms.some((r) => r.id === a.id)) throw `unknown room ${a.id}`; // a plain string, like Rust's
 				s.active = a.id as string;
 				if (!s.noKeyring && s.banner === "PasswordUnavailable") s.banner = null;
+				restart();
+				return null;
+			case "reopen_room":
+				if (s.reopenFails) throw "mock: could not open the room's page";
+				s.closed = false;
 				restart();
 				return null;
 			case "disconnect_room":

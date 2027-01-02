@@ -141,6 +141,8 @@ pub struct Overview {
     pub banner: Option<RoomBanner>,
     /// Set for the runner's lifetime by [`RoomRunner::set_notice`]; the UI may dismiss it.
     pub notice: Option<RoomNotice>,
+    /// The room closed: nothing connects until the user opens it again. See [`SlotConfig::sleeps`].
+    pub closed: bool,
     /// The slot the room's own chat sends as; null with none of yours.
     pub chat_slot: Option<String>,
     pub slots: Vec<SlotRow>,
@@ -505,6 +507,7 @@ impl RoomRunner {
                     cache_dir: cache_dir.to_owned(),
                     seed_name: room.seed_name.clone(),
                     retry_invalid_slot: refreshable,
+                    sleeps: room.sleeps(),
                     text,
                     outbound: mine.then_some(outbound),
                     logic,
@@ -622,7 +625,8 @@ impl RoomRunner {
         !states.is_empty()
             && states.iter().all(|st| {
                 st.is_some_and(|st| {
-                    st.failures >= STUCK_AFTER && !matches!(st.state, ConnState::Refused(_))
+                    let done = matches!(st.state, ConnState::Refused(_) | ConnState::Closed);
+                    st.failures >= STUCK_AFTER && !done
                 })
             })
     }
@@ -775,6 +779,7 @@ impl RoomRunner {
             seed_name: self.seed_name.clone(),
             banner,
             notice: self.notice.lock().unwrap().clone(),
+            closed: is_closed((slots.iter().filter(|r| r.mine || !self.hosted)).map(|r| &r.state)),
             chat_slot: self.chat_slot.clone(),
             slots,
             hints,
@@ -820,6 +825,12 @@ impl RoomRunner {
             locations: names.location_names(),
         })
     }
+}
+
+/// Whether the room closed, from the states of the slots it connects.
+fn is_closed<'a>(mut states: impl Iterator<Item = &'a ConnState> + Clone) -> bool {
+    (states.clone()).any(|s| *s == ConnState::Closed)
+        && states.all(|s| matches!(s, ConnState::Closed | ConnState::Refused(_)))
 }
 
 /// Your slot's logic, from its status.
@@ -933,7 +944,7 @@ impl RoomRunner {
 
 /// Reads totals once (retrying until they come), then checked counts every `every.ok` (`every.err`
 /// after a failure), into the rows of `others` (`(slot number, name)`, of `team`). Goal status is
-/// left to the full connections' data storage reads.
+/// left to the full connections' data storage reads. Ends once the room closed.
 async fn poll_tracker(
     t: WebTracker,
     team: i64,
@@ -982,6 +993,14 @@ async fn poll_tracker(
             false
         };
         tokio::time::sleep(if ok { every.ok } else { every.err }).await;
+        let closed = {
+            let map = shared.lock().unwrap();
+            let yours = (map.iter()).filter(|(name, _)| !others.iter().any(|(_, n)| n == *name));
+            is_closed(yours.map(|(_, s)| &s.state))
+        };
+        if closed {
+            return;
+        }
     }
 }
 
@@ -2731,6 +2750,72 @@ pub(crate) mod tests {
         assert!(stats.lock().unwrap().connects.is_empty(), "no Connect sent");
     }
 
+    /// See [`SlotConfig::sleeps`].
+    #[tokio::test]
+    async fn a_hosted_room_that_closes_is_left_alone_and_another_reconnects() {
+        let (addr, stats) = mock(Duration::ZERO, |_| None).await;
+        let http = crate::webtracker::tests::mock(&[], false).await;
+        let hosted = hosted(&addr, &http.base, &["P1", "P3"]);
+        let close = |name: &str| {
+            let _ = stats.lock().unwrap().push[name].send(Value::Null);
+        };
+        let connects = || stats.lock().unwrap().connects.len();
+        for (room, sleeps) in [(&hosted, true), (&room(&addr, &["P1"]), false)] {
+            let before = connects();
+            let runner = RoomRunner::start_with(
+                room,
+                "",
+                &cache_dir("sleeps"),
+                Default::default(),
+                POLL,
+                |_| Duration::from_millis(100),
+            );
+            let all = |state: ConnState| {
+                let o = runner.snapshot();
+                let mut rows = o.slots.iter().filter(|r| r.mine || !sleeps);
+                rows.all(|r| r.state == state)
+            };
+            wait_until("connected", || all(ConnState::Connected)).await;
+            // Only one connection is lost: the room is still open.
+            close("P1");
+            wait_until("P1 is back", || {
+                connects() > before + if sleeps { 2 } else { 5 } && all(ConnState::Connected)
+            })
+            .await;
+            assert!(!runner.snapshot().closed);
+            let before = connects();
+            for r in runner.snapshot().slots.iter().filter(|r| r.mine || !sleeps) {
+                close(&r.name);
+            }
+            if sleeps {
+                wait_until("closed", || runner.snapshot().closed).await;
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                assert!(all(ConnState::Closed) && !runner.stuck());
+                assert_eq!(connects(), before, "nothing connects by itself");
+                assert_eq!(runner.slot_detail("P1").unwrap().items.len(), 2, "kept");
+            } else {
+                wait_until("all are back", || connects() == before + 5).await;
+                assert!(!runner.snapshot().closed);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_hosted_room_out_of_reach_counts_as_closed() {
+        let dead = crate::webtracker::tests::closed_port().await;
+        let http = crate::webtracker::tests::mock(&[], false).await;
+        let runner = RoomRunner::start_with(
+            &hosted(&format!("ws://{dead}"), &http.base, &["P1", "P3"]),
+            "",
+            &cache_dir("asleep"),
+            Default::default(),
+            POLL,
+            |_| Duration::from_millis(30),
+        );
+        wait_until("stuck first, for its new port", || runner.stuck()).await;
+        wait_until("closed", || runner.snapshot().closed).await;
+    }
+
     #[tokio::test]
     async fn hosted_invalid_slot_is_retried_and_self_hosted_is_terminal() {
         let (addr, _) = mock(Duration::ZERO, |_| Some("InvalidSlot")).await;
@@ -2952,6 +3037,7 @@ pub(crate) mod tests {
             notice: Some(RoomNotice::PortChanged {
                 server: "h:2".into(),
             }),
+            closed: false,
             chat_slot: Some("P1".into()),
             slots: vec![row],
             hints: vec![HintRow {
@@ -2964,7 +3050,7 @@ pub(crate) mod tests {
             serde_json::to_value(&o).unwrap(),
             json!({"room_id": "r", "room_name": "Weekly", "runner": 3, "seed_name": "s", "banner": "PasswordUnavailable",
                 "notice": {"kind": "PortChanged", "detail": {"server": "h:2"}},
-                "chat_slot": "P1", "slots": [{
+                "closed": false, "chat_slot": "P1", "slots": [{
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
@@ -3068,16 +3154,9 @@ pub(crate) mod tests {
         for key in ["last_item", "logic", "hint_points", "hint_cost"] {
             assert_eq!(v[key], Value::Null, "{key}");
         }
-        // Null too: an item from the server itself, and one from before this connection.
-        let start = ReceivedItem {
-            name: "Potion".into(),
-            sender: None,
-            flags: 0,
-            time: None,
-        };
         assert_eq!(
-            serde_json::to_value(start).unwrap(),
-            json!({"name": "Potion", "sender": null, "flags": 0, "time": null})
+            serde_json::to_value(ConnState::Closed).unwrap(),
+            json!({"kind": "Closed"})
         );
         assert_eq!(
             serde_json::to_value(ConnState::Reconnecting {

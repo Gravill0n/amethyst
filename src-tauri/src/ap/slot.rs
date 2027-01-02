@@ -59,6 +59,9 @@ pub enum ConnState {
     },
     /// Terminal: the server refused the slot (or the address is malformed).
     Refused(Vec<String>),
+    /// The room closed, or can't be reached: it is for the user to open it again (see
+    /// [`SlotConfig::sleeps`]).
+    Closed,
     /// No connection: the row comes from the WebHost tracker API, last read at `updated_at` (unix
     /// ms).
     WebTracker {
@@ -290,6 +293,10 @@ pub struct SlotConfig {
     /// Hosted rooms: `InvalidSlot` may be another room on a reused port, so it is retried with
     /// backoff (the port refresh can fix it) instead of being terminal.
     pub retry_invalid_slot: bool,
+    /// The host closes the room when nobody plays, and each connection counts as activity there. So
+    /// once the room has closed, or after [`GIVE_UP_AFTER`] failures in a row, the slot doesn't
+    /// connect again by itself.
+    pub sleeps: bool,
     /// Some: receives text (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
     /// Packets to send (`Say`); those for another connection are dropped. Full slots only.
@@ -309,6 +316,10 @@ impl std::fmt::Debug for SlotConfig {
             .finish_non_exhaustive()
     }
 }
+
+/// Failed attempts in a row after which a room that [`SlotConfig::sleeps`] counts as closed: about
+/// 15 s.
+const GIVE_UP_AFTER: u32 = 4;
 
 /// A connection that lasted this long resets the backoff.
 const STABLE: Duration = Duration::from_secs(30);
@@ -453,6 +464,7 @@ async fn run_slot(
         )
         .await;
         drop(permit);
+        let hung_up = tracker.connected_at.is_some() && matches!(res, Err(NetError::Closed));
         let err = match res {
             Ok(()) => return, // cancelled
             Err(NetError::Refused(r))
@@ -492,7 +504,22 @@ async fn run_slot(
             () = tokio::time::sleep(wait) => {}
             () = cancel.as_mut() => return,
         }
+        if cfg.sleeps && (hung_up || attempt >= GIVE_UP_AFTER) && close(&shared, &cfg.name) {
+            changed.send_replace(());
+            return;
+        }
     }
+}
+
+/// Makes `name` [`ConnState::Closed`], unless another slot is connected: the room is still open then,
+/// and only this connection was lost.
+fn close(shared: &Shared, name: &str) -> bool {
+    let mut map = shared.lock().unwrap();
+    let closed = !map.values().any(|s| s.state == ConnState::Connected);
+    if closed {
+        map.entry(name.to_owned()).or_default().state = ConnState::Closed;
+    }
+    closed
 }
 
 /// Aborts its task when dropped.
@@ -783,6 +810,7 @@ pub(crate) mod tests {
             cache_dir,
             seed_name: "1".into(),
             retry_invalid_slot: false,
+            sleeps: false,
             text: None,
             outbound: None,
             logic: None,

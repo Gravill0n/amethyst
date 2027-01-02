@@ -1,8 +1,16 @@
 import { getRouteApi, Link, useRouterState } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, Flag, Info, TriangleAlert, X } from "lucide-react";
+import {
+	ArrowDown,
+	ArrowUp,
+	Flag,
+	Info,
+	Moon,
+	TriangleAlert,
+	X,
+} from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ConnState, Overview, ReceivedItem, SlotRow } from "../ipc.ts";
-import { connect, currentOverview, useOverview } from "../live.ts";
+import { connect, currentOverview, reopen, useOverview } from "../live.ts";
 import {
 	FILTERS,
 	type Filter,
@@ -34,8 +42,9 @@ export const validateRoomSearch = ({
 	player: typeof player === "string" && player ? player : undefined,
 });
 
-/** Connects room `id`; `error` says why it isn't connected after all. */
-function useConnect(id: string) {
+/** Connects room `id`, or opens it again after it closed; `error` says why it isn't connected after
+ * all. */
+export function useConnect(id: string, closed = false) {
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -44,11 +53,11 @@ function useConnect(id: string) {
 		setPending(true);
 		setError(null);
 		try {
-			await connect(id);
+			await (closed ? reopen : connect)(id);
 			if (currentOverview()?.banner === "PasswordUnavailable")
 				setError(m.overview_password_still());
 		} catch {
-			setError(m.rooms_connect_failed());
+			setError(closed ? m.closed_failed() : m.rooms_connect_failed());
 		} finally {
 			setPending(false);
 		}
@@ -121,6 +130,8 @@ export function trouble(state: ConnState, now: number): string | null {
 			});
 		case "Refused":
 			return m.overview_state_refused({ reason: state.detail.join(", ") });
+		case "Closed":
+			return m.overview_state_closed();
 		default:
 			return null;
 	}
@@ -484,7 +495,7 @@ export function RoomOverview() {
 	const filter = player ? "all" : chosen;
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
-	const { pending, error, run } = useConnect(id);
+	const { pending, error, run } = useConnect(id, o?.closed);
 	const keepFocus = useKeptFocus(main);
 
 	function onSort(key: SortKey) {
@@ -499,7 +510,8 @@ export function RoomOverview() {
 	async function onTryAgain() {
 		await run();
 		// The button that had the focus went with the banner.
-		if (currentOverview()?.banner !== "PasswordUnavailable")
+		const now = currentOverview();
+		if (now?.banner !== "PasswordUnavailable" && !now?.closed)
 			main.current?.focus({ preventScroll: true });
 	}
 
@@ -564,7 +576,28 @@ export function RoomOverview() {
 					)}
 				</div>
 			)}
-			{o.banner === "PasswordUnavailable" && <Alert text={error} />}
+			{o.closed && (
+				<div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded border border-warn bg-panel p-3">
+					<p className="flex flex-1 basis-70 items-center gap-2">
+						<Moon aria-hidden size={16} className="shrink-0" />
+						{pending
+							? m.closed_opening()
+							: `${m.closed_heading()}. ${m.closed_kept()}`}
+					</p>
+					<button
+						type="button"
+						onClick={onTryAgain}
+						aria-disabled={pending}
+						aria-busy={pending}
+						className={`${secondary} aria-disabled:opacity-50`}
+					>
+						{m.closed_reopen()}
+					</button>
+				</div>
+			)}
+			{(o.closed || o.banner === "PasswordUnavailable") && (
+				<Alert text={error} />
+			)}
 
 			{/* Always there, so that a notice is announced; takes no room while empty. */}
 			<div role="status" aria-live="polite" className="empty:absolute">

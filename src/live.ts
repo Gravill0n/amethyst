@@ -5,6 +5,7 @@ import {
 	getOverview,
 	type Overview,
 	onOverview,
+	reopenRoom,
 } from "./ipc.ts";
 
 /** The connected room as last heard of, the only copy in the app; null without one. */
@@ -68,6 +69,12 @@ export async function loadOverview(): Promise<Overview | null> {
 /** Connects room `id` in place of the current one, and shows it. Rejects if that fails. */
 export async function connect(id: string): Promise<void> {
 	await activateRoom(id);
+	await loadOverview();
+}
+
+/** Opens room `id`, which closed, and connects it. Rejects if that fails. */
+export async function reopen(id: string): Promise<void> {
+	await reopenRoom(id);
 	await loadOverview();
 }
 
