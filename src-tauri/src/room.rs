@@ -2933,8 +2933,9 @@ pub(crate) mod tests {
             &cache_dir("snapshot-hints"),
             Default::default(),
         );
-        wait_until("P1 connected", || {
-            runner.snapshot().slots[0].state == ConnState::Connected
+        wait_until("yours connected", || {
+            let rows = runner.snapshot().slots;
+            rows[..2].iter().all(|r| r.state == ConnState::Connected)
         })
         .await;
         runner.stop();
