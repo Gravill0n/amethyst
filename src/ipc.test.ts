@@ -78,7 +78,14 @@ const row = {
 	total: 2,
 	goal_status: 30,
 	last_sent: 7,
-	last_item: { name: "Potion", sender: "P2", flags: 1, time: 8 },
+	last_item: {
+		name: "Potion",
+		count: 2,
+		index: 3,
+		sender: "P2",
+		flags: 1,
+		time: 8,
+	},
 	logic: { kind: "Ready", detail: { in_logic: 4, goal: true } },
 	hint_points: 12,
 	hint_cost: 5,
@@ -116,7 +123,7 @@ test("schemas accept the Rust serde shapes", () => {
 	const other = { last_item: null, hint_points: null, hint_cost: null };
 	expect(SlotRow.parse({ ...row, ...other })).toMatchObject(other);
 	// From the server itself, before this connection.
-	const start = { name: "Potion", sender: null, flags: 0, time: null };
+	const start = { ...row.last_item, sender: null, time: null };
 	expect(SlotRow.parse({ ...row, last_item: start }).last_item).toEqual(start);
 	expect(HintRow.safeParse({ ...hint, found: undefined }).success).toBe(false);
 	// Same JSON as room.rs `hint_requests_go_on_the_requesting_slots_own_connection`.
@@ -213,21 +220,21 @@ test("logic and slot detail schemas accept the Rust serde shapes", () => {
 		options_from_yaml: true,
 		uses_yaml: true,
 		muted: true,
-		items: [{ name: "Potion", count: 2 }],
+		items: [
+			{ name: "Potion", count: 2, index: 3, sender: null, flags: 1, time: 8 },
+		],
 		missing: [
 			{ id: 3, name: "Cave", region: "Underground", in_logic: true },
 			{ id: 4, name: "Route", region: null, in_logic: null },
 		],
 		done: [{ id: 5, name: "Summit", region: "Mountain" }],
-		recent: [{ name: "Potion", sender: null, flags: 1, time: 8 }],
 	};
 	expect(SlotDetail.parse(detail)).toEqual(detail);
 	const { goal_status: _g, ...noGoal } = detail;
 	const { options_from_yaml: _o, ...noOptions } = detail;
 	const { uses_yaml: _y, ...noYaml } = detail;
 	const { done: _d, ...noDone } = detail;
-	const { recent: _r, ...noRecent } = detail;
-	for (const wrong of [noGoal, noOptions, noYaml, noDone, noRecent])
+	for (const wrong of [noGoal, noOptions, noYaml, noDone])
 		expect(SlotDetail.safeParse(wrong).success).toBe(false);
 });
 
@@ -336,24 +343,29 @@ test("mock: a check that gets done moves from missing to done, like the overview
 	expect(done.every((x) => x.region === null)).toBe(true);
 });
 
-test("mock: the 5 newest items, the first being the overview's, are among all of them", async () => {
+test("mock: items are counted by name, and the overview's last one is the newest", async () => {
 	const { mock, slot } = await mockLogic("");
 	const total = (items: SlotDetail["items"]) =>
 		items.reduce((n, x) => n + x.count, 0);
-	const before = await slot("Gravi_Emerald");
-	expect(before.recent).toHaveLength(5);
-	expect(before.recent.some((x) => x.sender === null)).toBe(true);
+	const before = (await slot("Gravi_Emerald")).items;
+	expect(before.find((x) => x.name === "Potion")).toMatchObject({
+		count: 4,
+		sender: "Gravi_Emerald",
+	});
 	// The 11th send is the first to Gravi_Emerald.
 	for (let i = 0; i < 11; i++) mock.tick();
-	const { recent, items } = await slot("Gravi_Emerald");
-	expect(recent[0]).toMatchObject({ name: "Rupee", sender: "Lucas" });
-	expect(recent[0].time).toBeGreaterThan(0);
-	expect(recent.slice(1)).toEqual(before.recent.slice(0, 4));
-	expect(total(items)).toBe(total(before.items) + 1);
-	expect(Overview.parse(mock.overview()).slots[0].last_item).toEqual(recent[0]);
+	const { items } = await slot("Gravi_Emerald");
+	expect(total(items)).toBe(total(before) + 1);
+	const last = items.find((x) => x.name === "Rupee");
+	expect(last).toMatchObject({
+		count: 1,
+		index: total(before),
+		sender: "Lucas",
+	});
+	expect(last?.time).toBeGreaterThan(0);
+	expect(Overview.parse(mock.overview()).slots[0].last_item).toEqual(last);
 	const names = items.map((x) => x.name);
 	expect(names).toEqual([...names].sort());
-	for (const x of recent) expect(names).toContain(x.name);
 });
 
 test("mockLogic=Loading or a reason: your first slot only, or all yours if the helper can't run", async () => {

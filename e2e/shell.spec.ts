@@ -468,7 +468,7 @@ test("a new page scrolls with the keyboard at once, also from the chat, which ke
 }) => {
 	await inLocale(page, "en");
 	await page.goto(
-		"/room/room-1/hints?mockRooms=1&mockActive=1&mockRegions=700&mockTicks=0",
+		"/room/room-1/hints?mockRooms=1&mockActive=1&mockRegions=700&mockLogic=no_apworld&mockTicks=0",
 	);
 	await expect(pageTitle(page, "Hints")).toBeVisible();
 	// The first page takes the focus from nothing.
@@ -476,7 +476,7 @@ test("a new page scrolls with the keyboard at once, also from the chat, which ke
 	const chat = page.locator("#chat-input");
 	await chat.fill("half a mess");
 	await page.keyboard.press("Alt+1");
-	await expect(page.getByRole("heading", { name: "Region 001" })).toBeVisible();
+	await expect(pageTitle(page, "Gravi_Emerald")).toBeVisible();
 	await expect(column(page)).toBeFocused();
 	await expect(column(page)).toHaveCSS("outline-style", "none");
 	await page.keyboard.press("PageDown");

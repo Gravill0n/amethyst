@@ -225,13 +225,13 @@ export const cell = "h-11.5 px-2.5 py-1 tight:px-1.5";
 /** The second line of a cell. */
 export const small = "block text-[13px] leading-4.5";
 
-type Sorting = { sort: Sort; onSort: (k: SortKey) => void };
+type Sorting<K> = { sort: Sort<K>; onSort: (k: K) => void };
 
 /** A column that sorts by its value, or by either of the two that its cells show. */
-function SortHeader(
-	props: Sorting & {
+export function SortHeader<K extends string>(
+	props: Sorting<K> & {
 		width: string;
-		by: { k: SortKey; label: string; title?: string }[];
+		by: { k: K; label: string; title?: string }[];
 	},
 ) {
 	const { sort, onSort, width, by } = props;

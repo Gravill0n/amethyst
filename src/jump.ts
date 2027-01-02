@@ -100,20 +100,18 @@ export function indexGame(slot: SlotDetail, names: HintNames | null): Entry[] {
 		rank: Entry["rank"],
 	) =>
 		entry({ kind: "check", id, name, slot: slot.name, state }, context, rank);
-	const item = (name: string, count: number) => {
-		const time = slot.recent.find((r) => r.name === name)?.time ?? null;
-		return entry(
+	const item = (name: string, count: number, time: number | null) =>
+		entry(
 			{ kind: "item", name, slot: slot.name, count, time },
 			context,
 			count ? 0 : 1,
 		);
-	};
 	const received = new Set(slot.items.map((it) => it.name));
 	return [
-		...slot.items.map((it) => item(it.name, it.count)),
+		...slot.items.map((it) => item(it.name, it.count, it.time)),
 		...(names?.items ?? [])
 			.filter((n) => !received.has(n))
-			.map((n) => item(n, 0)),
+			.map((n) => item(n, 0, null)),
 		...slot.missing.map((c) =>
 			c.in_logic
 				? check(c, "in_logic", 0)

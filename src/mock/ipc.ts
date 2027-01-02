@@ -91,7 +91,7 @@ export type MockState = {
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
 	/** Every item each slot received, newest first; absent in state saved before it existed. */
-	received?: Record<string, ReceivedItem[]>;
+	received?: Record<string, OneItem[]>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
 	/** `mockDetail`: what goes with the reason in `logic`. */
@@ -408,13 +408,15 @@ function concerned(line: ChatLine, mine: string[], asker: string | null) {
 	return mine.filter((n) => about[line.kind]?.includes(n)).sort();
 }
 
+/** An item received on its own, before it is counted with its equals. */
+type OneItem = Omit<ReceivedItem, "count" | "index">;
 /** Received before Amethyst connected, so without a time. */
 const received = (
 	name: string,
 	sender: string | null,
 	flags: number,
-): ReceivedItem => ({ name, sender, flags, time: null });
-const SEED_ITEMS: Record<string, ReceivedItem[]> = {
+): OneItem => ({ name, sender, flags, time: null });
+const SEED_ITEMS: Record<string, OneItem[]> = {
 	Gravi_Emerald: [
 		received("Surf", "Ash", 1),
 		received("Potion", "Gravi_Emerald", 0),
@@ -832,7 +834,6 @@ export function createMock(
 				items: [],
 				missing: [],
 				done: [],
-				recent: [],
 			};
 		const first = name === room.my_slots[0];
 		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
@@ -864,8 +865,18 @@ export function createMock(
 							detail: { why: special, detail: s.detail || null },
 						};
 		const all = s.received?.[name] ?? [];
-		const counts = new Map<string, number>();
-		for (const it of all) counts.set(it.name, (counts.get(it.name) ?? 0) + 1);
+		const counts = new Map<string, ReceivedItem>();
+		// The newest comes first, and is the one that says who and when.
+		for (const [i, it] of all.entries()) {
+			const newer = counts.get(it.name);
+			counts.set(it.name, {
+				...it,
+				index: all.length - 1 - i,
+				...newer,
+				count: (newer?.count ?? 0) + 1,
+				flags: (newer?.flags ?? 0) | it.flags,
+			});
+		}
 		return {
 			name,
 			game,
@@ -875,7 +886,7 @@ export function createMock(
 				first && logic.kind === "Ready" && s.yamlOptions === true,
 			uses_yaml: first && logic.kind !== "Loading" && s.yamlOptions === true,
 			muted: s.muted?.[name] ?? false,
-			items: [...counts].map(([name, count]) => ({ name, count })).sort(byName),
+			items: [...counts.values()].sort(byName),
 			// Without a ready logic Rust knows no region.
 			missing: missing.map((x, j) => ({
 				...x,
@@ -886,7 +897,6 @@ export function createMock(
 			done: done
 				.map((x) => (logic.kind === "Ready" ? x : { ...x, region: null }))
 				.sort(byName),
-			recent: all.slice(0, 5),
 		};
 	}
 
@@ -964,7 +974,8 @@ export function createMock(
 					total,
 					goal_status: off ? null : goal_status,
 					last_sent: s.lastSent[slot.name] ?? null,
-					last_item: detail?.recent[0] ?? null,
+					last_item:
+						detail?.items.toSorted((a, b) => b.index - a.index)[0] ?? null,
 					logic,
 					hint_points: mine
 						? off

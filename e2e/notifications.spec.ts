@@ -139,7 +139,7 @@ test("the types are on by default; a change is saved at once, survives a reload 
 	// From a slot's page too.
 	await page.getByRole("link", { name: "Gravi_Emerald" }).click();
 	await expect(
-		page.getByRole("heading", { name: "Items received" }),
+		page.getByRole("button", { name: /^Items received/ }),
 	).toBeVisible();
 	await openSettings(page);
 	await expect(box(page, "New hints")).not.toBeChecked();

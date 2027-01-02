@@ -1,5 +1,5 @@
 import { useRouter } from "@tanstack/react-router";
-import { ChevronRight, Search } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import {
 	memo,
 	useDeferredValue,
@@ -11,17 +11,30 @@ import {
 import type { HintRow, SlotDetail } from "../ipc.ts";
 import { fold } from "../jump.ts";
 import { m } from "../paraglide/messages.js";
-import { useShortcut } from "../shortcuts.ts";
-import { Kbd, PressedGroup, ProgressBar, useKeptFocus } from "../ui.tsx";
+import {
+	FilterField,
+	PressedGroup,
+	ProgressBar,
+	useKeptFocus,
+} from "../ui.tsx";
 
 const VIEWS = ["in_logic", "left", "done"] as const;
 export type View = (typeof VIEWS)[number];
+export const TABS = ["checks", "items", "hints"] as const;
+export type Tab = (typeof TABS)[number];
+export const KINDS = ["progression", "useful", "trap", "filler"] as const;
+export type Kind = (typeof KINDS)[number];
 export type SlotSearch = {
+	/** Absent means the checks. */
+	tab?: Tab;
 	view?: View;
 	/** What the checks are filtered by. */
 	filter?: string;
-	/** Every item received is listed. */
-	items?: "all";
+	/** What the items are filtered by, and their kind. */
+	item?: string;
+	kind?: Kind;
+	/** Which hints are listed. Absent means to find. */
+	state?: "found" | "all";
 	/** An item: the hint form opens filled in with it. It leaves the address at once. */
 	hint?: string;
 };
@@ -31,16 +44,49 @@ const text = (v: unknown) => (typeof v === "string" && v ? v : undefined);
 /** What the game page shows: in the address, so that going back finds the same list, and the scroll
  * position in it. An unknown one is set to undefined: left out, the router would pass it on as it is. */
 export const validateSlotSearch = ({
+	tab,
 	view,
 	filter,
-	items,
+	item,
+	kind,
+	state,
 	hint,
 }: Record<string, unknown>): SlotSearch => ({
+	tab: TABS.find((t) => t === tab),
 	view: VIEWS.find((v) => v === view),
 	filter: text(filter),
-	items: items === "all" ? items : undefined,
+	item: text(item),
+	kind: KINDS.find((k) => k === kind),
+	state: state === "found" || state === "all" ? state : undefined,
 	hint: text(hint),
 });
+
+/** A filter you type, kept in the address as `inAddress`. It gets there when you leave the field, not
+ * at each letter: WebKit allows only so many changes of address. Gives its text, and what its
+ * `FilterField` takes. */
+export function useTypedFilter(
+	inAddress: string,
+	save: (filter: string | undefined) => void,
+) {
+	const { history } = useRouter();
+	const [path] = useState(history.location.pathname);
+	const [filter, setFilter] = useState(inAddress);
+	const [saved, setSaved] = useState(inAddress);
+	if (saved !== inAddress) {
+		setSaved(inAddress);
+		setFilter(inAddress);
+	}
+	const field = {
+		value: filter,
+		onChange: setFilter,
+		onBlur: () => {
+			// Not when the focus goes because another page is opening.
+			if (filter !== saved && history.location.pathname === path)
+				save(filter || undefined);
+		},
+	};
+	return [filter, field] as const;
+}
 
 /** `in_logic` is null without a ready logic, and absent once done. */
 type Check = SlotDetail["done"][number] & { in_logic?: boolean | null };
@@ -231,6 +277,10 @@ const EMPTY: Record<View, () => string> = {
 	done: m.slot_empty_done,
 };
 
+/** Regions you opened or closed. Kept per game, view and filter, so going back to one brings back what
+ * was open. */
+export type Toggled = Record<string, boolean>;
+
 /** What the view and the filter keep, by region when the logic gives them. */
 const Shown = memo(function Shown(props: {
 	slot: SlotDetail;
@@ -239,11 +289,10 @@ const Shown = memo(function Shown(props: {
 	filter: string;
 	needed: Needed;
 	onHint: (check: string) => void;
+	toggled: Toggled;
+	onToggle: (region: string, open: boolean) => void;
 }) {
-	const { slot, view, needed, onHint } = props;
-	// Regions you opened or closed. Kept per view and filter, so going back to one brings back what
-	// was open.
-	const [toggled, setToggled] = useState<Record<string, boolean>>({});
+	const { slot, view, needed, onHint, toggled, onToggle } = props;
 	const query = props.filter.trim();
 	const groups = groupChecks(slot, view, query);
 	const shown = groups.reduce((n, g) => n + g.checks.length, 0);
@@ -269,7 +318,7 @@ const Shown = memo(function Shown(props: {
 			) : (
 				<div className="divide-y divide-raised">
 					{groups.map((g) => {
-						const key = `${view}\n${query}\n${g.region ?? ""}`;
+						const key = `${slot.name}\n${view}\n${query}\n${g.region ?? ""}`;
 						return (
 							<Region
 								key={`${view}\n${g.region ?? ""}`}
@@ -279,7 +328,7 @@ const Shown = memo(function Shown(props: {
 								onHint={onHint}
 								toggled={toggled[key]}
 								filtering={query !== ""}
-								onToggle={(open) => setToggled((t) => ({ ...t, [key]: open }))}
+								onToggle={(open) => onToggle(key, open)}
 							/>
 						);
 					})}
@@ -301,7 +350,10 @@ export function SlotChecks(props: {
 	onChoose: (view: View) => void;
 	/** The address's filter; what you type gets there once you leave the field. */
 	filter: string;
-	onFilter: (filter: string) => void;
+	onFilter: (filter: string | undefined) => void;
+	toggled: Toggled;
+	/** Always the same function, like `onHint`. */
+	onToggle: (region: string, open: boolean) => void;
 	/** Asks for a hint about a check, by name. Always the same function: the list is drawn again for
 	 * another. */
 	onHint: (check: string) => void;
@@ -309,17 +361,7 @@ export function SlotChecks(props: {
 	const { slot, hints, chosen } = props;
 	const id = useId();
 	const section = useRef<HTMLElement>(null);
-	const input = useRef<HTMLInputElement>(null);
-	const { history } = useRouter();
-	const [path] = useState(history.location.pathname);
-	// What you type gets to the address when you leave the field, not at each letter: a change of
-	// address reads the slot again, and WebKit allows only so many of them.
-	const [filter, setFilter] = useState(props.filter);
-	const [saved, setSaved] = useState(props.filter);
-	if (saved !== props.filter) {
-		setSaved(props.filter);
-		setFilter(props.filter);
-	}
+	const [filter, field] = useTypedFilter(props.filter, props.onFilter);
 	// One letter can open thousands of rows: the field shows it first, then the list follows.
 	const deferred = useDeferredValue(filter);
 	// Every update of the room brings new objects. By content, the list isn't drawn twice for one:
@@ -327,7 +369,6 @@ export function SlotChecks(props: {
 	const now = JSON.stringify([...neededHere(hints, slot.name)]);
 	const needed: Needed = useMemo(() => new Map(JSON.parse(now)), [now]);
 	const keepFocus = useKeptFocus(section);
-	useShortcut("filter", () => input.current?.focus());
 
 	const ready = slot.logic.kind === "Ready";
 	const view =
@@ -359,25 +400,7 @@ export function SlotChecks(props: {
 					value={view}
 					onChange={props.onChoose}
 				/>
-				<label className="flex min-h-10 min-w-0 flex-1 basis-64 items-center gap-2.5 rounded-lg border border-line bg-deep px-2.5 text-dim outline-offset-2 outline-accent has-focus-visible:outline-2 tight:basis-full tight:gap-1.5 tight:px-2">
-					<Search aria-hidden size={16} className="shrink-0" />
-					<input
-						ref={input}
-						type="search"
-						autoComplete="off"
-						aria-label={m.slot_filter_label()}
-						placeholder={m.slot_filter_label()}
-						className="min-w-0 flex-1 bg-transparent text-ink outline-none"
-						value={filter}
-						onChange={(e) => setFilter(e.target.value)}
-						onBlur={() => {
-							// Not when the focus goes because another page is opening.
-							if (filter !== saved && history.location.pathname === path)
-								props.onFilter(filter);
-						}}
-					/>
-					<Kbd id="filter" />
-				</label>
+				<FilterField label={m.slot_filter_label()} {...field} />
 			</div>
 			<Shown
 				slot={slot}
@@ -386,6 +409,8 @@ export function SlotChecks(props: {
 				filter={deferred}
 				needed={needed}
 				onHint={props.onHint}
+				toggled={props.toggled}
+				onToggle={props.onToggle}
 			/>
 		</section>
 	);

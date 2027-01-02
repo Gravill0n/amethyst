@@ -57,10 +57,9 @@ test("your slots open their page, and others' get an alert", async ({
 		page.getByRole("heading", { name: "Gravi_Emerald", exact: true }),
 	).toBeVisible();
 	await expect(page.getByText("The goal isn't in logic yet")).toBeVisible();
-	// One page: no tabs, and no goal to choose.
+	// No goal to choose.
 	for (const role of ["tab", "combobox", "textbox"] as const)
 		await expect(page.getByRole("main").getByRole(role)).toHaveCount(0);
-	await expect(list(page, /^Items received/).first()).toContainText("Surf");
 	const checks = list(page, /^Checks$/);
 	await expect(checks.first()).toContainText("In logic");
 	await expect(checks.last()).toContainText("In logic");
@@ -81,7 +80,6 @@ test("your slots open their page, and others' get an alert", async ({
 		page.getByRole("heading", { name: "Gravi_Zelda", exact: true }),
 	).toBeVisible();
 	await expect(page.getByText("The goal is in logic")).toBeVisible();
-	await expect(list(page, /^Items received/)).toHaveCount(5);
 	await expect(checks.getByText("In logic", { exact: true })).toHaveCount(3);
 	await noHorizontalScroll(page);
 
@@ -103,7 +101,7 @@ test("slot page in French", async ({ page }) => {
 		page.getByText("L'objectif n'est pas encore en logique"),
 	).toBeVisible();
 	await expect(
-		page.getByRole("heading", { name: "Objets reçus" }),
+		page.getByRole("button", { name: "Objets reçus 7" }),
 	).toBeVisible();
 	const checks = list(page, /^Vérifications$/);
 	await expect(checks.first()).toContainText("En logique");
@@ -155,11 +153,16 @@ test("an old link to a tab opens the page", async ({ page }) => {
 			`/room/room-1/slot/Gravi_Emerald?view=${view}&mockRooms=1&mockActive=1`,
 		);
 		await expect(muteButton(page)).toBeVisible();
-		await expect(list(page, /^Items received/)).toHaveCount(5);
 		await expect(list(page, /^Checks$/).first()).toBeVisible();
 	}
 	expect(errors).toEqual([]);
 });
+
+/** One of the page's sections: its button, whose name ends with a count. */
+const tab = (page: Page, name: string) =>
+	page
+		.getByRole("navigation", { name: "Sections" })
+		.getByRole("button", { name: new RegExp(`^${name}( \\d+)?$`) });
 
 /** By its name only, or also by its state. */
 const muteButton = (page: Page, pressed?: boolean) =>
@@ -829,7 +832,8 @@ test("a reason stays silent while it doesn't change, and nothing else is blocked
 	await expect(details.getByText("boom")).toBeVisible();
 	await muteButton(page).click();
 	await expect(muteButton(page, true)).toBeVisible();
-	await expect(list(page, /^Items received/)).toHaveCount(5);
+	await tab(page, "Items received").click();
+	await expect(page.getByText("Stone Badge")).toBeVisible();
 });
 
 test("the detail is plain text, apart from the reason, and fits", async ({
@@ -1148,48 +1152,95 @@ test("a hinted check says who needs what, until the item is found, EN and FR", a
 	expect(errors).toEqual([]);
 });
 
-test("the newest items say their kind, who sent them and when, and all are counted on demand", async ({
+test("the items tab: each item once with its kind, number, last sender and time; filters and sorts", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(QUIET);
+	await expect(tab(page, "Checks")).toHaveAttribute("aria-current", "true");
+	await expect(tab(page, "Items received")).toHaveText("Items received 7");
+	await tab(page, "Items received").click();
+	await expect(page).toHaveURL(/tab=items/);
+	await expect(checksSection(page)).toHaveCount(0);
 	const items = page.getByRole("region", { name: "Items received" });
-	const newest = items.getByRole("list").first().getByRole("listitem");
-	await expect(newest).toHaveText([
-		"Surf (progression) from Ash",
-		"Potion (filler) from yourself",
-		"Stone Badge (progression) from Misty",
-		"Potion (filler) from the server",
-		"Acro Bike (useful) from Ash",
+	const rows = items.getByRole("row").filter({ has: page.getByRole("cell") });
+	const names = items.getByRole("rowheader");
+	await expect(rows).toHaveText([
+		"Surf (progression)1from AshEarlier",
+		"Potion (filler)4from yourselfEarlier",
+		"Stone Badge (progression)1from MistyEarlier",
+		"Acro Bike (useful)1from AshEarlier",
 	]);
-	await expect(items.getByRole("time")).toHaveCount(0);
+	// Each kind has its colour.
+	const colour = (name: string) =>
+		names
+			.locator("span[title]", { hasText: name })
+			.evaluate((el) => getComputedStyle(el).color);
+	expect(
+		new Set([
+			await colour("Surf"),
+			await colour("Potion"),
+			await colour("Acro Bike"),
+		]).size,
+	).toBe(3);
 
-	const all = items.locator("details");
-	const summary = all.locator("summary");
-	await expect(summary).toHaveText("See all 7");
-	const column = page.locator("[data-scroll-restoration-id=page]");
-	await summary.scrollIntoViewIfNeeded();
-	await summary.focus();
-	const top = await column.evaluate((el) => el.scrollTop);
-	await page.keyboard.press("Enter");
-	await expect(all.getByRole("listitem")).toHaveText([
-		"Acro Bike ×1",
-		"Potion ×4",
-		"Stone Badge ×1",
-		"Surf ×1",
+	await items.getByRole("button", { name: "Received" }).click();
+	await expect(names.first()).toContainText("Potion");
+	await items.getByRole("button", { name: "Item", exact: true }).click();
+	await expect(names.first()).toContainText("Acro Bike");
+	await items.getByRole("button", { name: "When" }).click();
+
+	await items.getByRole("button", { name: "Progression" }).click();
+	await expect(names).toHaveText([
+		"Surf (progression)",
+		"Stone Badge (progression)",
 	]);
-	expect(await column.evaluate((el) => el.scrollTop)).toBe(top);
+	// Its shortcut is that of the checks' filter.
+	await page.keyboard.press("/");
+	await expect(items.getByRole("searchbox")).toBeFocused();
+	await page.keyboard.type("stone");
+	await expect(names).toHaveText(["Stone Badge (progression)"]);
+	await page.keyboard.type("x");
+	await expect(items.getByRole("status")).toHaveText(
+		"No item matches these filters",
+	);
+	await items.getByRole("searchbox").fill("");
+	await items.getByRole("button", { name: "All", exact: true }).click();
 
 	// The mock sends this game its first item at the 11th tick.
 	for (let i = 0; i < 11; i++) await tick(page);
-	await expect(newest).toHaveCount(5);
-	await expect(newest.first()).toHaveText("Rupee (filler) from Lucas now");
-	await expect(summary).toHaveText("See all 8");
-	await expect(summary).toBeFocused();
-	await expect(all.getByRole("listitem")).toHaveCount(5);
-	await page.keyboard.press("Enter");
-	await expect(all.getByRole("listitem")).toHaveCount(0);
+	await expect(rows.first()).toHaveText("Rupee (filler)1from Lucasnow");
+	await expect(tab(page, "Items received")).toHaveText("Items received 8");
+	await noHorizontalScroll(page);
+
+	await page.addInitScript(() =>
+		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
+	);
+	await page.reload();
+	await expect(
+		page
+			.getByRole("region", { name: "Objets reçus" })
+			.getByRole("columnheader"),
+	).toHaveText(["Objet", "Reçus", "Le dernier", "Quand"]);
+	await noHorizontalScroll(page);
+	expect(errors).toEqual([]);
+});
+
+test("going to another tab and back keeps the regions you opened", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(QUIET);
+	await show(page, "All left");
+	await region(page, "Route 104").getByRole("heading").click();
+	const checks = region(page, "Route 104").getByRole("listitem");
+	const count = await checks.count();
+	expect(count).toBeGreaterThan(0);
+	await tab(page, "Hints").click();
+	await tab(page, "Checks").click();
+	await expect(checks).toHaveCount(count);
 	expect(errors).toEqual([]);
 });
 
@@ -1204,105 +1255,49 @@ const sendHints = (page: Page, hints: object[]) =>
 		});
 	}, hints);
 
-test("the game's hints to find are sentences, for it then against it, with its points, EN and FR", async ({
+test("the hints tab: what the game needs, what others need from it, its points and filters, EN and FR", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
-	const hints = (name: string) => page.getByRole("region", { name });
-	const own = {
-		receiving: "Gravi_Emerald",
-		finding: "Gravi_Emerald",
-		item: "Surf",
-		location: "Route 110 - Item 1",
-		entrance: "",
-		found: false,
-		status: 0,
-		item_flags: 1,
-	};
 	await useLocale(page, "en");
 	await page.goto(QUIET);
-	const en = hints("Hints");
+	await expect(tab(page, "Hints")).toHaveText("Hints 3");
+	await tab(page, "Hints").click();
+	const en = page.getByRole("region", { name: "Hints" });
+	const items = (table: string) =>
+		en.getByRole("table", { name: table, exact: true }).getByRole("rowheader");
 	await expect(en).toContainText("12 points, one costs 5");
 	// Not the one already found.
-	await expect(en.getByRole("listitem")).toHaveText([
-		"Your Mach Bike (progression) is in Link's world, at Route 119 - Hidden Item",
-		"Ash needs Morph Ball (progression) from you, at Route 104 - Item 2",
-		"Gravi_Zelda needs Progressive Glove (progression) from you, at Rusturf Tunnel - Item 1",
+	await expect(items("Items you need")).toHaveText([
+		/^Mach Bike \(progression\)/,
 	]);
-	// Another of your games has your colour.
-	const colour = (name: string) =>
-		en
-			.getByText(name, { exact: true })
-			.evaluate((el) => getComputedStyle(el).color);
-	expect(await colour("Gravi_Zelda")).not.toBe(await colour("Ash"));
-	await sendHints(page, [own]);
-	await expect(en.getByRole("listitem")).toHaveText([
-		"Your Surf (progression) is in your own world, at Route 110 - Item 1",
+	await expect(items("Items others need from you")).toHaveText([
+		/^Morph Ball \(progression\)/,
+		/^Progressive Glove \(progression\)/,
 	]);
-	await sendHints(page, [{ ...own, found: true }]);
-	await expect(en).toContainText("No hints left to find");
+	await en.getByRole("searchbox").fill("rusturf");
+	await expect(en.getByRole("rowheader")).toHaveText([/^Progressive Glove/]);
+	await en.getByRole("searchbox").fill("");
+	await en.getByRole("button", { name: "Found", exact: true }).click();
+	await expect(page).toHaveURL(/state=found/);
+	await expect(en.getByRole("rowheader")).toHaveText([/^Acro Bike/]);
+	await en.getByRole("button", { name: "To find" }).click();
+
+	await sendHints(page, []);
+	await expect(en.getByRole("status")).toHaveText("No hints left to find");
+	await expect(tab(page, "Hints")).toHaveText("Hints 0");
 
 	await page.addInitScript(() =>
 		localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
 	);
-	await page.goto(QUIET);
-	const fr = hints("Indices");
+	await page.goto(`${QUIET}&tab=hints`);
+	const fr = page.getByRole("region", { name: "Indices" });
 	await expect(fr).toContainText("12 points, 5 par indice");
-	await expect(fr.getByRole("listitem")).toHaveText([
-		"Votre Mach Bike (progression) est chez Link, à Route 119 - Hidden Item",
-		"Ash attend Morph Ball (progression), qui est chez vous, à Route 104 - Item 2",
-		"Gravi_Zelda attend Progressive Glove (progression), qui est chez vous, à Rusturf Tunnel - Item 1",
-	]);
-	await sendHints(page, [own]);
-	await expect(fr.getByRole("listitem")).toHaveText([
-		"Votre Surf (progression) est dans votre propre monde, à Route 110 - Item 1",
-	]);
-	await page.goto(`${QUIET}&mockHints=0`);
+	await expect(fr.getByRole("rowheader")).toHaveCount(3);
+	await noHorizontalScroll(page);
+	await page.goto(`${QUIET}&tab=hints&mockHints=0`);
 	await expect(fr).toContainText("Aucun indice à trouver");
 	expect(errors).toEqual([]);
-});
-
-test("items and hints stay beside the checks, whole, EN and FR", async ({
-	page,
-}) => {
-	await useLocale(page, "en");
-	for (const locale of ["en", "fr"]) {
-		if (locale === "fr")
-			await page.addInitScript(() =>
-				localStorage.setItem("PARAGLIDE_LOCALE", "fr"),
-			);
-		await page.goto(QUIET);
-		const checks = checksSection(page);
-		const items = page.getByRole("region", {
-			name: /^(Items received|Objets reçus)$/,
-		});
-		await expect(items).toBeVisible();
-		await sendHints(page, [
-			{
-				receiving: "Gravi_Emerald",
-				finding: "Ash",
-				item: "ProgressiveItem".repeat(4),
-				location: "LongPlaceName".repeat(6),
-				entrance: "",
-				found: false,
-				status: 0,
-				item_flags: 1,
-			},
-		]);
-		const hints = page.getByRole("region", { name: /^(Hints|Indices)$/ });
-		await expect(hints.getByRole("listitem")).toHaveCount(1);
-		await page.evaluate(() => document.fonts.ready);
-		const [a, b] = [await checks.boundingBox(), await items.boundingBox()];
-		if (!a || !b) throw new Error("not shown");
-		expect(b.x).toBeGreaterThanOrEqual(a.x + a.width);
-		expect(Math.abs(a.y - b.y)).toBeLessThan(2);
-		// In their column.
-		for (const s of [checks, items, hints])
-			expect(await s.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
-				true,
-			);
-		await noHorizontalScroll(page);
-	}
 });
 
 test("/ goes to the filter from anywhere on a game's page, and is typed in a field", async ({
@@ -1482,9 +1477,7 @@ test("Alt+R asks for an item: Enter sends it once, and the hint appears on the p
 	await page.keyboard.press("Escape");
 	await expect(hintDialog(page)).toBeHidden();
 	await expect(mute).toBeFocused();
-	await expect(page.getByRole("region", { name: "Hints" })).toContainText(
-		"Your Surf",
-	);
+	await expect(tab(page, "Hints")).toHaveText("Hints 4");
 
 	// Opened again, it is empty.
 	await page
@@ -1669,13 +1662,15 @@ for (const [state, en, fr] of [
 			await expect(status).toHaveText(not);
 			await show(page, done);
 			await expect(status).toHaveText(not);
+			await tab(page, "(Items received|Objets reçus)").click();
 			const items = page.getByRole("region", {
 				name: /^(Items received|Objets reçus)$/,
 			});
 			await expect(items.getByText(not)).toBeVisible();
+			await tab(page, "(Hints|Indices)").click();
 			const hints = page.getByRole("region", { name: /^(Hints|Indices)$/ });
 			// Another of your games knows of this one.
-			await expect(hints.getByRole("listitem")).toHaveCount(1);
+			await expect(hints.getByRole("rowheader")).toHaveCount(1);
 			await expect(main).not.toContainText(
 				/\b0\b|Loading|Chargement|No items|Aucun/,
 			);

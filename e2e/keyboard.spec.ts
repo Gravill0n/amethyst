@@ -123,8 +123,9 @@ test("the overview, a game and its hint form", async ({ page }) => {
 	await tabTo(page, form.getByRole("button", { name: "Close" }));
 	await page.keyboard.press("Enter");
 	await expect(bulb).toBeFocused();
-	await use(page, main(page).locator("summary", { hasText: "See all 7" }));
-	await expect(main(page).getByText("×4")).toBeVisible();
+	await tabTo(page, button(page, "Items received 7"), "Shift+Tab");
+	await page.keyboard.press("Enter");
+	await expect(main(page).getByText("Stone Badge")).toBeVisible();
 	await focusShows(page);
 	expect(errors).toEqual([]);
 });

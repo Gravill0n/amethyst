@@ -141,11 +141,16 @@ export const SlotLogic = z.discriminatedUnion("kind", [
 ]);
 export type SlotLogic = z.infer<typeof SlotLogic>;
 
-/** An item one of your slots received (ap/slot.rs `ReceivedItem`). */
+/** An item one of your slots received, and how many (ap/slot.rs `ItemCount`). The rest is about the
+ * last of them. */
 export const ReceivedItem = z.object({
 	name: z.string(),
+	count: z.int(),
+	/** Its place among all the received items. */
+	index: z.int(),
 	/** The slot that found it; null for one the server itself gave, like the start inventory. */
 	sender: z.string().nullable(),
+	/** Those of all of them together. */
 	flags: z.int(),
 	/** Unix ms of its arrival; null if Amethyst wasn't connected then. */
 	time: z.int().nullable(),
@@ -229,8 +234,8 @@ export const SlotDetail = z.object({
 	uses_yaml: z.boolean(),
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
-	/** Received items grouped by name, sorted by name. */
-	items: z.array(z.object({ name: z.string(), count: z.int() })),
+	/** Received items by name, sorted by name. */
+	items: z.array(ReceivedItem),
 	/** Missing locations sorted by name. */
 	missing: z.array(
 		z.object({
@@ -251,8 +256,6 @@ export const SlotDetail = z.object({
 			region: z.string().nullable(),
 		}),
 	),
-	/** The 5 newest received items, newest first. */
-	recent: z.array(ReceivedItem),
 });
 export type SlotDetail = z.infer<typeof SlotDetail>;
 

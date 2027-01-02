@@ -17,7 +17,7 @@ import {
 	sendChat,
 } from "../ipc.ts";
 import { m } from "../paraglide/messages.js";
-import { getLocale } from "../paraglide/runtime.js";
+import { getLocale, type MessagePart } from "../paraglide/runtime.js";
 import { useShortcut } from "../shortcuts.ts";
 import { Kbd, PressedGroup } from "../ui.tsx";
 
@@ -146,6 +146,12 @@ export function Part({ p }: { p: ChatPart }) {
 		</span>
 	);
 }
+
+/** A whole message, with one of `parts` in place of each of its tags: `{#item/}`. */
+export const fill = (message: MessagePart[], parts: Record<string, ChatPart>) =>
+	message.map((p) =>
+		p.type === "text" ? p.value : <Part key={p.name} p={parts[p.name]} />,
+	);
 
 const SAY_ERROR: Record<SayError, (p: { slot: string }) => string> = {
 	NotConnected: m.chat_error_not_connected,

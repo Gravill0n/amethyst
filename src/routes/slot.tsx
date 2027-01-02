@@ -17,12 +17,20 @@ import {
 import { loadOverview, useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader, ProgressBar } from "../ui.tsx";
+import { hintTables } from "./hints.tsx";
 import { ANYTHING, type Asked, RequestHintDialog } from "./request-hint.tsx";
 import { NotConnected, Trouble, useNow } from "./room.tsx";
 import { Alert, primary, secondary } from "./room-form.tsx";
-import { SlotChecks, type SlotSearch } from "./slot-checks.tsx";
+import {
+	SlotChecks,
+	type SlotSearch,
+	TABS,
+	type Tab,
+	type Toggled,
+} from "./slot-checks.tsx";
+import { SlotHints } from "./slot-hints.tsx";
+import { SlotItems } from "./slot-items.tsx";
 import { Logic } from "./slot-logic.tsx";
-import { SlotHints, SlotItems } from "./slot-side.tsx";
 
 const route = getRouteApi("/room/$id/slot/$slot");
 
@@ -134,20 +142,53 @@ function Progress({ slot }: { slot: SlotDetail }) {
 	);
 }
 
+const TAB: Record<Tab, () => string> = {
+	checks: m.slot_checks_heading,
+	items: m.slot_items_heading,
+	hints: m.hints_heading,
+};
+
+/** The page's sections, each with how many it has. */
+function Tabs(props: {
+	tab: Tab;
+	counts: Record<Tab, number | null>;
+	onChange: (tab: Tab) => void;
+}) {
+	return (
+		<nav
+			aria-label={m.slot_tabs()}
+			className="flex flex-wrap gap-x-1 border-b border-line"
+		>
+			{TABS.map((tab) => (
+				<button
+					key={tab}
+					type="button"
+					aria-current={tab === props.tab ? "true" : undefined}
+					onClick={() => props.onChange(tab)}
+					className="-mb-px flex min-h-11 items-center gap-2 rounded-t border-b-3 border-transparent px-4 text-[17px] text-dim -outline-offset-2 hover:bg-raised/40 hover:text-ink aria-[current]:border-accent aria-[current]:text-ink"
+				>
+					{TAB[tab]()}{" "}
+					{props.counts[tab] !== null && (
+						<span className="text-sm text-dim tabular-nums">
+							{props.counts[tab]}
+						</span>
+					)}
+				</button>
+			))}
+		</nav>
+	);
+}
+
 export function SlotPage() {
 	const { id, slot } = route.useParams();
-	const { view, filter, items, hint } = route.useSearch();
+	const { tab = "checks", ...search } = route.useSearch();
+	const { hint } = search;
 	const navigate = route.useNavigate();
 	/** Changes what the page shows, without an entry of its own in the history. */
 	const show = useCallback(
 		(changed: SlotSearch) =>
 			navigate({
-				search: ({ view, filter, items }) => ({
-					view,
-					filter,
-					items,
-					...changed,
-				}),
+				search: ({ hint: _, ...kept }) => ({ ...kept, ...changed }),
 				replace: true,
 				resetScroll: false,
 			}),
@@ -172,6 +213,14 @@ export function SlotPage() {
 		setAsked({ kind: "Item", name: hint });
 		show({});
 	}, [hint, show]);
+
+	// Here and not in the list of checks, which another tab takes away.
+	const [toggled, setToggled] = useState<Toggled>({});
+	const toggle = useCallback(
+		(region: string, open: boolean) =>
+			setToggled((t) => ({ ...t, [region]: open })),
+		[],
+	);
 
 	const held = useRef(false);
 	const read = useRef(() => {});
@@ -227,6 +276,7 @@ export function SlotPage() {
 	const unknown =
 		s.done.length + s.missing.length === 0 &&
 		!(row?.state.kind === "Connected" && row.total === 0);
+	const hints = hintTables(overview.hints, [s.name], {});
 	return (
 		<main className={page}>
 			<PageHeader
@@ -255,29 +305,55 @@ export function SlotPage() {
 				<Logic key={s.name} slot={s} unknown={unknown} hold={hold} />
 			</div>
 
-			<div className="grid grid-cols-[minmax(0,2fr)_minmax(0,1fr)] gap-7 tight:grid-cols-[minmax(0,1fr)_11.5rem] tight:gap-4">
+			<Tabs
+				tab={tab}
+				counts={{
+					checks: unknown ? null : s.missing.length + s.done.length,
+					items: unknown ? null : s.items.reduce((n, it) => n + it.count, 0),
+					hints: hints.need.length + hints.others.length,
+				}}
+				onChange={(t) => show({ tab: t === "checks" ? undefined : t })}
+			/>
+			{tab === "checks" && (
 				<SlotChecks
 					key={s.name}
 					slot={s}
 					unknown={unknown}
 					hints={overview.hints}
-					chosen={view}
+					chosen={search.view}
 					onChoose={(view) => show({ view })}
-					filter={filter ?? ""}
-					onFilter={(filter) => show({ filter: filter || undefined })}
+					filter={search.filter ?? ""}
+					onFilter={(filter) => show({ filter })}
 					onHint={askCheck}
+					toggled={toggled}
+					onToggle={toggle}
 				/>
-				<div className="space-y-5.5">
+			)}
+			{tab === "items" && (
+				<section aria-label={TAB.items()} className="space-y-3">
 					<SlotItems
 						key={s.name}
 						slot={s}
 						unknown={unknown}
-						all={items === "all"}
-						onAll={(all) => show({ items: all ? "all" : undefined })}
+						kind={search.kind}
+						onKind={(kind) => show({ kind })}
+						filter={search.item ?? ""}
+						onFilter={(item) => show({ item })}
 					/>
-					<SlotHints name={s.name} unknown={unknown} overview={overview} />
-				</div>
-			</div>
+				</section>
+			)}
+			{tab === "hints" && (
+				<section aria-label={TAB.hints()} className="space-y-3">
+					<SlotHints
+						key={s.name}
+						name={s.name}
+						unknown={unknown}
+						overview={overview}
+						state={search.state}
+						onState={(state) => show({ state })}
+					/>
+				</section>
+			)}
 			{row && <RequestHintDialog slot={row} asked={asked} onAsk={setAsked} />}
 		</main>
 	);

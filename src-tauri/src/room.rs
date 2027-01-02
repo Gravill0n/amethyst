@@ -17,8 +17,8 @@ use crate::ap::net::{self, NetError};
 use crate::ap::protocol::ClientMessage;
 use crate::ap::session::{HandlerEvent, Session};
 use crate::ap::slot::{
-    ChatBuffer, ChatEntry, ConnState, HintRow, Outgoing, ReceivedItem, Shared, SlotConfig,
-    SlotStatus, TextLink, hint_cost, jittered, now_ms, spawn_slot,
+    ChatBuffer, ChatEntry, ConnState, HintRow, ItemCount, Outgoing, Shared, SlotConfig, SlotStatus,
+    TextLink, hint_cost, jittered, now_ms, spawn_slot,
 };
 use crate::helper::{Helper, Report, Why, YamlAnswer};
 use crate::logic::{LogicHandle, LogicId, Source};
@@ -165,7 +165,7 @@ pub struct SlotRow {
     /// Unix ms of the slot's last item send (self-finds included), null until seen.
     pub last_sent: Option<u64>,
     /// The newest item your slot received; null before any, and for the others' slots.
-    pub last_item: Option<ReceivedItem>,
+    pub last_item: Option<ItemCount>,
     /// Your slots' logic; null for the others'.
     pub logic: Option<SlotLogic>,
     /// Your slots' hint points and what one hint costs; null for the others'.
@@ -263,12 +263,6 @@ pub enum SlotLogic {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ItemCount {
-    pub name: String,
-    pub count: usize,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct MissingLocation {
     pub id: i64,
     pub name: String,
@@ -301,14 +295,12 @@ pub struct SlotDetail {
     pub uses_yaml: bool,
     /// None of its changes gives a notification.
     pub muted: bool,
-    /// Received items grouped by name, sorted by name.
+    /// Received items by name, sorted by name.
     pub items: Vec<ItemCount>,
     /// Missing locations sorted by name.
     pub missing: Vec<MissingLocation>,
     /// Checked locations sorted by name. None of them is in `missing`.
     pub done: Vec<DoneLocation>,
-    /// See [`SlotStatus::recent`].
-    pub recent: Vec<ReceivedItem>,
 }
 
 /// Connects once as `slot` (status-only), stops at `Connected` and closes.
@@ -753,7 +745,9 @@ impl RoomRunner {
                     total: st.total,
                     goal_status: st.goal_status,
                     last_sent: st.last_sent,
-                    last_item: st.recent.first().filter(|_| *mine).cloned(),
+                    last_item: (st.counts.values().filter(|_| *mine))
+                        .max_by_key(|c| c.index)
+                        .cloned(),
                     logic,
                 }
             })
@@ -887,10 +881,6 @@ impl RoomRunner {
             .get(name)
             .cloned()
             .unwrap_or_default();
-        let mut items = BTreeMap::<String, usize>::new();
-        for &id in st.items.iter() {
-            *items.entry(st.names.item_name(id)).or_default() += 1;
-        }
         let ready = match &st.logic {
             Report::Ready {
                 in_logic, world, ..
@@ -931,13 +921,9 @@ impl RoomRunner {
                 }
             },
             muted: self.muted(name),
-            items: items
-                .into_iter()
-                .map(|(name, count)| ItemCount { name, count })
-                .collect(),
+            items: st.counts.values().cloned().collect(),
             missing,
             done,
-            recent: st.recent,
         })
     }
 }
@@ -1433,8 +1419,10 @@ pub(crate) mod tests {
             ("P1", "Pokemon Emerald", true)
         );
         assert_eq!((p1.checked, p1.total, p1.goal_status), (2, 4, None));
-        let badge = ReceivedItem {
+        let badge = ItemCount {
             name: "Badge".into(),
+            count: 1,
+            index: 2,
             sender: Some("P2".into()),
             flags: 0,
             time: None,
@@ -1835,8 +1823,8 @@ pub(crate) mod tests {
         send(&mut ws, json!([received(4, &[20])])).await;
         let d = read("the next logic", &in_logic(2)).await;
         assert_eq!(ids(&d), (vec![1, 2, 3], vec![(4, yes), (5, yes), (6, no)]));
-        assert_eq!(d.recent[0].name, "Badge");
-        assert!(d.recent[0].time.is_some());
+        let badge = d.items.iter().find(|i| i.name == "Badge").unwrap();
+        assert!(badge.time.is_some());
     }
 
     /// Each number in the YAML is one more location in logic.
@@ -2071,11 +2059,15 @@ pub(crate) mod tests {
             (d.name.as_str(), d.game.as_str()),
             ("P1", "Pokemon Emerald")
         );
-        let item = |name: &str, count| ItemCount {
+        let item = |name: &str, count, index| ItemCount {
             name: name.into(),
             count,
+            index,
+            sender: Some("P2".into()),
+            flags: 0,
+            time: None,
         };
-        assert_eq!(d.items, [item("Badge", 1), item("Potion", 2)]);
+        assert_eq!(d.items, [item("Badge", 1, 2), item("Potion", 2, 1)]);
         // No logic: nothing is said about each location's.
         let loc = |id, name: &str, in_logic| MissingLocation {
             id,
@@ -2090,11 +2082,6 @@ pub(crate) mod tests {
             region: region.map(Into::into),
         };
         assert_eq!(d.done, [done(1, None), done(2, None)]);
-        let recent: Vec<_> = (d.recent.iter())
-            .map(|i| (i.name.as_str(), i.sender.as_deref(), i.time))
-            .collect();
-        let potion = ("Potion", Some("P2"), None);
-        assert_eq!(recent, [("Badge", Some("P2"), None), potion, potion]);
         assert_eq!(d.logic, NO_ARCHIPELAGO);
         assert!(!d.options_from_yaml && !d.uses_yaml);
         assert_eq!(runner.slot_detail("P2"), None, "status-only");
@@ -3014,8 +3001,10 @@ pub(crate) mod tests {
             total: 2,
             goal_status: Some(30),
             last_sent: Some(7),
-            last_item: Some(ReceivedItem {
+            last_item: Some(ItemCount {
                 name: "Potion".into(),
+                count: 2,
+                index: 4,
                 sender: Some("P2".into()),
                 flags: 1,
                 time: Some(8),
@@ -3054,7 +3043,7 @@ pub(crate) mod tests {
                 "name": "P1", "game": "G", "mine": true,
                 "state": {"kind": "Refused", "detail": ["InvalidSlot"]},
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
-                "last_item": {"name": "Potion", "sender": "P2", "flags": 1, "time": 8},
+                "last_item": {"name": "Potion", "count": 2, "index": 4, "sender": "P2", "flags": 1, "time": 8},
                 "logic": {"kind": "Ready", "detail": {"in_logic": 4, "goal": true}},
                 "hint_points": 12, "hint_cost": 5, "stuck": false}],
                 "hints": [{"receiving": "P1", "finding": "P2", "item": "Hookshot",
@@ -3104,6 +3093,10 @@ pub(crate) mod tests {
             items: vec![ItemCount {
                 name: "Potion".into(),
                 count: 2,
+                index: 4,
+                sender: None,
+                flags: 1,
+                time: Some(8),
             }],
             missing: vec![
                 MissingLocation {
@@ -3124,23 +3117,16 @@ pub(crate) mod tests {
                 name: "Summit".into(),
                 region: Some("Mountain".into()),
             }],
-            recent: vec![ReceivedItem {
-                name: "Potion".into(),
-                sender: None,
-                flags: 1,
-                time: Some(8),
-            }],
         };
         assert_eq!(
             serde_json::to_value(&detail).unwrap(),
             json!({"name": "P1", "game": "G",
                 "logic": {"kind": "Ready", "detail": {"in_logic": 1, "goal": false}},
                 "goal_status": 30, "options_from_yaml": true, "uses_yaml": true, "muted": true,
-                "items": [{"name": "Potion", "count": 2}],
+                "items": [{"name": "Potion", "count": 2, "index": 4, "sender": null, "flags": 1, "time": 8}],
                 "missing": [{"id": 3, "name": "Cave", "region": "Underground", "in_logic": true},
                     {"id": 4, "name": "Route", "region": null, "in_logic": null}],
-                "done": [{"id": 5, "name": "Summit", "region": "Mountain"}],
-                "recent": [{"name": "Potion", "sender": null, "flags": 1, "time": 8}]})
+                "done": [{"id": 5, "name": "Summit", "region": "Mountain"}]})
         );
         // Null, not omitted: a row of someone else's slot.
         let other = SlotRow {

@@ -3,10 +3,9 @@ import type { HintRow } from "../ipc.ts";
 import { useOverview } from "../live.ts";
 import { m } from "../paraglide/messages.js";
 import { PageHeader, PressedGroup } from "../ui.tsx";
-import { Part } from "./chat-panel.tsx";
+import { fill, Part } from "./chat-panel.tsx";
 import { RequestHint } from "./request-hint.tsx";
 import { cell, head, NotConnected, small, Table } from "./room.tsx";
-import { fill } from "./slot-side.tsx";
 
 const route = getRouteApi("/room/$id/hints");
 
@@ -66,7 +65,7 @@ export const hintStatusLabel = (h: HintRow) =>
 /** One of the two tables, or nothing without hints. In a tight column the two players' columns go,
  * and their names go under the item and the place: only one of the two forms is ever displayed, so
  * a screen reader meets each name once. */
-function Hints(props: {
+function HintTable(props: {
 	hints: HintRow[];
 	mine: string[];
 	caption: string;
@@ -146,6 +145,51 @@ function Hints(props: {
 	);
 }
 
+/** What `hintTables` gives, as its two tables. */
+export function HintTables(props: {
+	tables: ReturnType<typeof hintTables>;
+	mine: string[];
+}) {
+	const { tables, mine } = props;
+	return (
+		<>
+			<HintTable
+				hints={tables.need}
+				mine={mine}
+				caption={m.hints_need_caption()}
+				item={m.hints_need()}
+				finder={m.hints_col_world()}
+			/>
+			<HintTable
+				hints={tables.others}
+				mine={mine}
+				caption={m.hints_others_caption()}
+				item={m.hints_others()}
+				finder={m.hints_col_your_game()}
+			/>
+		</>
+	);
+}
+
+/** Chooses `HintsSearch.state`. */
+export function HintStates(props: {
+	state: HintsSearch["state"];
+	onChange: (state: HintsSearch["state"]) => void;
+}) {
+	return (
+		<PressedGroup
+			label={m.hints_filter_state()}
+			options={[
+				["left", m.hints_state_left()],
+				["found", m.hints_state_found()],
+				["all", m.hints_state_all()],
+			]}
+			value={props.state ?? "left"}
+			onChange={(v) => props.onChange(v === "left" ? undefined : v)}
+		/>
+	);
+}
+
 export function HintsPage() {
 	const { id } = route.useParams();
 	const o = useOverview(id);
@@ -156,7 +200,7 @@ export function HintsPage() {
 
 	const yours = o.slots.filter((s) => s.mine);
 	const mine = yours.map((s) => s.name);
-	const { need, others } = hintTables(o.hints, mine, { slot, state });
+	const tables = hintTables(o.hints, mine, { slot, state });
 	const left = hintTables(o.hints, mine, { slot });
 	const search = (search: HintsSearch) =>
 		navigate({
@@ -189,23 +233,14 @@ export function HintsPage() {
 								</option>
 							))}
 						</select>
-						<PressedGroup
-							label={m.hints_filter_state()}
-							options={[
-								["left", m.hints_state_left()],
-								["found", m.hints_state_found()],
-								["all", m.hints_state_all()],
-							]}
-							value={state ?? "left"}
-							onChange={(v) => search({ state: v === "left" ? undefined : v })}
-						/>
+						<HintStates state={state} onChange={(state) => search({ state })} />
 					</div>
 				)}
 			</PageHeader>
 
 			{yours.length > 0 && <RequestHint slots={yours} />}
 
-			{need.length + others.length === 0 && (
+			{tables.need.length + tables.others.length === 0 && (
 				<p role="status" className="text-dim">
 					{o.hints.length === 0
 						? m.hints_empty()
@@ -214,20 +249,7 @@ export function HintsPage() {
 							: m.slot_hints_empty()}
 				</p>
 			)}
-			<Hints
-				hints={need}
-				mine={mine}
-				caption={m.hints_need_caption()}
-				item={m.hints_need()}
-				finder={m.hints_col_world()}
-			/>
-			<Hints
-				hints={others}
-				mine={mine}
-				caption={m.hints_others_caption()}
-				item={m.hints_others()}
-				finder={m.hints_col_your_game()}
-			/>
+			<HintTables tables={tables} mine={mine} />
 		</main>
 	);
 }

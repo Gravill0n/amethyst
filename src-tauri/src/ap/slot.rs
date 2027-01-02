@@ -87,8 +87,8 @@ pub struct SlotStatus {
     pub done: Arc<BTreeSet<i64>>,
     /// Received item ids in order (full slots), as of the current connection.
     pub items: Arc<Vec<i64>>,
-    /// The last [`RECENT_ITEMS`] of `items`, newest first.
-    pub recent: Vec<ReceivedItem>,
+    /// `items` by name.
+    pub counts: Arc<BTreeMap<String, ItemCount>>,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
     /// The slot's latest logic (full slots); `Loading` for the others.
@@ -108,16 +108,17 @@ pub struct SlotStatus {
     pub hint_cost_pct: i64,
 }
 
-/// How many received items keep their details ([`SlotStatus::recent`]).
-const RECENT_ITEMS: usize = 5;
-
-/// One received item, named.
+/// A received item, named, with how many came. The rest is about the last of them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ReceivedItem {
+pub struct ItemCount {
     pub name: String,
+    pub count: usize,
+    /// Its place among all the received items.
+    pub index: usize,
     /// Who found it (their number when unknown); null for one the server itself gave, such as the
     /// start inventory.
     pub sender: Option<String>,
+    /// Those of all of them together.
     pub flags: i64,
     /// Unix ms of its arrival; null if it came before Amethyst connected, or while it was away: the
     /// server gives no time.
@@ -581,7 +582,7 @@ impl Tracker {
         let connected = events.contains(&HandlerEvent::Clear);
         if connected || status.items.len() != before {
             let arrival = (!connected).then_some(now);
-            status.recent = recent_items(s, &status.recent, before, arrival);
+            count_items(s, &mut status.counts, before, arrival);
         }
     }
 
@@ -656,38 +657,45 @@ impl Tracker {
     }
 }
 
-/// The newest of `s`'s items. `known` were the newest when there were `count`: an item among them
-/// keeps its time, on a new connection too since an item's index never changes. The others arrived
-/// at `arrival`.
-fn recent_items(
+/// Adds `s`'s items from place `before` on, which arrived at `arrival`, to `counts`. Without an
+/// arrival they are those of a new connection: all are counted again, and a last item that is still
+/// the same one keeps its time, since an item's place never changes.
+fn count_items(
     s: &Session,
-    known: &[ReceivedItem],
-    count: usize,
+    counts: &mut Arc<BTreeMap<String, ItemCount>>,
+    before: usize,
     arrival: Option<u64>,
-) -> Vec<ReceivedItem> {
-    let Some(slot) = s.slot() else { return vec![] };
+) {
+    let Some(slot) = s.slot() else { return };
+    let (known, before) = match arrival {
+        Some(_) => (Arc::default(), before),
+        None => (std::mem::take(counts), 0),
+    };
     let names = s.names(&slot.game);
     let player = |n: i64| {
         let known = slot.slot_info.get(&n);
         known.map_or_else(|| n.to_string(), |p| p.name.clone())
     };
-    let newest = s.items().iter().enumerate().rev().take(RECENT_ITEMS);
-    newest
-        .map(|(index, it)| {
-            let name = names.item_name(it.item);
-            let sender = (it.player != 0).then(|| player(it.player));
-            // Another item there: the server went back to an older save.
-            let before = (count.checked_sub(index + 1))
-                .and_then(|i| known.get(i))
-                .filter(|k| (&k.name, &k.sender) == (&name, &sender));
-            ReceivedItem {
-                time: before.map_or(arrival, |k| k.time),
-                name,
-                sender,
-                flags: it.flags,
-            }
-        })
-        .collect()
+    let counts = Arc::make_mut(counts);
+    for (index, it) in s.items().iter().enumerate().skip(before) {
+        let name = names.item_name(it.item);
+        let old = counts.get(&name);
+        let item = ItemCount {
+            count: old.map_or(0, |c| c.count) + 1,
+            flags: old.map_or(0, |c| c.flags) | it.flags,
+            index,
+            sender: (it.player != 0).then(|| player(it.player)),
+            time: arrival,
+            name: name.clone(),
+        };
+        counts.insert(name, item);
+    }
+    for c in counts.values_mut() {
+        // Another item there: the server went back to an older save.
+        let same = known.get(&c.name);
+        let same = same.filter(|k| (k.index, &k.sender) == (c.index, &c.sender));
+        c.time = same.map_or(c.time, |k| k.time);
+    }
 }
 
 /// Names `h` from `s`'s roster and data packages.
@@ -1766,11 +1774,12 @@ pub(crate) mod tests {
         assert_eq!(after(&frames), (vec![1, 2], vec![3, 4]));
     }
 
-    /// Alice's newest items after `frames` (the first is frame 2): (name, sender, time).
+    /// Alice's items after `frames` (the first is frame 2), newest first: (name, sender, time).
     fn recent(frames: &[Value]) -> Vec<(String, Option<String>, Option<u64>)> {
         let mut all = vec![json!([room_info(), data_package()])];
         all.extend_from_slice(frames);
-        let items = track(&all)["Alice"].recent.clone();
+        let mut items: Vec<_> = track(&all)["Alice"].counts.values().cloned().collect();
+        items.sort_by_key(|i| std::cmp::Reverse(i.index));
         items
             .into_iter()
             .map(|i| (i.name, i.sender, i.time))
@@ -1806,19 +1815,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_five_newest_items_are_kept_newest_first_with_their_flags() {
-        let mut last = items(6, &[(20, 1)]);
-        last["items"][0]["flags"] = json!(1);
+    fn items_are_counted_by_name_with_the_flags_of_all_of_them() {
+        let mut useful = items(6, &[(13, 1)]);
+        useful["items"][0]["flags"] = json!(2);
         let map = track(&[
             json!([room_info(), data_package()]),
-            json!([connected(1), items(0, &[(13, 2); 6])]),
-            json!([last]),
+            json!([
+                connected(1),
+                items(0, &[(13, 2), (20, 1), (13, 2), (13, 2), (13, 2), (13, 2)])
+            ]),
+            json!([useful]),
+            json!([items(7, &[(13, 2)])]),
         ]);
-        let flags: Vec<_> = (map["Alice"].recent.iter())
-            .map(|i| (i.name.as_str(), i.flags))
+        let counts: Vec<_> = (map["Alice"].counts.values())
+            .map(|i| (i.name.as_str(), i.count, i.index, i.flags))
             .collect();
-        let potion = ("Potion", 0);
-        assert_eq!(flags, [("Badge", 1), potion, potion, potion, potion]);
+        assert_eq!(counts, [("Badge", 1, 1, 0), ("Potion", 7, 7, 2)]);
     }
 
     #[test]
@@ -1827,11 +1839,7 @@ pub(crate) mod tests {
         let live = json!([items(1, &[(20, 1)])]);
         // The last one was sent while Alice was away.
         let again = json!([connected(1), items(0, &[(13, 2), (20, 1), (13, 2)])]);
-        let replayed = [
-            got("Potion", "Bob", None),
-            got("Badge", "Alice", Some(3)),
-            got("Potion", "Bob", None),
-        ];
+        let replayed = [got("Potion", "Bob", None), got("Badge", "Alice", Some(3))];
         let frames = [first.clone(), live.clone(), again.clone()];
         assert_eq!(recent(&frames), replayed);
         assert_eq!(recent(&[&frames[..], &[again]].concat()), replayed, "twice");
@@ -1843,7 +1851,7 @@ pub(crate) mod tests {
         let other = json!([connected(1), items(0, &[(13, 2), (13, 1)])]);
         assert_eq!(
             recent(&[first, live, other]),
-            [got("Potion", "Alice", None), got("Potion", "Bob", None)],
+            [got("Potion", "Alice", None)],
             "another item than the one received then"
         );
     }
