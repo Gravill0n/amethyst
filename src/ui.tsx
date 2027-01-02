@@ -1,3 +1,4 @@
+import { Search } from "lucide-react";
 import {
 	type FocusEvent,
 	type ReactNode,
@@ -6,7 +7,7 @@ import {
 	useRef,
 } from "react";
 import { m } from "./paraglide/messages.js";
-import { SHORTCUTS, type ShortcutId } from "./shortcuts.ts";
+import { SHORTCUTS, type ShortcutId, useShortcut } from "./shortcuts.ts";
 
 /** The top of a page: its title (the only h1), a line under it, and its actions on the right. */
 export function PageHeader(props: {
@@ -53,7 +54,7 @@ export const CloseButton = (props: { onClick: () => void }) => (
 /** Buttons of which one is pressed: what a list shows. */
 export function PressedGroup<T extends string>(props: {
 	label: string;
-	options: [T, string][];
+	options: [T, ReactNode][];
 	value: T;
 	onChange: (value: T) => void;
 }) {
@@ -72,6 +73,34 @@ export function PressedGroup<T extends string>(props: {
 				</button>
 			))}
 		</div>
+	);
+}
+
+/** The field that filters a page's list; its shortcut goes there. */
+export function FilterField(props: {
+	label: string;
+	value: string;
+	onChange: (value: string) => void;
+	onBlur?: () => void;
+}) {
+	const input = useRef<HTMLInputElement>(null);
+	useShortcut("filter", () => input.current?.focus());
+	return (
+		<label className="flex min-h-10 min-w-0 flex-1 basis-64 items-center gap-2.5 rounded-lg border border-line bg-deep px-2.5 text-dim outline-offset-2 outline-accent has-focus-visible:outline-2 tight:basis-full tight:gap-1.5 tight:px-2">
+			<Search aria-hidden size={16} className="shrink-0" />
+			<input
+				ref={input}
+				type="search"
+				autoComplete="off"
+				aria-label={props.label}
+				placeholder={props.label}
+				className="min-w-0 flex-1 bg-transparent text-ink outline-none"
+				value={props.value}
+				onChange={(e) => props.onChange(e.target.value)}
+				onBlur={props.onBlur}
+			/>
+			<Kbd id="filter" />
+		</label>
 	);
 }
 

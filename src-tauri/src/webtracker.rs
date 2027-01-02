@@ -72,6 +72,18 @@ pub async fn resolve_room_page(url: &str) -> Result<RoomPage, WebTrackerError> {
     resolve_room_page_with(url, TIMEOUT).await
 }
 
+/// Opens the page of `t`'s room, as its players do to start it. It needs `room_id`.
+pub async fn open_room_page(t: &WebTracker) -> Result<(), WebTrackerError> {
+    let id = t.room_id.as_deref().filter(|id| valid_id(id));
+    let url = format!("{}/room/{}", t.base, id.ok_or(InvalidUrl)?);
+    let resp = CLIENT.get(url).timeout(TIMEOUT).send().await;
+    match resp.map_err(|_| Unreachable)?.status() {
+        StatusCode::NOT_FOUND => Err(NotFound),
+        s if !s.is_success() => Err(Unreachable),
+        _ => Ok(()),
+    }
+}
+
 pub async fn fetch_totals(t: &WebTracker) -> Result<BTreeMap<(i64, i64), usize>, WebTrackerError> {
     fetch_totals_with(t, TIMEOUT).await
 }

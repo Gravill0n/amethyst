@@ -26,7 +26,7 @@ use crate::room::{
     self, HintError, HintKind, HintNames, HintRequest, Overview, ProbeError, RoomBanner,
     RoomNotice, RoomProbe, RoomRunner, SayError, SlotDetail,
 };
-use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile};
+use crate::rooms::{self, ProbeSlot, Room, RoomEdit, RoomId, RoomSummary, RoomsFile, server_host};
 use crate::secrets::{KeyringStore, SecretStore};
 use crate::settings::{self, NotifyTypes};
 use crate::slots;
@@ -74,8 +74,12 @@ impl AppState {
     }
 }
 
-/// Least time between two port lookups of one room.
-const PORT_CHECK_EVERY: Duration = Duration::from_secs(60);
+/// Least time between two port lookups of one room. Short, as its slots soon give up (see
+/// `SlotConfig::sleeps`).
+const PORT_CHECK_EVERY: Duration = Duration::from_secs(5);
+
+/// How long a room that was opened again may take to answer.
+const WAKE_PATIENCE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct RoomsState {
@@ -348,19 +352,6 @@ fn checked_tracker(wt: Option<WebTracker>) -> Result<Option<WebTracker>, SaveErr
     .transpose()
 }
 
-/// The host of a server address (`[ws[s]://]host[:port]`), lowercased.
-fn server_host(server: &str) -> String {
-    let rest = server
-        .strip_prefix("wss://")
-        .or_else(|| server.strip_prefix("ws://"))
-        .unwrap_or(server);
-    let host = match rest.find(']') {
-        Some(end) if rest.starts_with('[') => &rest[..=end],
-        _ => rest.split(':').next().unwrap_or(rest),
-    };
-    host.to_ascii_lowercase()
-}
-
 /// The password to probe `server` for room `room_id` with when none was typed: its saved one, if
 /// it has one, `server` is on the room's saved host (any port or scheme) and the keyring can read
 /// it (else empty, which the server refuses as a wrong password).
@@ -453,6 +444,7 @@ pub fn current_overview(file: &RoomsFile, runner: Option<&RoomRunner>) -> Option
         seed_name: room.seed_name.clone(),
         banner: Some(RoomBanner::PasswordUnavailable),
         notice: None,
+        closed: false,
         chat_slot: None,
         slots: vec![],
         hints: vec![],
@@ -669,6 +661,38 @@ pub async fn refresh_port(
     }
     *file = next;
     Some(server)
+}
+
+/// Opens room `id`'s page, which makes its host start the room if it was closed, then waits until its
+/// server answers, `patience` at most. The port it got is saved. Nothing happens for a room without a
+/// room page. Only for the user's own click: it keeps the room open.
+pub async fn wake_room(
+    config_dir: &Path,
+    rooms: &Mutex<RoomsFile>,
+    id: &str,
+    patience: Duration,
+) -> Result<(), WebTrackerError> {
+    let find = || {
+        let file = rooms.lock().unwrap();
+        file.rooms.iter().find(|r| r.id == id).cloned()
+    };
+    let Some(t) = find().and_then(|r| r.web_tracker) else {
+        return Ok(());
+    };
+    if t.room_id.is_none() {
+        return Ok(());
+    }
+    webtracker::open_room_page(&t).await?;
+    let start = Instant::now();
+    while start.elapsed() < patience {
+        refresh_port(config_dir, rooms, &Mutex::default(), id, Duration::ZERO, "").await;
+        match find() {
+            Some(room) if !crate::ap::net::answers(&room.server).await => {}
+            _ => break,
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    Ok(())
 }
 
 /// Calls `refresh` now (activation), then on every `changed` ping while `stuck()`, until it gives a
@@ -1343,6 +1367,16 @@ async fn activate_room(app: AppHandle, id: String) -> Result<(), String> {
     .await
 }
 
+/// [`activate_room`] for a room that closed: wakes it up first (see [`wake_room`]).
+#[tauri::command]
+async fn reopen_room(app: AppHandle, id: String) -> Result<(), String> {
+    let state = app.state::<AppState>();
+    wake_room(&state.config_dir, &state.rooms, &id, WAKE_PATIENCE)
+        .await
+        .map_err(|e| format!("could not open the room's page: {e:?}"))?;
+    activate_room(app.clone(), id).await
+}
+
 /// Closes every connection and clears the active room, so the next launch doesn't reconnect.
 /// The runner is only dropped once `rooms.json` is written.
 #[tauri::command]
@@ -1574,6 +1608,7 @@ pub fn run() {
             get_room,
             update_room,
             activate_room,
+            reopen_room,
             disconnect_room,
             get_overview,
             get_slot,
@@ -3282,7 +3317,7 @@ mod tests {
                 &cache_dir("port"),
                 Default::default(),
                 every,
-                |_| Duration::from_millis(40),
+                |_| Duration::from_millis(100),
             )
         };
         let runner = start(&file.rooms[0], "");
@@ -3290,7 +3325,7 @@ mod tests {
         let rooms = Mutex::new(file);
         // Activation was just checked: the next lookup waits for the gap, then for stuck slots.
         let checked = Mutex::new(HashMap::from([("a".to_owned(), Instant::now())]));
-        let gap = Duration::from_millis(300);
+        let gap = Duration::from_millis(150);
         let lookups = std::sync::atomic::AtomicUsize::new(0);
         let watch = watch_port(
             runner.subscribe(),
@@ -3349,6 +3384,34 @@ mod tests {
             runner.snapshot().notice,
             Some(RoomNotice::PortChanged { server: live })
         );
+    }
+
+    #[tokio::test]
+    async fn waking_a_room_opens_its_page_and_saves_its_new_port() {
+        let dir = temp_dir("wake");
+        let (live, _) = crate::room::tests::mock(Duration::ZERO, |_| None).await;
+        let live = live.trim_start_matches("ws://").to_owned();
+        let port = live.rsplit(':').next().unwrap().parse().unwrap();
+        let page = "/room/FakeRoom";
+        let http = crate::webtracker::tests::mock(
+            &[(page, "<html>"), (ROOM_STATUS, &room_status(port))],
+            false,
+        )
+        .await;
+        let rooms = Mutex::new(hosted_file(&dir, "127.0.0.1:1", &http.base));
+        let patience = Duration::from_secs(5);
+        wake_room(&dir, &rooms, "a", patience).await.unwrap();
+        assert_eq!(http.seen(), [page, ROOM_STATUS]);
+        assert_eq!(rooms.lock().unwrap().rooms[0].server, live);
+        assert_eq!(rooms::load(&rooms_path(&dir)), *rooms.lock().unwrap());
+
+        // A page that can't be opened: said at once.
+        http.route(page, None);
+        assert!(wake_room(&dir, &rooms, "a", patience).await.is_err());
+        // Without a room page there is nothing to open.
+        rooms.lock().unwrap().rooms[0].web_tracker = None;
+        wake_room(&dir, &rooms, "a", patience).await.unwrap();
+        assert_eq!(http.seen().len(), 3);
     }
 
     #[tokio::test]

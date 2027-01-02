@@ -133,30 +133,32 @@ test("each result opens its page as one step in the history, by keyboard only", 
 	expect(errors).toEqual([]);
 });
 
-test("a typed filter, the view and the open list of items are back after a step back", async ({
+test("a typed filter, the view and the tab are back after a step back", async ({
 	page,
 }) => {
 	const errors = trackErrors(page);
 	await inLocale(page, "en");
 	await page.goto(`${EMERALD}?${MOCK}`);
 	await page.getByRole("button", { name: "All left" }).click();
-	const all = page.getByRole("region", { name: "Items received" });
-	const surf = all.getByText("Surf", { exact: true }).last();
-	await all.getByText("See all 7").click();
-	await expect(all.locator("details")).toHaveAttribute("open");
 	await filter(page).fill("route");
+	await page.getByRole("button", { name: /^Items received/ }).click();
+	const surf = page
+		.getByRole("region", { name: "Items received" })
+		.getByText("Surf (progression)", { exact: true });
+	await expect(surf).toBeVisible();
 
 	await find(page, "granite 1 emerald");
 	await page.keyboard.press("Enter");
 	await expect(filter(page)).toHaveValue("Granite Cave - Item 1");
-	await expect(all.locator("details")).not.toHaveAttribute("open");
+	await expect(surf).toHaveCount(0);
 
 	await page.keyboard.press("Alt+ArrowLeft");
+	await expect(surf).toBeVisible();
+	await page.getByRole("button", { name: /^Checks/ }).click();
 	await expect(filter(page)).toHaveValue("route");
 	await expect(
 		page.getByRole("button", { name: "All left", pressed: true }),
 	).toBeVisible();
-	await expect(surf).toBeVisible();
 
 	// Emptied, it stays so.
 	await filter(page).fill("");
@@ -172,7 +174,7 @@ test("a typed filter, the view and the open list of items are back after a step 
 	expect(errors).toEqual([]);
 });
 
-test("a received item opens its game with all its items", async ({ page }) => {
+test("a received item opens its game at that item", async ({ page }) => {
 	const errors = trackErrors(page);
 	await inLocale(page, "en");
 	await page.goto(`/?${MOCK}`);
@@ -181,8 +183,7 @@ test("a received item opens its game with all its items", async ({ page }) => {
 	await expect(active(page)).toHaveText(/Potion ?Received in Gravi_Emerald/);
 	await page.keyboard.press("Enter");
 	const items = page.getByRole("region", { name: "Items received" });
-	await expect(items.locator("details")).toHaveAttribute("open");
-	await expect(items.getByText("×4")).toBeVisible();
+	await expect(items.getByRole("rowheader")).toHaveText(["Potion (filler)"]);
 	await page.keyboard.press("Alt+ArrowLeft");
 	await expect(title(page, "Room overview")).toBeVisible();
 	expect(errors).toEqual([]);

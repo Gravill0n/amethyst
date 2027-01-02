@@ -6,6 +6,7 @@ import {
 	type View,
 	validateSlotSearch,
 } from "./slot-checks.tsx";
+import { shownItems } from "./slot-items.tsx";
 
 type Check = SlotDetail["missing"][number];
 let id = 0;
@@ -160,19 +161,81 @@ test("a check's hint: by its place in this slot's world, until the item is found
 });
 
 test("the address keeps only what the page knows", () => {
-	const all = { view: "done", filter: "Cave", items: "all", hint: "Surf" };
+	const all = {
+		tab: "items",
+		view: "done",
+		filter: "Cave",
+		item: "Potion",
+		kind: "trap",
+		state: "found",
+		hint: "Surf",
+	};
 	expect(validateSlotSearch(all)).toEqual(all);
 	expect(
-		validateSlotSearch({ filter: 3, items: "some", hint: ["Surf"] }),
-	).toStrictEqual({
-		view: undefined,
-		filter: undefined,
-		items: undefined,
-		hint: undefined,
+		validateSlotSearch({
+			tab: "details",
+			view: "tracker",
+			filter: 3,
+			item: 3,
+			kind: "some",
+			state: "left",
+			hint: ["Surf"],
+			slot: "x",
+		}),
+	).toEqual({});
+});
+
+test("the items: by kind and name, the newest first or by name or number", () => {
+	const item = (name: string, index: number, count: number, flags: number) => ({
+		name,
+		index,
+		count,
+		flags,
+		sender: null,
+		time: null,
 	});
-	expect(validateSlotSearch({ view: "done", slot: "x" })).toEqual({
-		view: "done",
-	});
-	// From when the page had tabs.
-	expect(validateSlotSearch({ view: "tracker" })).toEqual({});
+	const items = [
+		item("Acro Bike", 4, 1, 2),
+		item("Poké Ball", 9, 3, 0),
+		item("Potion", 6, 3, 0),
+		item("Surf", 0, 1, 1),
+	];
+	const names = (
+		...args: [
+			Parameters<typeof shownItems>[1],
+			"name" | "count" | "newest",
+			"asc" | "desc",
+		]
+	) =>
+		shownItems(items, args[0], { key: args[1], dir: args[2] }).map(
+			(i) => i.name,
+		);
+	const all = { filter: "" };
+	expect(names(all, "newest", "desc")).toEqual([
+		"Poké Ball",
+		"Potion",
+		"Acro Bike",
+		"Surf",
+	]);
+	expect(names(all, "name", "asc")).toEqual([
+		"Acro Bike",
+		"Poké Ball",
+		"Potion",
+		"Surf",
+	]);
+	// As many: the newest first.
+	expect(names(all, "count", "desc")).toEqual([
+		"Poké Ball",
+		"Potion",
+		"Acro Bike",
+		"Surf",
+	]);
+	expect(names({ filter: " poke" }, "newest", "desc")).toEqual(["Poké Ball"]);
+	expect(names({ filter: "", kind: "filler" }, "newest", "asc")).toEqual([
+		"Potion",
+		"Poké Ball",
+	]);
+	expect(names({ filter: "surf", kind: "filler" }, "newest", "asc")).toEqual(
+		[],
+	);
 });

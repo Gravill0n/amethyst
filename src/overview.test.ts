@@ -1,15 +1,18 @@
 import { expect, test } from "vitest";
-import type { HintRow, SlotRow } from "./ipc.ts";
+import type { HintRow, Overview, SlotRow } from "./ipc.ts";
 import {
 	filterRows,
+	hintsAvailable,
+	keptBy,
 	loadFilter,
 	loadSort,
 	logicCell,
-	openHints,
+	logicOf,
 	type SortKey,
 	saveFilter,
 	saveSort,
 	sortRows,
+	unlockHint,
 } from "./overview.ts";
 
 function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
@@ -26,7 +29,9 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		logic: null,
 		hint_points: null,
 		hint_cost: null,
+		lock: null,
 		stuck: false,
+		revision: 0,
 		...over,
 	};
 }
@@ -185,43 +190,37 @@ test("a sort saved by an earlier version still loads", () => {
 	expect(loadSort(saved("done"))).toEqual({ key: "percent", dir: "desc" });
 });
 
-test("open hints: those not found that a game receives or holds, also as a sort", () => {
-	const hint = (
-		receiving: string,
-		finding: string,
-		found = false,
-	): HintRow => ({
-		receiving,
-		finding,
-		item: "Bow",
-		location: "Well",
-		entrance: "",
-		found,
-		status: 0,
-		item_flags: 1,
-	});
-	const hints = [
-		hint("Ada", "Ash"),
-		hint("Ash", "Ada"),
-		hint("Ada", "Ada"),
-		hint("Ada", "Misty"),
-		hint("Misty", "Ash", true),
+test("hints available: what a game's points pay for, also as a sort", () => {
+	const mine = (name: string, points: number | null, cost: number | null) =>
+		row(name, { mine: true, checked: 1, hint_points: points, hint_cost: cost });
+	const games = [
+		mine("None", 4, 5),
+		mine("Two", 14, 5),
+		mine("Free", 0, 0),
+		mine("Also free", 3, 0),
+		mine("Unknown", null, null),
+		row("Ash"),
 	];
-	expect(openHints(hints, "Ada")).toHaveLength(4);
-	expect(openHints(hints, "Misty")).toHaveLength(1);
-	// Ash's are only those with your games: not a count of his own.
-	expect(names(sortRows(rows, "hints", "asc", hints))).toEqual([
-		"Misty",
-		"Ada",
-		"Ash",
-		"Brock",
-		"Cleo",
-		"Gary",
+	expect(games.map(hintsAvailable)).toEqual([
+		0,
+		2,
+		Number.POSITIVE_INFINITY,
+		Number.POSITIVE_INFINITY,
+		null,
+		null,
 	]);
-	expect(names(sortRows(rows, "hints", "desc", hints)).slice(0, 3)).toEqual([
-		"Ada",
-		"Misty",
+	expect(names(sortRows(games, "hints", "asc"))).toEqual([
+		"None",
+		"Two",
+		"Also free",
+		"Free",
+		"Unknown",
 		"Ash",
+	]);
+	expect(names(sortRows(games, "hints", "desc")).slice(0, 3)).toEqual([
+		"Also free",
+		"Free",
+		"Two",
 	]);
 });
 
@@ -306,4 +305,29 @@ test("logic sorts by in-logic count, pinned and nulls last", () => {
 		"Zed",
 		"Ash",
 	]);
+});
+
+test("a locked game counts for nothing in logic, and its hint is the one of its unlock", () => {
+	const ready = {
+		kind: "Ready",
+		detail: { in_logic: 3, goal: false },
+	} as const;
+	const game = (name: string, open: boolean) =>
+		row(name, { mine: true, logic: ready, lock: { by: "Keys", open } });
+	const [shut, open] = [game("Ada", false), game("Bo", true)];
+	expect([logicOf(shut), logicOf(open)]).toEqual([null, ready]);
+	expect(filterRows([shut, open], "in_logic")).toEqual([open]);
+	const o = { slots: [shut, open, row("Cy")] } as Overview;
+	expect(names(keptBy(o, "Keys"))).toEqual(["Ada", "Bo"]);
+
+	const hint = (receiving: string, item: string, found = false) =>
+		({ receiving, item, found }) as HintRow;
+	const others = [
+		hint("Keys", "Unlock Bo"),
+		hint("Cy", "Unlock Ada"),
+		hint("Keys", "Unlock Ada", true),
+	];
+	expect(unlockHint(others, shut)).toBeUndefined();
+	const it = hint("Keys", "Unlock Ada");
+	expect(unlockHint([...others, it], shut)).toBe(it);
 });

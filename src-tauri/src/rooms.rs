@@ -52,6 +52,27 @@ pub struct Room {
     pub team: i64,
 }
 
+/// The host of a server address (`[ws[s]://]host[:port]`), lowercased.
+pub fn server_host(server: &str) -> String {
+    let rest = server
+        .strip_prefix("wss://")
+        .or_else(|| server.strip_prefix("ws://"))
+        .unwrap_or(server);
+    let host = match rest.find(']') {
+        Some(end) if rest.starts_with('[') => &rest[..=end],
+        _ => rest.split(':').next().unwrap_or(rest),
+    };
+    host.to_ascii_lowercase()
+}
+
+impl Room {
+    /// Whether its host closes it when nobody plays, as archipelago.gg does, until someone opens its
+    /// page again.
+    pub fn sleeps(&self) -> bool {
+        self.web_tracker.is_some() || server_host(&self.server) == "archipelago.gg"
+    }
+}
+
 /// One player slot of a room.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ProbeSlot {

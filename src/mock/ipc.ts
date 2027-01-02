@@ -27,6 +27,7 @@ import {
 	type UpdateRoomInput,
 	type WebTracker,
 } from "../ipc.ts";
+import { isSlotLock, unlockItem } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 
 const NAMES = [
@@ -81,6 +82,9 @@ export type MockState = {
 	nextId: number;
 	/** The chat slot is reconnecting: sending as it fails. */
 	chatDown: boolean;
+	/** The room closed. */
+	closed?: boolean;
+	reopenFails?: boolean;
 	chat: ChatEntry[];
 	chatNextId: number;
 	/** `Overview.runner`: bumped by every restart, which empties the chat and restarts its ids. */
@@ -88,7 +92,7 @@ export type MockState = {
 	/** Unix ms of each slot's last item send. */
 	lastSent: Record<string, number>;
 	/** Every item each slot received, newest first; absent in state saved before it existed. */
-	received?: Record<string, ReceivedItem[]>;
+	received?: Record<string, OneItem[]>;
 	/** `mockLogic` (see `seedMock`). */
 	logic: MockLogic | null;
 	/** `mockDetail`: what goes with the reason in `logic`. */
@@ -215,7 +219,12 @@ const manyMissing = (regions: number) =>
 		}));
 	}).flat();
 /** What one hint costs each of your slots (Rust derives it from the room's % and the slot's total). */
-const HINT_COST: Record<string, number> = { Gravi_Emerald: 5, Gravi_Zelda: 6 };
+const HINT_COST: Record<string, number> = {
+	Gravi_Emerald: 5,
+	Gravi_Zelda: 6,
+	// Only yours with `mockSlotLock`, or `mockMine`, where it has no points.
+	Ash: 5,
+};
 const HINT_POINTS: Record<string, number> = {
 	Gravi_Emerald: 12,
 	Gravi_Zelda: 2,
@@ -251,7 +260,13 @@ const HINT_NAMES: Record<string, HintNames> = {
 			"Sanctuary",
 		],
 	},
+	SlotLock: {
+		items: ["Gravi_Emerald", "Gravi_Zelda", "Misty", "Brock"].map(unlockItem),
+		locations: ["Free Item Gravi_Zelda 1", "Free Item Misty 1"],
+	},
 };
+/** For `mockSlotLock`: Ash's. */
+const LOCKS = ["Gravi_Emerald", "Gravi_Zelda", "Misty", "Brock"];
 const hintRow = (
 	receiving: string,
 	finding: string,
@@ -405,13 +420,15 @@ function concerned(line: ChatLine, mine: string[], asker: string | null) {
 	return mine.filter((n) => about[line.kind]?.includes(n)).sort();
 }
 
+/** An item received on its own, before it is counted with its equals. */
+type OneItem = Omit<ReceivedItem, "count" | "index">;
 /** Received before Amethyst connected, so without a time. */
 const received = (
 	name: string,
 	sender: string | null,
 	flags: number,
-): ReceivedItem => ({ name, sender, flags, time: null });
-const SEED_ITEMS: Record<string, ReceivedItem[]> = {
+): OneItem => ({ name, sender, flags, time: null });
+const SEED_ITEMS: Record<string, OneItem[]> = {
 	Gravi_Emerald: [
 		received("Surf", "Ash", 1),
 		received("Potion", "Gravi_Emerald", 0),
@@ -565,10 +582,13 @@ function seedNotes(n: number, room: string, now: number): RoomNote[] {
  * probe_room for slot `othseed` finds seed "OTHER" (update_room then gives SeedChanged).
  * `mockKnownSlot=othseed` seeds rooms with that known slot, so the edit screen's re-probe finds OTHER.
  * `mockBanner=PasswordRejected|PasswordUnavailable|WebTrackerUnavailable` sets the active room's banner.
+ * `mockSlotLock=1`: Ash is yours too and plays SlotLock, with 20 hint points and hints at 5. It locks
+ * LOCKS: Gravi_Emerald and Brock are open, the unlock of Misty is hinted, that of Gravi_Zelda isn't.
  * `mockWebTracker=1`: rooms are hosted and other players' rows show the WebTracker state.
  * `mockRoomId=<id>` sets their tracker's room_id; `notfound`, `offline` and `noport` make resolve_room_page
  * fail or find no port, `none` gives a /tracker/ link (no room_id).
  * `mockChatDown=1`: the chat slot is reconnecting, so sending as it gives NotConnected.
+ * `mockClosed=1`: the room closed; reopen_room opens it again, or fails with `mockClosed=fail`.
  * `mockNeverConnected=Connecting|Refused`: your first slot hasn't connected since the room opened, so
  * like Rust it has no checks, items, names, points or hints of its own, and its logic is Loading.
  * `mockPortChanged=1`: the overview carries the "port changed" notice (archipelago.gg:38282).
@@ -617,7 +637,11 @@ export function seedMock(params: URLSearchParams): MockState {
 		...MOCK_TRACKER,
 		room_id: roomId === "none" ? null : roomId,
 	};
-	const mine = NAMES.slice(0, Number(params.get("mockMine")) || 2);
+	const slotLock = params.get("mockSlotLock") === "1";
+	const mine = NAMES.slice(
+		0,
+		Number(params.get("mockMine")) || (slotLock ? 3 : 2),
+	);
 	const rooms: MockRoom[] = Array.from(
 		{ length: Number(params.get("mockRooms") ?? 0) },
 		(_, i) => ({
@@ -628,7 +652,9 @@ export function seedMock(params: URLSearchParams): MockState {
 			known_slot: params.get("mockKnownSlot") ?? MY_SLOTS[0],
 			seed_name: `SEED${i + 1}`,
 			my_slots: mine,
-			slots: SLOTS,
+			slots: slotLock
+				? SLOTS.map((x) => (x.name === "Ash" ? { ...x, game: "SlotLock" } : x))
+				: SLOTS,
 			web_tracker: webTracker ? tracker : null,
 			team: 0,
 		}),
@@ -649,6 +675,8 @@ export function seedMock(params: URLSearchParams): MockState {
 		ticks: 0,
 		nextId: rooms.length + 1,
 		chatDown: params.get("mockChatDown") === "1",
+		closed: params.get("mockClosed") !== null,
+		reopenFails: params.get("mockClosed") === "fail",
 		chat: SEED_CHAT.map((line, i) => ({
 			id: i,
 			time: now - (SEED_CHAT.length - i) * 60_000,
@@ -658,7 +686,15 @@ export function seedMock(params: URLSearchParams): MockState {
 		chatNextId: SEED_CHAT.length,
 		runner: 1,
 		lastSent: {},
-		received: { ...SEED_ITEMS },
+		received: {
+			...SEED_ITEMS,
+			...(slotLock && {
+				Ash: [
+					received(unlockItem("Brock"), "Gravi_Emerald", 1),
+					received(unlockItem("Gravi_Emerald"), null, 1),
+				],
+			}),
+		},
 		logic,
 		detail: params.get("mockDetail"),
 		retryFails: params.get("mockRetry") === "fail",
@@ -674,8 +710,15 @@ export function seedMock(params: URLSearchParams): MockState {
 		localeError: params.get("mockLocaleError") === "1",
 		hintError: params.get("mockHintError"),
 		hints:
-			params.get("mockHints") === "0" ? [] : SEED_HINTS.map((h) => ({ ...h })),
-		hintPoints: { ...HINT_POINTS },
+			params.get("mockHints") === "0"
+				? []
+				: [
+						...SEED_HINTS.map((h) => ({ ...h })),
+						...(slotLock
+							? [hintRow("Ash", "Link", unlockItem("Misty"), "Sanctuary")]
+							: []),
+					],
+		hintPoints: { ...HINT_POINTS, ...(slotLock && { Ash: 20 }) },
 		setup:
 			SETUPS[
 				params.get("mockSetup") ?? (logic && logic in SETUPS ? logic : "ready")
@@ -706,6 +749,7 @@ export function createMock(
 	const calls: { cmd: string; args: unknown }[] = [];
 	/** Chat ids below this were already emitted (or loaded with get_chat). */
 	let emittedId = s.chatNextId;
+	let revision = 0;
 
 	const setup = () => (s.setup === undefined ? READY_SETUP : s.setup);
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
@@ -826,7 +870,6 @@ export function createMock(
 				items: [],
 				missing: [],
 				done: [],
-				recent: [],
 			};
 		const first = name === room.my_slots[0];
 		const special = first || EVERY_SLOT.includes(s.logic) ? s.logic : null;
@@ -858,8 +901,18 @@ export function createMock(
 							detail: { why: special, detail: s.detail || null },
 						};
 		const all = s.received?.[name] ?? [];
-		const counts = new Map<string, number>();
-		for (const it of all) counts.set(it.name, (counts.get(it.name) ?? 0) + 1);
+		const counts = new Map<string, ReceivedItem>();
+		// The newest comes first, and is the one that says who and when.
+		for (const [i, it] of all.entries()) {
+			const newer = counts.get(it.name);
+			counts.set(it.name, {
+				...it,
+				index: all.length - 1 - i,
+				...newer,
+				count: (newer?.count ?? 0) + 1,
+				flags: (newer?.flags ?? 0) | it.flags,
+			});
+		}
 		return {
 			name,
 			game,
@@ -869,7 +922,7 @@ export function createMock(
 				first && logic.kind === "Ready" && s.yamlOptions === true,
 			uses_yaml: first && logic.kind !== "Loading" && s.yamlOptions === true,
 			muted: s.muted?.[name] ?? false,
-			items: [...counts].map(([name, count]) => ({ name, count })).sort(byName),
+			items: [...counts.values()].sort(byName),
 			// Without a ready logic Rust knows no region.
 			missing: missing.map((x, j) => ({
 				...x,
@@ -880,7 +933,6 @@ export function createMock(
 			done: done
 				.map((x) => (logic.kind === "Ready" ? x : { ...x, region: null }))
 				.sort(byName),
-			recent: all.slice(0, 5),
 		};
 	}
 
@@ -900,6 +952,9 @@ export function createMock(
 		const now = Date.now();
 		const chat = chatSlot(room);
 		const unreadable = s.banner === "PasswordUnavailable";
+		const keeper = room.slots.find(
+			(x) => isSlotLock(x.game) && room.my_slots.includes(x.name),
+		);
 		const about = (h: HintRow) =>
 			[h.receiving, h.finding].some(
 				(n) => room.my_slots.includes(n) && !never(room, n),
@@ -911,6 +966,7 @@ export function createMock(
 			seed_name: room.seed_name,
 			banner: s.banner,
 			notice: s.notice,
+			closed: s.closed === true,
 			chat_slot: chat,
 			// Like Rust: an unreadable password connects nothing, so there are no rows.
 			slots: (unreadable ? [] : room.slots).map((slot, i): SlotRow => {
@@ -922,36 +978,52 @@ export function createMock(
 				const checked =
 					detail?.done.length ?? Math.min(total, i * 7 + s.ticks * (i % 3));
 				const goal_status = goalStatus(i);
-				const logic = detail?.logic ?? null;
+				const logic = isSlotLock(slot.game) ? null : (detail?.logic ?? null);
+				const lock =
+					keeper && LOCKS.includes(slot.name)
+						? {
+								by: keeper.name,
+								open: (s.received?.[keeper.name] ?? []).some(
+									(it) => it.name === unlockItem(slot.name),
+								),
+							}
+						: null;
 				const off = never(room, slot.name);
 				return {
 					name: slot.name,
 					game: slot.game,
 					mine,
-					state: off
-						? off === "Refused"
-							? { kind: off, detail: ["InvalidSlot"] }
-							: { kind: off }
-						: s.chatDown && slot.name === chat
-							? {
-									kind: "Reconnecting",
-									detail: { attempt: 1, retry_at: now + 3000 },
-								}
-							: room.web_tracker && !mine
-								? { kind: "WebTracker", detail: { updated_at: now - 10_000 } }
-								: i === 3
+					state:
+						s.closed && (mine || !room.web_tracker)
+							? { kind: "Closed" }
+							: off
+								? off === "Refused"
+									? { kind: off, detail: ["InvalidSlot"] }
+									: { kind: off }
+								: s.chatDown && slot.name === chat
 									? {
 											kind: "Reconnecting",
-											detail: { attempt: 2, retry_at: now + 5000 },
+											detail: { attempt: 1, retry_at: now + 3000 },
 										}
-									: i === 7
-										? { kind: "Refused", detail: ["InvalidSlot"] }
-										: { kind: "Connected" },
+									: room.web_tracker && !mine
+										? {
+												kind: "WebTracker",
+												detail: { updated_at: now - 10_000 },
+											}
+										: i === 3
+											? {
+													kind: "Reconnecting",
+													detail: { attempt: 2, retry_at: now + 5000 },
+												}
+											: i === 7
+												? { kind: "Refused", detail: ["InvalidSlot"] }
+												: { kind: "Connected" },
 					checked,
 					total,
 					goal_status: off ? null : goal_status,
 					last_sent: s.lastSent[slot.name] ?? null,
-					last_item: detail?.recent[0] ?? null,
+					last_item:
+						detail?.items.toSorted((a, b) => b.index - a.index)[0] ?? null,
 					logic,
 					hint_points: mine
 						? off
@@ -959,7 +1031,11 @@ export function createMock(
 							: (s.hintPoints?.[slot.name] ?? 0)
 						: null,
 					hint_cost: mine ? (off ? 0 : (HINT_COST[slot.name] ?? 1)) : null,
-					stuck: isStuck(logic, goal_status, checked, total),
+					lock,
+					stuck:
+						lock?.open !== false && isStuck(logic, goal_status, checked, total),
+					// Each event says that the slot changed.
+					revision: ++revision,
 				};
 			}),
 			// Like Rust: unfound first, then by receiver, then by item.
@@ -1125,6 +1201,11 @@ export function createMock(
 				if (!s.rooms.some((r) => r.id === a.id)) throw `unknown room ${a.id}`; // a plain string, like Rust's
 				s.active = a.id as string;
 				if (!s.noKeyring && s.banner === "PasswordUnavailable") s.banner = null;
+				restart();
+				return null;
+			case "reopen_room":
+				if (s.reopenFails) throw "mock: could not open the room's page";
+				s.closed = false;
 				restart();
 				return null;
 			case "disconnect_room":

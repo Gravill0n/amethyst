@@ -177,6 +177,14 @@ fn io(e: tungstenite::Error) -> NetError {
     }
 }
 
+/// Whether something listens at `server`.
+pub async fn answers(server: &str) -> bool {
+    let address = server.rsplit('/').next().unwrap_or(server);
+    let socket = tokio::net::TcpStream::connect(address);
+    let answer = tokio::time::timeout(Duration::from_secs(3), socket).await;
+    answer.is_ok_and(|socket| socket.is_ok())
+}
+
 /// Opens the websocket to `server` (see [`urls`]), first URL that works within `timeout`.
 async fn connect(server: &str, secure_only: bool, timeout: Duration) -> Result<Ws, NetError> {
     let config = tungstenite::protocol::WebSocketConfig::default()

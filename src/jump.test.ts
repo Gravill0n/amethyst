@@ -15,7 +15,9 @@ const row = (name: string, game: string, mine: boolean): SlotRow => ({
 	logic: null,
 	hint_points: null,
 	hint_cost: null,
+	lock: null,
 	stuck: false,
+	revision: 0,
 });
 const overview = (...slots: SlotRow[]): Overview => ({
 	room_id: "r1",
@@ -24,6 +26,7 @@ const overview = (...slots: SlotRow[]): Overview => ({
 	seed_name: "SEED",
 	banner: null,
 	notice: null,
+	closed: false,
 	chat_slot: null,
 	slots,
 	hints: [],
@@ -43,7 +46,8 @@ function slot(
 		missing?: Record<string, boolean | null>;
 		done?: string[];
 		items?: Record<string, number>;
-		recent?: SlotDetail["recent"];
+		/** When the last of each item came. */
+		time?: number;
 	},
 ): SlotDetail {
 	return {
@@ -57,6 +61,10 @@ function slot(
 		items: Object.entries(over.items ?? {}).map(([name, count]) => ({
 			name,
 			count,
+			index: 0,
+			sender: "Ash",
+			flags: 0,
+			time: over.time ?? null,
 		})),
 		missing: Object.entries(over.missing ?? {}).map(([name, in_logic], id) => ({
 			id,
@@ -69,7 +77,6 @@ function slot(
 			name,
 			region: null,
 		})),
-		recent: over.recent ?? [],
 	};
 }
 
@@ -166,15 +173,11 @@ test("a check says its game and its state", () => {
 });
 
 test("an item received several times is one result per game, and says if it was received", () => {
-	const potion = { name: "Potion", sender: "Ash", flags: 0 };
 	const index = [
 		...indexGame(
 			slot("Gravi_Emerald", {
 				items: { Potion: 3 },
-				recent: [
-					{ ...potion, time: 20 },
-					{ ...potion, time: 10 },
-				],
+				time: 20,
 			}),
 			{ items: ["Potion", "Super Potion"], locations: [] },
 		),

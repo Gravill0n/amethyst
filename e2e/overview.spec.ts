@@ -76,7 +76,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 		"Your games",
 		"Checks done",
 		"In logic",
-		"Open hints",
+		"Hints available",
 		"Last item received",
 	]);
 	await expect(others(page).getByRole("columnheader")).toHaveText([
@@ -89,7 +89,7 @@ test("active room opens live, disconnects, stays off after reload, reopens", asy
 		/^Gravi_Emerald.*Pokemon Emerald/,
 		/^Gravi_Zelda.*A Link to the Past/,
 	]);
-	await expect(cell(page, /^Gravi_Emerald/, 2)).toHaveText("3");
+	await expect(cell(page, /^Gravi_Emerald/, 2)).toHaveText("2");
 	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText("Surf");
 	// Received before Amethyst connected: no time.
 	await expect(cell(page, /^Gravi_Emerald/, 3)).toContainText(/from Ash$/);
@@ -211,7 +211,7 @@ test("French overview", async ({ page }) => {
 		"Vos jeux",
 		"Vérifications faites",
 		"En logique",
-		"Indices à trouver",
+		"Indices dispo.",
 		"Dernier objet reçu",
 	]);
 	await expect(others(page).getByRole("columnheader")).toHaveText([
@@ -229,6 +229,46 @@ test("French overview", async ({ page }) => {
 	await expect(page.getByRole("alert")).toContainText(
 		"Mot de passe indisponible",
 	);
+	expect(errors).toEqual([]);
+});
+
+test("a closed room says so, and is opened again only when asked, EN and FR", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0&mockClosed=1");
+	const dialog = page.getByRole("dialog", { name: "The room is closed" });
+	await expect(dialog).toBeVisible();
+	await expect(dialog).toContainText("doesn't reconnect by itself");
+	await dialog.getByRole("button", { name: "Stay offline" }).click();
+	await expect(dialog).toBeHidden();
+	await expect(mine(page).getByRole("rowheader").first()).toContainText(
+		"Room closed",
+	);
+	// Said once: not at each update, nor on another page.
+	await tick(page);
+	await page
+		.getByRole("link", { name: /^Hints/ })
+		.first()
+		.click();
+	await expect(page.getByRole("heading", { name: "Hints" })).toBeVisible();
+	await expect(dialog).toBeHidden();
+	await page.goBack();
+	const again = page
+		.getByRole("main")
+		.getByRole("button", { name: "Open it again" });
+	await again.click();
+	await expect(again).toHaveCount(0);
+	await expect(page.getByText("Room closed")).toHaveCount(0);
+
+	await useLocale(page, "fr");
+	await page.goto("/?mockRooms=1&mockActive=1&mockTicks=0&mockClosed=fail");
+	const fr = page.getByRole("dialog", { name: "Le salon est fermé" });
+	await fr.getByRole("button", { name: "Le rouvrir" }).click();
+	await expect(fr.getByRole("alert")).toContainText("n'a pas pu être ouvert");
+	await page.keyboard.press("Escape");
+	await expect(fr).toBeHidden();
 	expect(errors).toEqual([]);
 });
 
@@ -309,10 +349,10 @@ test("one sort for both tables, by any header, kept on reload, EN then FR", asyn
 		await expectOrder(table, (a, b) => percent(a[i]) >= percent(b[i]));
 	}
 
-	await sort(mine(page), "Open hints");
+	await sort(mine(page), "Hints available");
 	await expectOrder(mine(page), (a, b) => Number(a[3]) <= Number(b[3]));
-	await sort(mine(page), "Open hints");
-	await expect(header(mine(page), "Open hints")).toHaveAttribute(
+	await sort(mine(page), "Hints available");
+	await expect(header(mine(page), "Hints available")).toHaveAttribute(
 		"aria-sort",
 		"descending",
 	);

@@ -1,23 +1,38 @@
 import { getRouteApi, Link, useRouterState } from "@tanstack/react-router";
-import { ArrowDown, ArrowUp, Flag, Info, TriangleAlert, X } from "lucide-react";
+import {
+	ArrowDown,
+	ArrowUp,
+	Flag,
+	Info,
+	Lock,
+	Moon,
+	TriangleAlert,
+	X,
+} from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import type { ConnState, Overview, ReceivedItem, SlotRow } from "../ipc.ts";
-import { connect, currentOverview, useOverview } from "../live.ts";
+import { connect, currentOverview, reopen, useOverview } from "../live.ts";
 import {
 	FILTERS,
 	type Filter,
 	filterRows,
+	hintsAvailable,
+	inLogicOf,
+	isLocked,
+	isSlotLock,
+	keptBy,
 	loadFilter,
 	loadSort,
 	logicCell,
 	logicOf,
 	neverConnected,
-	openHints,
 	type Sort,
 	type SortKey,
 	saveFilter,
 	saveSort,
 	sortRows,
+	unlockHint,
+	unlockItem,
 } from "../overview.ts";
 import { m } from "../paraglide/messages.js";
 import { getLocale } from "../paraglide/runtime.js";
@@ -34,8 +49,9 @@ export const validateRoomSearch = ({
 	player: typeof player === "string" && player ? player : undefined,
 });
 
-/** Connects room `id`; `error` says why it isn't connected after all. */
-function useConnect(id: string) {
+/** Connects room `id`, or opens it again after it closed; `error` says why it isn't connected after
+ * all. */
+export function useConnect(id: string, closed = false) {
 	const [pending, setPending] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
@@ -44,11 +60,11 @@ function useConnect(id: string) {
 		setPending(true);
 		setError(null);
 		try {
-			await connect(id);
+			await (closed ? reopen : connect)(id);
 			if (currentOverview()?.banner === "PasswordUnavailable")
 				setError(m.overview_password_still());
 		} catch {
-			setError(m.rooms_connect_failed());
+			setError(closed ? m.closed_failed() : m.rooms_connect_failed());
 		} finally {
 			setPending(false);
 		}
@@ -121,6 +137,8 @@ export function trouble(state: ConnState, now: number): string | null {
 			});
 		case "Refused":
 			return m.overview_state_refused({ reason: state.detail.join(", ") });
+		case "Closed":
+			return m.overview_state_closed();
 		default:
 			return null;
 	}
@@ -162,9 +180,10 @@ export function relativeTime(
 /** "301 checks in logic across your 8 games. Gravi_Emerald is stuck." */
 function summary(o: Overview, now: number): string {
 	const mine = o.slots.filter((s) => s.mine);
-	const counts = mine.flatMap((s) =>
-		s.logic?.kind === "Ready" ? s.logic.detail.in_logic : [],
-	);
+	const locked = mine.filter(isLocked).length;
+	// Those with something to do: a game that locks others has nothing of its own.
+	const games = mine.filter((s) => !isLocked(s) && !isSlotLock(s.game)).length;
+	const counts = mine.flatMap((s) => inLogicOf(s) ?? []);
 	const checks = counts.reduce((a, b) => a + b, 0);
 	const stuck = mine.filter((s) => s.stuck);
 	// All of them come from the same reading of the tracker.
@@ -174,13 +193,14 @@ function summary(o: Overview, now: number): string {
 	return [
 		counts.length === 0
 			? m.rooms_games({ count: mine.length, seed: o.seed_name })
-			: counts.length < mine.length
+			: counts.length < games
 				? m.overview_summary_partial({
 						checks,
 						ready: counts.length,
-						total: mine.length,
+						total: games,
 					})
-				: m.overview_summary({ checks, games: mine.length }),
+				: m.overview_summary({ checks, games }),
+		locked > 0 && m.lock_summary({ count: locked }),
 		stuck.length === 1 && m.overview_summary_stuck_one({ name: stuck[0].name }),
 		stuck.length > 1 && m.overview_summary_stuck({ count: stuck.length }),
 		tracked.length > 0 &&
@@ -214,13 +234,13 @@ export const cell = "h-11.5 px-2.5 py-1 tight:px-1.5";
 /** The second line of a cell. */
 export const small = "block text-[13px] leading-4.5";
 
-type Sorting = { sort: Sort; onSort: (k: SortKey) => void };
+type Sorting<K> = { sort: Sort<K>; onSort: (k: K) => void };
 
 /** A column that sorts by its value, or by either of the two that its cells show. */
-function SortHeader(
-	props: Sorting & {
+export function SortHeader<K extends string>(
+	props: Sorting<K> & {
 		width: string;
-		by: { k: SortKey; label: string; title?: string }[];
+		by: { k: K; label: string; title?: string }[];
 	},
 ) {
 	const { sort, onSort, width, by } = props;
@@ -303,7 +323,7 @@ function ChecksCell({ s }: { s: SlotRow }) {
 				<ProgressBar
 					height="h-1.5"
 					done={s.checked}
-					inLogic={s.logic?.kind === "Ready" ? s.logic.detail.in_logic : null}
+					inLogic={inLogicOf(s)}
 					total={s.total}
 				/>
 			</span>
@@ -311,7 +331,54 @@ function ChecksCell({ s }: { s: SlotRow }) {
 	);
 }
 
-function Logic({ s }: { s: SlotRow }) {
+export const Locked = () => (
+	// The icon goes above the word when the column is too narrow for both.
+	<span className="flex flex-wrap items-center gap-x-1.5 text-sm text-dim">
+		<Lock aria-hidden size={15} className="shrink-0" />
+		{m.lock_locked()}
+	</span>
+);
+
+/** What a locked slot waits for: where it is once hinted, else a way to ask. */
+export function Unlock({ o, s }: { o: Overview; s: SlotRow }) {
+	const item = unlockItem(s.name);
+	const hint = unlockHint(o.hints, s);
+	return (
+		<span className="text-dim">
+			{m.lock_needs({ item })}{" "}
+			{hint
+				? m.lock_hinted({ location: hint.location, player: hint.finding })
+				: s.lock && (
+						<Link
+							to="/room/$id/slot/$slot"
+							params={{ id: o.room_id, slot: s.lock.by }}
+							search={{ hint: item }}
+							aria-label={m.hints_request_for({ name: item })}
+							className="text-accent underline"
+						>
+							{m.hints_request_heading()}
+						</Link>
+					)}
+		</span>
+	);
+}
+
+function Logic({ o, s }: { o: Overview; s: SlotRow }) {
+	if (isLocked(s)) return <Locked />;
+	if (isSlotLock(s.game)) {
+		const games = keptBy(o, s.name);
+		const open = games.filter((g) => !isLocked(g)).length;
+		return (
+			<span className="text-dim tabular-nums">
+				<span aria-hidden>
+					{games.length > 0 ? `${open}/${games.length}` : "—"}
+				</span>
+				<span className="sr-only">
+					{m.lock_count({ open, total: games.length })}
+				</span>
+			</span>
+		);
+	}
 	if (s.stuck)
 		return (
 			<span
@@ -373,19 +440,15 @@ function LastItem(props: { item: ReceivedItem; owner: string; now: number }) {
 }
 
 /** One of your games: its connection takes the place of its game's name when something is wrong. */
-function MyRow(props: {
-	room: string;
-	s: SlotRow;
-	hints: number;
-	now: number;
-}) {
-	const { room, s, hints, now } = props;
+function MyRow(props: { o: Overview; s: SlotRow; now: number }) {
+	const { o, s, now } = props;
+	const hints = hintsAvailable(s);
 	return (
 		<tr>
 			<th scope="row" className={`${cell} text-left font-normal`}>
 				<Link
 					to="/room/$id/slot/$slot"
-					params={{ id: room, slot: s.name }}
+					params={{ id: o.room_id, slot: s.name }}
 					className="font-semibold text-accent underline"
 				>
 					{s.name}
@@ -401,13 +464,22 @@ function MyRow(props: {
 				) : (
 					<span className={`${small} text-dim`}>{s.game}</span>
 				)}
+				{isLocked(s) && (
+					<span className={small}>
+						<Unlock o={o} s={s} />
+					</span>
+				)}
 			</th>
 			<ChecksCell s={s} />
 			<td className={cell}>
-				<Logic s={s} />
+				<Logic o={o} s={s} />
 			</td>
 			<td className={`${cell} tabular-nums ${hints ? "" : "text-dim"}`}>
-				{hints || !neverConnected(s) ? hints : "—"}
+				{hints === null
+					? "—"
+					: hints === Number.POSITIVE_INFINITY
+						? m.overview_hints_free()
+						: hints}
 			</td>
 			<td className={cell}>
 				{s.last_item ? (
@@ -453,6 +525,7 @@ function OtherRow(props: {
 				<span className={STATUS_CLASS[s.goal_status ?? -1]}>
 					{goalLabel(s.goal_status)}
 				</span>
+				{isLocked(s) && <Locked />}
 				<Trouble state={s.state} now={now} />
 				{s.last_sent !== null && (
 					<time
@@ -484,7 +557,7 @@ export function RoomOverview() {
 	const filter = player ? "all" : chosen;
 	/** The notice server the user dismissed; a newer notice shows again. */
 	const [dismissed, setDismissed] = useState<string | null>(null);
-	const { pending, error, run } = useConnect(id);
+	const { pending, error, run } = useConnect(id, o?.closed);
 	const keepFocus = useKeptFocus(main);
 
 	function onSort(key: SortKey) {
@@ -499,7 +572,8 @@ export function RoomOverview() {
 	async function onTryAgain() {
 		await run();
 		// The button that had the focus went with the banner.
-		if (currentOverview()?.banner !== "PasswordUnavailable")
+		const now = currentOverview();
+		if (now?.banner !== "PasswordUnavailable" && !now?.closed)
 			main.current?.focus({ preventScroll: true });
 	}
 
@@ -507,10 +581,7 @@ export function RoomOverview() {
 
 	const notice =
 		o.notice && o.notice.detail.server !== dismissed ? o.notice : null;
-	const rows = filterRows(
-		sortRows(o.slots, sort.key, sort.dir, o.hints),
-		filter,
-	);
+	const rows = filterRows(sortRows(o.slots, sort.key, sort.dir), filter);
 	const mine = rows.filter((s) => s.mine);
 	const others = rows.filter((s) => !s.mine);
 	const sorting = { sort, onSort };
@@ -564,7 +635,28 @@ export function RoomOverview() {
 					)}
 				</div>
 			)}
-			{o.banner === "PasswordUnavailable" && <Alert text={error} />}
+			{o.closed && (
+				<div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded border border-warn bg-panel p-3">
+					<p className="flex flex-1 basis-70 items-center gap-2">
+						<Moon aria-hidden size={16} className="shrink-0" />
+						{pending
+							? m.closed_opening()
+							: `${m.closed_heading()}. ${m.closed_kept()}`}
+					</p>
+					<button
+						type="button"
+						onClick={onTryAgain}
+						aria-disabled={pending}
+						aria-busy={pending}
+						className={`${secondary} aria-disabled:opacity-50`}
+					>
+						{m.closed_reopen()}
+					</button>
+				</div>
+			)}
+			{(o.closed || o.banner === "PasswordUnavailable") && (
+				<Alert text={error} />
+			)}
 
 			{/* Always there, so that a notice is announced; takes no room while empty. */}
 			<div role="status" aria-live="polite" className="empty:absolute">
@@ -642,13 +734,7 @@ export function RoomOverview() {
 					}
 				>
 					{mine.map((s) => (
-						<MyRow
-							key={s.name}
-							room={id}
-							s={s}
-							hints={openHints(o.hints, s.name).length}
-							now={now}
-						/>
+						<MyRow key={s.name} o={o} s={s} now={now} />
 					))}
 				</Table>
 			)}

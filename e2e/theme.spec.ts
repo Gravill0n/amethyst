@@ -103,7 +103,16 @@ const SCREENS: Record<string, [string, ((page: Page) => Promise<void>)?]> = {
 	"overview, with all it can say": [
 		`/room/room-1?${MOCK}&mockGoalDone=1&mockLogic=Stuck&mockPortChanged=1&mockWebTracker=1&mockBanner=PasswordRejected`,
 	],
-	game: [`${SLOT}?view=left&items=all&${MOCK}`],
+	game: [`${SLOT}?view=left&${MOCK}`],
+	"game, items": [`${SLOT}?tab=items&${MOCK}`],
+	"game, hints": [`${SLOT}?tab=hints&state=all&${MOCK}`],
+	"overview, locked games": [`/room/room-1?${MOCK}&mockSlotLock=1`],
+	"locked game": [`/room/room-1/slot/Gravi_Zelda?${MOCK}&mockSlotLock=1`],
+	"SlotLock slot": [`/room/room-1/slot/Ash?${MOCK}&mockSlotLock=1`],
+	"closed room": [
+		`/room/room-1?${MOCK}&mockClosed=1`,
+		(page) => expect(page.locator("dialog[open]")).toBeVisible(),
+	],
 	"game without logic": [`${SLOT}?${MOCK}&mockLogic=needs_yaml`],
 	hints: [`/room/room-1/hints?state=all&${MOCK}`],
 	rooms: [
@@ -173,9 +182,13 @@ async function addRoom(page: Page, slot?: string) {
 /** The same with long names without a space, where names show. */
 const LONG_SCREENS: typeof SCREENS = {
 	overview: [`/room/room-1?${LONG}&mockLogic=Stuck`],
-	game: [`${LONG_SLOT}?view=left&items=all&${LONG}`],
+	game: [`${LONG_SLOT}?view=left&${LONG}`],
+	"game, items": [`${LONG_SLOT}?tab=items&${LONG}`],
+	"game, hints": [`${LONG_SLOT}?tab=hints&state=all&${LONG}`],
+	"overview, locked games": [`/room/room-1?${LONG}&mockSlotLock=1`],
+	"SlotLock slot": [`/room/room-1/slot/Ash?${LONG}&mockSlotLock=1`],
 	"game, checks done": [
-		`/room/room-1/slot/${encodeURIComponent("50%/?#<b>&x</b>")}?view=done&items=all&${LONG}`,
+		`/room/room-1/slot/${encodeURIComponent("50%/?#<b>&x</b>")}?view=done&${LONG}`,
 	],
 	hints: [`/room/room-1/hints?state=all&${LONG}&mockChatDown=1`],
 	rooms: [`/settings?${LONG}`, SCREENS.rooms[1]],
@@ -234,7 +247,9 @@ test.describe("every page and dialog", () => {
 				await expect(page.getByRole("main")).toBeVisible();
 				await open?.(page);
 				await expect(page.locator("dialog[open]")).toHaveCount(
-					/^(go to|shortcuts|notifications|hint form|delete)/.test(name)
+					/^(closed room|go to|shortcuts|notifications|hint form|delete)/.test(
+						name,
+					)
 						? 1
 						: 0,
 				);
@@ -266,7 +281,7 @@ test.describe("every page and dialog", () => {
 					if (url.startsWith("/rooms/new")) continue;
 					// Both on the whole height, at the two sides.
 					const side = width < 1360 ? 72 : 248;
-					expect(await page.locator("nav").boundingBox()).toEqual({
+					expect(await page.locator("nav").first().boundingBox()).toEqual({
 						x: 0,
 						y: 0,
 						width: side,

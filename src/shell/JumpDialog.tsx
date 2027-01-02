@@ -145,7 +145,7 @@ function address(r: JumpResult, id: string): ToOptions {
 		case "item":
 			return {
 				...slot(r.slot),
-				search: r.count ? { items: "all" } : { hint: r.name },
+				search: r.count ? { tab: "items", item: r.name } : { hint: r.name },
 			};
 		case "check": {
 			const view =

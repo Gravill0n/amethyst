@@ -1,4 +1,4 @@
-import type { HintRow, LogicWhy, SlotLogic, SlotRow } from "./ipc.ts";
+import type { HintRow, LogicWhy, Overview, SlotLogic, SlotRow } from "./ipc.ts";
 import { m } from "./paraglide/messages.js";
 
 export type SortKey =
@@ -10,32 +10,59 @@ export type SortKey =
 	| "logic"
 	| "hints";
 export type SortDir = "asc" | "desc";
-export type Sort = { key: SortKey; dir: SortDir };
-
-/** The hints not found yet that `game`, one of yours, receives or holds. */
-export const openHints = (hints: HintRow[], game: string) =>
-	hints.filter((h) => !h.found && (h.receiving === game || h.finding === game));
+export type Sort<K = SortKey> = { key: K; dir: SortDir };
 
 /** A game that hasn't connected since its room opened: its checks, items, names and hints are unknown,
  * though they come as none. */
 export const neverConnected = (s: Pick<SlotRow, "state" | "total">) =>
 	s.total === 0 && s.state.kind !== "Connected";
 
-/** Null when nothing can say anything about it: the logic of a game loads once it has connected. */
-export const logicOf = (s: SlotRow) =>
-	s.logic?.kind === "Loading" && neverConnected(s) ? null : s.logic;
+/** How many hints one of your games can request with its points: Infinity when they are free, null
+ * while unknown and for the others'. */
+export const hintsAvailable = (s: SlotRow) =>
+	s.hint_points === null || s.hint_cost === null || neverConnected(s)
+		? null
+		: s.hint_cost > 0
+			? Math.max(0, Math.floor(s.hint_points / s.hint_cost))
+			: Number.POSITIVE_INFINITY;
 
-const VALUE: Record<
-	SortKey,
-	(r: SlotRow, hints: HintRow[]) => string | number | null
-> = {
+/** The game that locks other slots until it receives their unlock (ap/slot.rs `SLOTLOCK`). It has no
+ * logic, and its checks are sent by its own client. */
+export const isSlotLock = (game: string) => game === "SlotLock";
+export const isLocked = (s: SlotRow) => s.lock?.open === false;
+/** What a SlotLock slot must receive for `slot` to be played. */
+export const unlockItem = (slot: string) => `Unlock ${slot}`;
+/** The slots that your SlotLock slot `name` locks, or did. */
+export const keptBy = (o: Overview, name: string) =>
+	o.slots.filter((s) => s.lock?.by === name);
+/** The hint that says where the unlock of a locked slot is, if there is one. */
+export const unlockHint = (hints: HintRow[], s: SlotRow) =>
+	hints.find(
+		(h) =>
+			!h.found && h.receiving === s.lock?.by && h.item === unlockItem(s.name),
+	);
+
+/** Null when nothing can say anything about it: the logic of a game loads once it has connected. Also
+ * while a game is locked: its logic doesn't know it, and nothing in it can be done. */
+export const logicOf = (s: SlotRow) =>
+	isLocked(s) || (s.logic?.kind === "Loading" && neverConnected(s))
+		? null
+		: s.logic;
+
+/** How many checks of one of your games are in logic; null when that is unknown. */
+export const inLogicOf = (s: SlotRow) => {
+	const logic = logicOf(s);
+	return logic?.kind === "Ready" ? logic.detail.in_logic : null;
+};
+
+const VALUE: Record<SortKey, (r: SlotRow) => string | number | null> = {
 	player: (r) => r.name,
 	game: (r) => r.game,
 	percent: (r) => (r.total > 0 ? r.checked / r.total : null),
 	goal: (r) => r.goal_status,
 	activity: (r) => r.last_sent,
-	logic: (r) => (r.logic?.kind === "Ready" ? r.logic.detail.in_logic : null),
-	hints: (r, hints) => (r.mine ? openHints(hints, r.name).length : null),
+	logic: inLogicOf,
+	hints: hintsAvailable,
 };
 
 /** Short, without a full stop. */
@@ -77,21 +104,17 @@ export function logicCell(logic: SlotLogic | null): {
 function compare(a: string | number, b: string | number): number {
 	return typeof a === "string" && typeof b === "string"
 		? a.localeCompare(b)
-		: Number(a) - Number(b);
+		: // Two infinite ones are equal.
+			Number(a) - Number(b) || 0;
 }
 
 /** Your slots first, then `key` in `dir` with nulls last, ties by player. */
-export function sortRows(
-	rows: SlotRow[],
-	key: SortKey,
-	dir: SortDir,
-	hints: HintRow[] = [],
-) {
+export function sortRows(rows: SlotRow[], key: SortKey, dir: SortDir) {
 	const value = VALUE[key];
 	const sign = dir === "asc" ? 1 : -1;
 	return rows.toSorted((a, b) => {
-		const va = value(a, hints);
-		const vb = value(b, hints);
+		const va = value(a);
+		const vb = value(b);
 		return (
 			Number(b.mine) - Number(a.mine) ||
 			(va === null ? 1 : 0) - (vb === null ? 1 : 0) ||
@@ -131,10 +154,7 @@ export type Filter = (typeof FILTERS)[number];
 
 /** Keeps every row, the Ready ones with checks in logic, or the stuck ones; order kept. */
 export function filterRows(rows: SlotRow[], filter: Filter) {
-	if (filter === "in_logic")
-		return rows.filter(
-			(r) => r.logic?.kind === "Ready" && r.logic.detail.in_logic > 0,
-		);
+	if (filter === "in_logic") return rows.filter((r) => (inLogicOf(r) ?? 0) > 0);
 	if (filter === "stuck") return rows.filter((r) => r.stuck);
 	return rows;
 }

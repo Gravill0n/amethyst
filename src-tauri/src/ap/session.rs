@@ -194,7 +194,7 @@ impl Session {
     }
 
     /// The package in use for `game` (downloaded, cached or preloaded).
-    pub fn datapackage(&self, game: &str) -> Option<&GameData> {
+    pub fn datapackage(&self, game: &str) -> Option<GameData> {
         self.names.get(game)
     }
 
@@ -636,7 +636,7 @@ mod tests {
             })]
         );
         assert_eq!(s.names("Pokemon Emerald").location_name(103), "Route 103");
-        assert_eq!(s.datapackage("Pokemon Emerald"), Some(emerald));
+        assert_eq!(s.datapackage("Pokemon Emerald"), Some(emerald.clone()));
         assert_eq!(s.datapackage("Clique"), None);
     }
 

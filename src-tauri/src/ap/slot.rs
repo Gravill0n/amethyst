@@ -59,6 +59,9 @@ pub enum ConnState {
     },
     /// Terminal: the server refused the slot (or the address is malformed).
     Refused(Vec<String>),
+    /// The room closed, or can't be reached: it is for the user to open it again (see
+    /// [`SlotConfig::sleeps`]).
+    Closed,
     /// No connection: the row comes from the WebHost tracker API, last read at `updated_at` (unix
     /// ms).
     WebTracker {
@@ -84,8 +87,10 @@ pub struct SlotStatus {
     pub done: Arc<BTreeSet<i64>>,
     /// Received item ids in order (full slots), as of the current connection.
     pub items: Arc<Vec<i64>>,
-    /// The last [`RECENT_ITEMS`] of `items`, newest first.
-    pub recent: Vec<ReceivedItem>,
+    /// `items` by name.
+    pub counts: Arc<BTreeMap<String, ItemCount>>,
+    /// Changes with what the slot's page shows, apart from its hints.
+    pub revision: u64,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
     /// The slot's latest logic (full slots); `Loading` for the others.
@@ -103,18 +108,40 @@ pub struct SlotStatus {
     pub hint_points: i64,
     /// `RoomInfo.hint_cost` (percent), set at each `Connected` (full slots); see [`hint_cost`].
     pub hint_cost_pct: i64,
+    /// For a [`SLOTLOCK`] slot, the names of the slots it locked when the seed was made, set at each
+    /// `Connected` (full slots). None before, and for any other game.
+    pub locks: Option<Arc<BTreeSet<String>>>,
 }
 
-/// How many received items keep their details ([`SlotStatus::recent`]).
-const RECENT_ITEMS: usize = 5;
+/// The game that locks other slots of its room until it receives their [`unlock_item`]
+/// (github.com/gjgfuj/SlotLock). Nothing enforces it: the server and the logic ignore the locks.
+pub const SLOTLOCK: &str = "SlotLock";
 
-/// One received item, named.
+/// What a [`SLOTLOCK`] slot must receive, once, for `slot` to be played.
+pub fn unlock_item(slot: &str) -> String {
+    format!("Unlock {slot}")
+}
+
+/// The slots that `slot_data` says are locked. Only that is read from it: it also says where each
+/// unlock is, which would spoil the game.
+fn locked_slots(slot_data: &serde_json::Value) -> BTreeSet<String> {
+    let names = slot_data["locked_slots"].as_array();
+    (names.into_iter().flatten())
+        .filter_map(|n| n.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A received item, named, with how many came. The rest is about the last of them.
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct ReceivedItem {
+pub struct ItemCount {
     pub name: String,
+    pub count: usize,
+    /// Its place among all the received items.
+    pub index: usize,
     /// Who found it (their number when unknown); null for one the server itself gave, such as the
     /// start inventory.
     pub sender: Option<String>,
+    /// Those of all of them together.
     pub flags: i64,
     /// Unix ms of its arrival; null if it came before Amethyst connected, or while it was away: the
     /// server gives no time.
@@ -290,6 +317,10 @@ pub struct SlotConfig {
     /// Hosted rooms: `InvalidSlot` may be another room on a reused port, so it is retried with
     /// backoff (the port refresh can fix it) instead of being terminal.
     pub retry_invalid_slot: bool,
+    /// The host closes the room when nobody plays, and each connection counts as activity there. So
+    /// once the room has closed, or after [`GIVE_UP_AFTER`] failures in a row, the slot doesn't
+    /// connect again by itself.
+    pub sleeps: bool,
     /// Some: receives text (no `NoText`). Full slots only.
     pub text: Option<TextLink>,
     /// Packets to send (`Say`); those for another connection are dropped. Full slots only.
@@ -309,6 +340,10 @@ impl std::fmt::Debug for SlotConfig {
             .finish_non_exhaustive()
     }
 }
+
+/// Failed attempts in a row after which a room that [`SlotConfig::sleeps`] counts as closed: about
+/// 15 s.
+const GIVE_UP_AFTER: u32 = 4;
 
 /// A connection that lasted this long resets the backoff.
 const STABLE: Duration = Duration::from_secs(30);
@@ -453,6 +488,7 @@ async fn run_slot(
         )
         .await;
         drop(permit);
+        let hung_up = tracker.connected_at.is_some() && matches!(res, Err(NetError::Closed));
         let err = match res {
             Ok(()) => return, // cancelled
             Err(NetError::Refused(r))
@@ -492,7 +528,22 @@ async fn run_slot(
             () = tokio::time::sleep(wait) => {}
             () = cancel.as_mut() => return,
         }
+        if cfg.sleeps && (hung_up || attempt >= GIVE_UP_AFTER) && close(&shared, &cfg.name) {
+            changed.send_replace(());
+            return;
+        }
     }
+}
+
+/// Makes `name` [`ConnState::Closed`], unless another slot is connected: the room is still open then,
+/// and only this connection was lost.
+fn close(shared: &Shared, name: &str) -> bool {
+    let mut map = shared.lock().unwrap();
+    let closed = !map.values().any(|s| s.state == ConnState::Connected);
+    if closed {
+        map.entry(name.to_owned()).or_default().state = ConnState::Closed;
+    }
+    closed
 }
 
 /// Aborts its task when dropped.
@@ -513,12 +564,12 @@ async fn copy_reports(
 ) {
     loop {
         let r = reports.borrow_and_update().clone();
-        shared
-            .lock()
-            .unwrap()
-            .entry(name.clone())
-            .or_default()
-            .logic = r;
+        {
+            let mut map = shared.lock().unwrap();
+            let status = map.entry(name.clone()).or_default();
+            status.logic = r;
+            status.revision += 1;
+        }
         changed.send_replace(());
         if reports.changed().await.is_err() {
             return;
@@ -554,7 +605,7 @@ impl Tracker {
         let connected = events.contains(&HandlerEvent::Clear);
         if connected || status.items.len() != before {
             let arrival = (!connected).then_some(now);
-            status.recent = recent_items(s, &status.recent, before, arrival);
+            count_items(s, &mut status.counts, before, arrival);
         }
     }
 
@@ -578,6 +629,8 @@ impl Tracker {
                 status.items = Arc::default();
                 status.names = s.names(&slot.game);
                 status.hint_cost_pct = s.hint_cost();
+                status.locks =
+                    (slot.game == SLOTLOCK).then(|| Arc::new(locked_slots(&slot.slot_data)));
             }
             HandlerEvent::HintPoints(n) => {
                 status.hint_points = *n;
@@ -604,6 +657,7 @@ impl Tracker {
                     .and_then(|n: i64| slot.slot_info.get(&n));
                 if let Some(entry) = target.and_then(|t| map.get_mut(&t.name)) {
                     entry.goal_status = value.as_i64();
+                    entry.revision += 1;
                 }
                 return;
             }
@@ -618,6 +672,7 @@ impl Tracker {
             }
             _ => {}
         }
+        status.revision += 1;
         // `s` may be ahead of `ev`. On one connection locations only go from missing to checked.
         let checked = slot.checked.len();
         if *ev == HandlerEvent::Clear || status.done.len() != checked {
@@ -629,38 +684,45 @@ impl Tracker {
     }
 }
 
-/// The newest of `s`'s items. `known` were the newest when there were `count`: an item among them
-/// keeps its time, on a new connection too since an item's index never changes. The others arrived
-/// at `arrival`.
-fn recent_items(
+/// Adds `s`'s items from place `before` on, which arrived at `arrival`, to `counts`. Without an
+/// arrival they are those of a new connection: all are counted again, and a last item that is still
+/// the same one keeps its time, since an item's place never changes.
+fn count_items(
     s: &Session,
-    known: &[ReceivedItem],
-    count: usize,
+    counts: &mut Arc<BTreeMap<String, ItemCount>>,
+    before: usize,
     arrival: Option<u64>,
-) -> Vec<ReceivedItem> {
-    let Some(slot) = s.slot() else { return vec![] };
+) {
+    let Some(slot) = s.slot() else { return };
+    let (known, before) = match arrival {
+        Some(_) => (Arc::default(), before),
+        None => (std::mem::take(counts), 0),
+    };
     let names = s.names(&slot.game);
     let player = |n: i64| {
         let known = slot.slot_info.get(&n);
         known.map_or_else(|| n.to_string(), |p| p.name.clone())
     };
-    let newest = s.items().iter().enumerate().rev().take(RECENT_ITEMS);
-    newest
-        .map(|(index, it)| {
-            let name = names.item_name(it.item);
-            let sender = (it.player != 0).then(|| player(it.player));
-            // Another item there: the server went back to an older save.
-            let before = (count.checked_sub(index + 1))
-                .and_then(|i| known.get(i))
-                .filter(|k| (&k.name, &k.sender) == (&name, &sender));
-            ReceivedItem {
-                time: before.map_or(arrival, |k| k.time),
-                name,
-                sender,
-                flags: it.flags,
-            }
-        })
-        .collect()
+    let counts = Arc::make_mut(counts);
+    for (index, it) in s.items().iter().enumerate().skip(before) {
+        let name = names.item_name(it.item);
+        let old = counts.get(&name);
+        let item = ItemCount {
+            count: old.map_or(0, |c| c.count) + 1,
+            flags: old.map_or(0, |c| c.flags) | it.flags,
+            index,
+            sender: (it.player != 0).then(|| player(it.player)),
+            time: arrival,
+            name: name.clone(),
+        };
+        counts.insert(name, item);
+    }
+    for c in counts.values_mut() {
+        // Another item there: the server went back to an older save.
+        let same = known.get(&c.name);
+        let same = same.filter(|k| (k.index, &k.sender) == (c.index, &c.sender));
+        c.time = same.map_or(c.time, |k| k.time);
+    }
 }
 
 /// Names `h` from `s`'s roster and data packages.
@@ -783,6 +845,7 @@ pub(crate) mod tests {
             cache_dir,
             seed_name: "1".into(),
             retry_invalid_slot: false,
+            sleeps: false,
             text: None,
             outbound: None,
             logic: None,
@@ -1519,6 +1582,24 @@ pub(crate) mod tests {
         assert_eq!(map["Alice"].last_sent, None);
     }
 
+    #[test]
+    fn a_slotlock_slot_says_what_it_locks_and_no_other_game_does() {
+        let data =
+            json!({"locked_slots": ["Bob", "Cy"], "item_locations": {"Unlock Bob": [[1, 3]]}});
+        let locks = |game: &str, data: &Value| {
+            let mut c = connected(1);
+            c["slot_data"] = data.clone();
+            c["slot_info"]["1"]["game"] = json!(game);
+            track(&[json!([data_package()]), json!([c])])["Alice"]
+                .locks
+                .clone()
+        };
+        let names = |l: &[&str]| Some(Arc::new(l.iter().map(|n| n.to_string()).collect()));
+        assert_eq!(locks("SlotLock", &data), names(&["Bob", "Cy"]));
+        assert_eq!(locks("SlotLock", &json!({"locked_slots": "?"})), names(&[]));
+        assert_eq!(locks("Pokemon Emerald", &data), None);
+    }
+
     fn frame(packets: Value) -> String {
         packets.to_string()
     }
@@ -1738,11 +1819,12 @@ pub(crate) mod tests {
         assert_eq!(after(&frames), (vec![1, 2], vec![3, 4]));
     }
 
-    /// Alice's newest items after `frames` (the first is frame 2): (name, sender, time).
+    /// Alice's items after `frames` (the first is frame 2), newest first: (name, sender, time).
     fn recent(frames: &[Value]) -> Vec<(String, Option<String>, Option<u64>)> {
         let mut all = vec![json!([room_info(), data_package()])];
         all.extend_from_slice(frames);
-        let items = track(&all)["Alice"].recent.clone();
+        let mut items: Vec<_> = track(&all)["Alice"].counts.values().cloned().collect();
+        items.sort_by_key(|i| std::cmp::Reverse(i.index));
         items
             .into_iter()
             .map(|i| (i.name, i.sender, i.time))
@@ -1778,19 +1860,22 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_five_newest_items_are_kept_newest_first_with_their_flags() {
-        let mut last = items(6, &[(20, 1)]);
-        last["items"][0]["flags"] = json!(1);
+    fn items_are_counted_by_name_with_the_flags_of_all_of_them() {
+        let mut useful = items(6, &[(13, 1)]);
+        useful["items"][0]["flags"] = json!(2);
         let map = track(&[
             json!([room_info(), data_package()]),
-            json!([connected(1), items(0, &[(13, 2); 6])]),
-            json!([last]),
+            json!([
+                connected(1),
+                items(0, &[(13, 2), (20, 1), (13, 2), (13, 2), (13, 2), (13, 2)])
+            ]),
+            json!([useful]),
+            json!([items(7, &[(13, 2)])]),
         ]);
-        let flags: Vec<_> = (map["Alice"].recent.iter())
-            .map(|i| (i.name.as_str(), i.flags))
+        let counts: Vec<_> = (map["Alice"].counts.values())
+            .map(|i| (i.name.as_str(), i.count, i.index, i.flags))
             .collect();
-        let potion = ("Potion", 0);
-        assert_eq!(flags, [("Badge", 1), potion, potion, potion, potion]);
+        assert_eq!(counts, [("Badge", 1, 1, 0), ("Potion", 7, 7, 2)]);
     }
 
     #[test]
@@ -1799,11 +1884,7 @@ pub(crate) mod tests {
         let live = json!([items(1, &[(20, 1)])]);
         // The last one was sent while Alice was away.
         let again = json!([connected(1), items(0, &[(13, 2), (20, 1), (13, 2)])]);
-        let replayed = [
-            got("Potion", "Bob", None),
-            got("Badge", "Alice", Some(3)),
-            got("Potion", "Bob", None),
-        ];
+        let replayed = [got("Potion", "Bob", None), got("Badge", "Alice", Some(3))];
         let frames = [first.clone(), live.clone(), again.clone()];
         assert_eq!(recent(&frames), replayed);
         assert_eq!(recent(&[&frames[..], &[again]].concat()), replayed, "twice");
@@ -1815,7 +1896,7 @@ pub(crate) mod tests {
         let other = json!([connected(1), items(0, &[(13, 2), (13, 1)])]);
         assert_eq!(
             recent(&[first, live, other]),
-            [got("Potion", "Alice", None), got("Potion", "Bob", None)],
+            [got("Potion", "Alice", None)],
             "another item than the one received then"
         );
     }

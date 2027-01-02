@@ -99,6 +99,8 @@ export const ConnState = z.discriminatedUnion("kind", [
 		detail: z.object({ attempt: z.int(), retry_at: z.int() }),
 	}),
 	z.object({ kind: z.literal("Refused"), detail: z.array(z.string()) }),
+	/** The room closed: nothing connects again by itself. */
+	z.object({ kind: z.literal("Closed") }),
 	z.object({
 		kind: z.literal("WebTracker"),
 		detail: z.object({ updated_at: z.int() }),
@@ -139,11 +141,16 @@ export const SlotLogic = z.discriminatedUnion("kind", [
 ]);
 export type SlotLogic = z.infer<typeof SlotLogic>;
 
-/** An item one of your slots received (ap/slot.rs `ReceivedItem`). */
+/** An item one of your slots received, and how many (ap/slot.rs `ItemCount`). The rest is about the
+ * last of them. */
 export const ReceivedItem = z.object({
 	name: z.string(),
+	count: z.int(),
+	/** Its place among all the received items. */
+	index: z.int(),
 	/** The slot that found it; null for one the server itself gave, like the start inventory. */
 	sender: z.string().nullable(),
+	/** Those of all of them together. */
 	flags: z.int(),
 	/** Unix ms of its arrival; null if Amethyst wasn't connected then. */
 	time: z.int().nullable(),
@@ -162,13 +169,17 @@ export const SlotRow = z.object({
 	last_sent: z.int().nullable(),
 	/** The newest item your slot received; null before any, and for the others' slots. */
 	last_item: ReceivedItem.nullable(),
-	/** Your slots' logic; null for the others'. */
+	/** Your slots' logic; null for the others', and for a SlotLock slot, which has none. */
 	logic: SlotLogic.nullable(),
+	/** Null unless `by`, your SlotLock slot, locks it: not to be played before it is open. */
+	lock: z.object({ by: z.string(), open: z.boolean() }).nullable(),
 	/** Your slots' hint points and what one hint costs; null for the others'. */
 	hint_points: z.int().nullable(),
 	hint_cost: z.int().nullable(),
 	/** Ready logic with 0 checks in it, goal not done, locations left (room.rs `is_stuck`). */
 	stuck: z.boolean(),
+	/** Changes with what `get_slot` gives for it. */
+	revision: z.int(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
 
@@ -204,6 +215,8 @@ export const Overview = z.object({
 			detail: z.object({ server: z.string() }),
 		})
 		.nullable(),
+	/** The room closed, and stays so until `reopenRoom`. */
+	closed: z.boolean(),
 	/** The slot whose connection carries the room's chat; null with none of yours. */
 	chat_slot: z.string().nullable(),
 	slots: z.array(SlotRow),
@@ -225,8 +238,8 @@ export const SlotDetail = z.object({
 	uses_yaml: z.boolean(),
 	/** None of its changes gives a notification. */
 	muted: z.boolean(),
-	/** Received items grouped by name, sorted by name. */
-	items: z.array(z.object({ name: z.string(), count: z.int() })),
+	/** Received items by name, sorted by name. */
+	items: z.array(ReceivedItem),
 	/** Missing locations sorted by name. */
 	missing: z.array(
 		z.object({
@@ -247,8 +260,6 @@ export const SlotDetail = z.object({
 			region: z.string().nullable(),
 		}),
 	),
-	/** The 5 newest received items, newest first. */
-	recent: z.array(ReceivedItem),
 });
 export type SlotDetail = z.infer<typeof SlotDetail>;
 
@@ -471,6 +482,11 @@ export function updateRoom(
 
 export async function activateRoom(id: string): Promise<void> {
 	await invoke("activate_room", { id });
+}
+
+/** `activateRoom` for a room that closed: has its host start it again first, which can take 30 s. */
+export async function reopenRoom(id: string): Promise<void> {
+	await invoke("reopen_room", { id });
 }
 
 export async function disconnectRoom(): Promise<void> {
