@@ -176,6 +176,8 @@ export const SlotRow = z.object({
 	hint_cost: z.int().nullable(),
 	/** Ready logic with 0 checks in it, goal not done, locations left (room.rs `is_stuck`). */
 	stuck: z.boolean(),
+	/** Changes with what `get_slot` gives for it. */
+	revision: z.int(),
 });
 export type SlotRow = z.infer<typeof SlotRow>;
 

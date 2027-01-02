@@ -90,6 +90,7 @@ const row = {
 	hint_points: 12,
 	hint_cost: 5,
 	stuck: false,
+	revision: 4,
 };
 const hint = {
 	receiving: "P1",

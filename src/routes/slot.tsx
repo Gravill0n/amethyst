@@ -225,13 +225,15 @@ export function SlotPage() {
 	const held = useRef(false);
 	const read = useRef(() => {});
 
-	// Items, locations and logic change with the room: read the slot again on every overview event.
+	// Items, locations and logic change with the room: read the slot again when an overview event says
+	// that it changed. Not at each event: a game can have thousands of checks.
 	// Not with `router.invalidate`, which scrolls to the top. A failed read keeps what is shown.
 	useEffect(() => {
 		if (!connected) return;
 		let active = true;
 		// Only the last read counts: answers can come in another order.
 		let last = 0;
+		let seen = "";
 		read.current = () => {
 			const n = ++last;
 			getSlot(slot).then(
@@ -239,11 +241,18 @@ export function SlotPage() {
 					if (active && n === last && !held.current)
 						setLive({ after: loaded, detail });
 				},
-				() => {},
+				// For the next event to try again.
+				() => {
+					seen = "";
+				},
 			);
 		};
 		const unlisten = onOverview((o) => {
-			if (active && o.room_id === id) read.current();
+			const row = o.slots.find((s) => s.name === slot);
+			const now = `${o.runner} ${row?.revision}`;
+			if (!active || o.room_id !== id || now === seen) return;
+			seen = now;
+			read.current();
 		});
 		// For the events between the loader's read and now.
 		unlisten.then(() => active && read.current());

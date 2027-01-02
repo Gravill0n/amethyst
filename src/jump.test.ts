@@ -16,6 +16,7 @@ const row = (name: string, game: string, mine: boolean): SlotRow => ({
 	hint_points: null,
 	hint_cost: null,
 	stuck: false,
+	revision: 0,
 });
 const overview = (...slots: SlotRow[]): Overview => ({
 	room_id: "r1",

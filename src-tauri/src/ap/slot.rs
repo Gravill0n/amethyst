@@ -89,6 +89,8 @@ pub struct SlotStatus {
     pub items: Arc<Vec<i64>>,
     /// `items` by name.
     pub counts: Arc<BTreeMap<String, ItemCount>>,
+    /// Changes with what the slot's page shows, apart from its hints.
+    pub revision: u64,
     /// The slot game's names, set at each `Connected` (full slots).
     pub names: GameNames,
     /// The slot's latest logic (full slots); `Loading` for the others.
@@ -541,12 +543,12 @@ async fn copy_reports(
 ) {
     loop {
         let r = reports.borrow_and_update().clone();
-        shared
-            .lock()
-            .unwrap()
-            .entry(name.clone())
-            .or_default()
-            .logic = r;
+        {
+            let mut map = shared.lock().unwrap();
+            let status = map.entry(name.clone()).or_default();
+            status.logic = r;
+            status.revision += 1;
+        }
         changed.send_replace(());
         if reports.changed().await.is_err() {
             return;
@@ -632,6 +634,7 @@ impl Tracker {
                     .and_then(|n: i64| slot.slot_info.get(&n));
                 if let Some(entry) = target.and_then(|t| map.get_mut(&t.name)) {
                     entry.goal_status = value.as_i64();
+                    entry.revision += 1;
                 }
                 return;
             }
@@ -646,6 +649,7 @@ impl Tracker {
             }
             _ => {}
         }
+        status.revision += 1;
         // `s` may be ahead of `ev`. On one connection locations only go from missing to checked.
         let checked = slot.checked.len();
         if *ev == HandlerEvent::Clear || status.done.len() != checked {

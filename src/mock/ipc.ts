@@ -714,6 +714,7 @@ export function createMock(
 	const calls: { cmd: string; args: unknown }[] = [];
 	/** Chat ids below this were already emitted (or loaded with get_chat). */
 	let emittedId = s.chatNextId;
+	let revision = 0;
 
 	const setup = () => (s.setup === undefined ? READY_SETUP : s.setup);
 	const activeRoom = () => s.rooms.find((r) => r.id === s.active);
@@ -984,6 +985,8 @@ export function createMock(
 						: null,
 					hint_cost: mine ? (off ? 0 : (HINT_COST[slot.name] ?? 1)) : null,
 					stuck: isStuck(logic, goal_status, checked, total),
+					// Each event says that the slot changed.
+					revision: ++revision,
 				};
 			}),
 			// Like Rust: unfound first, then by receiver, then by item.

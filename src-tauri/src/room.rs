@@ -173,6 +173,8 @@ pub struct SlotRow {
     pub hint_cost: Option<i64>,
     /// See [`is_stuck`].
     pub stuck: bool,
+    /// See [`SlotStatus::revision`].
+    pub revision: u64,
 }
 
 /// `ClientStatus` GOAL: the slot reached its goal. The server never undoes it.
@@ -748,6 +750,7 @@ impl RoomRunner {
                     last_item: (st.counts.values().filter(|_| *mine))
                         .max_by_key(|c| c.index)
                         .cloned(),
+                    revision: st.revision,
                     logic,
                 }
             })
@@ -3016,6 +3019,7 @@ pub(crate) mod tests {
             hint_points: Some(12),
             hint_cost: Some(5),
             stuck: false,
+            revision: 6,
         };
         let o = Overview {
             room_id: "r".into(),
@@ -3045,7 +3049,7 @@ pub(crate) mod tests {
                 "checked": 1, "total": 2, "goal_status": 30, "last_sent": 7,
                 "last_item": {"name": "Potion", "count": 2, "index": 4, "sender": "P2", "flags": 1, "time": 8},
                 "logic": {"kind": "Ready", "detail": {"in_logic": 4, "goal": true}},
-                "hint_points": 12, "hint_cost": 5, "stuck": false}],
+                "hint_points": 12, "hint_cost": 5, "stuck": false, "revision": 6}],
                 "hints": [{"receiving": "P1", "finding": "P2", "item": "Hookshot",
                 "location": "P2's spot", "entrance": "Misery Mire", "found": false, "status": 30,
                 "item_flags": 1}]})

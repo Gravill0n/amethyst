@@ -578,6 +578,7 @@ mod tests {
             hint_points: None,
             hint_cost: None,
             stuck: false,
+            revision: 0,
         }
     }
 

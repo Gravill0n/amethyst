@@ -4,6 +4,7 @@ import {
 	memo,
 	useDeferredValue,
 	useId,
+	useLayoutEffect,
 	useMemo,
 	useRef,
 	useState,
@@ -149,14 +150,85 @@ export const neededHere = (hints: HintRow[], slot: string) =>
 	);
 type Needed = ReturnType<typeof neededHere>;
 
-function CheckList(props: {
+/** Above this many checks, only those near the screen are drawn: a game can have thousands. */
+const WINDOWED = 200;
+/** How many checks are drawn, or left out, together. */
+const CHUNK = 50;
+/** The least height of a check. */
+const ROW = 40;
+
+type Rows = {
 	checks: Check[];
 	needed: Needed;
 	onHint: (check: string) => void;
 	inRegion?: boolean;
-}) {
+	/** The list is over `WINDOWED`. */
+	windowed: boolean;
+};
+
+function CheckList(props: Rows) {
+	const { checks, windowed } = props;
+	if (!windowed) return <Chunk {...props} />;
+	const starts = [];
+	for (let i = 0; i < checks.length; i += CHUNK) starts.push(i);
+	return starts.map((i) => (
+		<Chunk key={i} {...props} checks={checks.slice(i, i + CHUNK)} />
+	));
+}
+
+/** Some checks in a row, or their room while they are far from the screen. */
+function Chunk(props: Rows) {
+	const { checks, windowed } = props;
+	const list = useRef<HTMLUListElement>(null);
+	const [near, setNear] = useState(false);
+	/** Of one check, as last drawn. */
+	const height = useRef(ROW);
+	const count = useRef(0);
+	count.current = checks.length;
+	useLayoutEffect(() => {
+		const el = list.current;
+		if (!windowed || !el) return;
+		const page = el.closest("[data-scroll-restoration-id=page]");
+		const far = 800;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				const { isIntersecting, boundingClientRect } =
+					entries[entries.length - 1];
+				if (!isIntersecting) {
+					// What has the focus stays.
+					if (el.contains(document.activeElement)) return;
+					if (el.childElementCount > 0)
+						height.current = boundingClientRect.height / count.current;
+				}
+				setNear(isIntersecting);
+			},
+			{ root: page, rootMargin: `${far}px 0px` },
+		);
+		observer.observe(el);
+		// The observer answers after the first paint: what is on the screen must be in it.
+		const { top, bottom } = el.getBoundingClientRect();
+		if (top < innerHeight + far && bottom > -far) setNear(true);
+		return () => observer.disconnect();
+	}, [windowed]);
+	const drawn = !windowed || near;
 	return (
-		<ul className={props.inRegion ? "pb-2" : "divide-y divide-raised"}>
+		<ul
+			ref={list}
+			style={drawn ? undefined : { height: height.current * checks.length }}
+			className={
+				props.inRegion
+					? "last:pb-2"
+					: "divide-y divide-raised border-raised [&+ul]:border-t"
+			}
+		>
+			{drawn && <ChunkRows {...props} />}
+		</ul>
+	);
+}
+
+function ChunkRows(props: Rows) {
+	return (
+		<>
 			{props.checks.map((c) => {
 				// A done check is found, even if its hint doesn't say so yet.
 				const hint = c.in_logic !== undefined && props.needed.get(c.name);
@@ -193,7 +265,7 @@ function CheckList(props: {
 					</li>
 				);
 			})}
-		</ul>
+		</>
 	);
 }
 
@@ -214,6 +286,7 @@ function Region(props: {
 	/** Your last click on it, if any. */
 	toggled: boolean | undefined;
 	filtering: boolean;
+	windowed: boolean;
 	onToggle: (open: boolean) => void;
 }) {
 	const { group, view, toggled } = props;
@@ -264,6 +337,7 @@ function Region(props: {
 					checks={group.checks}
 					needed={props.needed}
 					onHint={props.onHint}
+					windowed={props.windowed}
 					inRegion
 				/>
 			)}
@@ -294,9 +368,13 @@ const Shown = memo(function Shown(props: {
 }) {
 	const { slot, view, needed, onHint, toggled, onToggle } = props;
 	const query = props.filter.trim();
-	const groups = groupChecks(slot, view, query);
+	const groups = useMemo(
+		() => groupChecks(slot, view, query),
+		[slot, view, query],
+	);
 	const shown = groups.reduce((n, g) => n + g.checks.length, 0);
 	const total = groups.reduce((n, g) => n + g[COUNT[view]], 0);
+	const windowed = shown > WINDOWED;
 
 	return (
 		<>
@@ -314,6 +392,7 @@ const Shown = memo(function Shown(props: {
 					checks={groups[0]?.checks ?? []}
 					needed={needed}
 					onHint={onHint}
+					windowed={windowed}
 				/>
 			) : (
 				<div className="divide-y divide-raised">
@@ -328,6 +407,7 @@ const Shown = memo(function Shown(props: {
 								onHint={onHint}
 								toggled={toggled[key]}
 								filtering={query !== ""}
+								windowed={windowed}
 								onToggle={(open) => onToggle(key, open)}
 							/>
 						);

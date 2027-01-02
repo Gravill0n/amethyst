@@ -27,6 +27,7 @@ function row(name: string, over: Partial<SlotRow> = {}): SlotRow {
 		hint_points: null,
 		hint_cost: null,
 		stuck: false,
+		revision: 0,
 		...over,
 	};
 }

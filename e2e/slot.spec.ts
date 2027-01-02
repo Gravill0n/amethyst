@@ -1230,7 +1230,6 @@ test("the items tab: each item once with its kind, number, last sender and time;
 test("going to another tab and back keeps the regions you opened", async ({
 	page,
 }) => {
-	const errors = trackErrors(page);
 	await useLocale(page, "en");
 	await page.goto(QUIET);
 	await show(page, "All left");
@@ -1241,6 +1240,35 @@ test("going to another tab and back keeps the regions you opened", async ({
 	await tab(page, "Hints").click();
 	await tab(page, "Checks").click();
 	await expect(checks).toHaveCount(count);
+});
+
+test("only the checks near the screen are drawn when there are thousands", async ({
+	page,
+}) => {
+	const errors = trackErrors(page);
+	await useLocale(page, "en");
+	await page.goto(`${QUIET}&mockRegions=700&mockLogic=no_apworld`);
+	const checks = checksSection(page).getByRole("listitem");
+	await expect(checks.first()).toBeVisible();
+	const drawn = await checks.count();
+	expect(drawn).toBeGreaterThan(40);
+	expect(drawn).toBeLessThan(300);
+	const first = await checks.first().textContent();
+	const column = page.locator("[data-scroll-restoration-id=page]");
+	await column.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+	await expect(checks.last()).toBeInViewport();
+	await expect(checks.getByText(first ?? "", { exact: true })).toHaveCount(0);
+	expect(await checks.count()).toBeLessThan(300);
+
+	// What has the focus stays, wherever you scroll.
+	const button = checks.last().getByRole("button");
+	await button.focus();
+	await column.evaluate((el) => el.scrollTo(0, 0));
+	await expect(checks.first()).toHaveText(first ?? "");
+	await expect(page.locator(":focus")).toHaveAttribute(
+		"aria-label",
+		/^Request a hint for/,
+	);
 	expect(errors).toEqual([]);
 });
 
